@@ -1,0 +1,186 @@
+"use client";
+
+// Strona kasy: brama sklepu (sesja), logowanie PIN-em i główny panel kasy.
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, LogOut } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Logo } from "@/components/Logo";
+import { PinLogin } from "@/components/PinLogin";
+import { PosApp } from "@/components/pos/PosApp";
+import type { PosCtx, PosTab } from "@/components/pos/ctx";
+import { Btn, Spinner } from "@/components/ui";
+import { getBackend, type Backend } from "@/lib/backend";
+import { staffSession, storeSession } from "@/lib/session";
+import type { Category, Customer, Discount, Product, Receipt, Refund, Staff, Store } from "@/lib/types";
+
+interface Bundle {
+  store: Store;
+  staffList: Staff[];
+  categories: Category[];
+  products: Product[];
+  discounts: Discount[];
+  customers: Customer[];
+  receipts: Receipt[];
+  refunds: Refund[];
+}
+
+const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "klienci", "pracownicy", "raporty", "karty", "ustawienia"];
+
+export default function KasaPage() {
+  const router = useRouter();
+  const [backend, setBackend] = useState<Backend | null>(null);
+  const [bundle, setBundle] = useState<Bundle | null>(null);
+  const [currentStaff, setCurrentStaff] = useState<Staff | null>(null);
+  const [phase, setPhase] = useState<"loading" | "pin" | "ready">("loading");
+  const [initialTab, setInitialTab] = useState<PosTab | null>(null);
+  const [fatal, setFatal] = useState("");
+
+  const loadAll = useCallback(async (b: Backend, store: Store): Promise<Bundle> => {
+    const [staffList, categories, products, discounts, customers, receipts, refunds] = await Promise.all([
+      b.listStaff(store.id),
+      b.listCategories(store.id),
+      b.listProducts(store.id),
+      b.listDiscounts(store.id),
+      b.listCustomers(store.id),
+      b.listReceipts(store.id),
+      b.listRefunds(store.id),
+    ]);
+    return { store, staffList, categories, products, discounts, customers, receipts, refunds };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const b = await getBackend();
+        if (cancelled) return;
+        setBackend(b);
+        const sid = storeSession.get();
+        if (!sid) {
+          router.replace("/sklep");
+          return;
+        }
+        const store = await b.getStore(sid);
+        if (cancelled) return;
+        if (!store || store.blocked) {
+          storeSession.clear();
+          router.replace("/sklep");
+          return;
+        }
+        const tab = new URLSearchParams(window.location.search).get("tab") as PosTab | null;
+        if (tab && VALID_TABS.includes(tab)) setInitialTab(tab);
+        const data = await loadAll(b, store);
+        if (cancelled) return;
+        setBundle(data);
+        const staffId = staffSession.get(store.id);
+        const staff = data.staffList.find((s) => s.id === staffId) ?? null;
+        setCurrentStaff(staff);
+        setPhase(staff ? "ready" : "pin");
+      } catch (e) {
+        if (!cancelled) setFatal(e instanceof Error ? e.message : "Nie udało się wczytać danych kasy.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAll, router]);
+
+  const exitStore = () => {
+    storeSession.clear();
+    router.push("/sklep");
+  };
+
+  if (fatal) {
+    return (
+      <main className="grid min-h-dvh place-items-center p-6">
+        <div className="max-w-md rounded-3xl bg-white p-8 text-center shadow-xl">
+          <div className="mb-2 text-lg font-extrabold text-rose-700">Problem z wczytaniem kasy</div>
+          <p className="mb-4 text-sm text-slate-600">{fatal}</p>
+          <Btn onClick={() => window.location.reload()}>Spróbuj ponownie</Btn>
+        </div>
+      </main>
+    );
+  }
+
+  if (!bundle || phase === "loading") {
+    return (
+      <main className="grid min-h-dvh place-items-center">
+        <div className="flex items-center gap-3 text-slate-500">
+          <Spinner className="h-6 w-6" /> Wczytywanie kasy…
+        </div>
+      </main>
+    );
+  }
+
+  if (phase === "pin" || !currentStaff) {
+    return (
+      <main className="flex min-h-dvh flex-col bg-gradient-to-b from-emerald-50 via-slate-50 to-white">
+        <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-5 py-4">
+          <Link href="/" className="rounded-xl px-2 py-1 hover:bg-white/70">
+            <Logo />
+          </Link>
+          <div className="flex items-center gap-2">
+            <span className="hidden text-sm text-slate-500 sm:block">
+              Sklep: <b className="text-slate-700">{bundle.store.name}</b>
+            </span>
+            <Btn variant="secondary" size="sm" onClick={exitStore}>
+              <LogOut className="h-4 w-4" /> Wyloguj sklep
+            </Btn>
+          </div>
+        </header>
+        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-5 pb-8">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">Kto pracuje na kasie?</h1>
+            <p className="text-slate-500">Wybierz swoją kartę i wpisz PIN.</p>
+          </div>
+          <PinLogin
+            store={bundle.store}
+            staff={bundle.staffList}
+            onSuccess={(s) => {
+              staffSession.set(bundle.store.id, s);
+              setCurrentStaff(s);
+              setPhase("ready");
+            }}
+            hint={backend?.mode === "local" ? "PIN-y demo: właściciel 0000, menedżer 1111, sprzedawca 2222, podgląd raportów 3333." : undefined}
+          />
+        </div>
+      </main>
+    );
+  }
+
+  const pos: PosCtx = {
+    backend: backend!,
+    store: bundle.store,
+    setStore: (u) => setBundle((b) => (b ? { ...b, store: typeof u === "function" ? u(b.store) : u } : b)),
+    staff: currentStaff,
+    staffList: bundle.staffList,
+    setStaffList: (u) => setBundle((b) => (b ? { ...b, staffList: typeof u === "function" ? u(b.staffList) : u } : b)),
+    categories: bundle.categories,
+    setCategories: (u) => setBundle((b) => (b ? { ...b, categories: typeof u === "function" ? u(b.categories) : u } : b)),
+    products: bundle.products,
+    setProducts: (u) => setBundle((b) => (b ? { ...b, products: typeof u === "function" ? u(b.products) : u } : b)),
+    discounts: bundle.discounts,
+    setDiscounts: (u) => setBundle((b) => (b ? { ...b, discounts: typeof u === "function" ? u(b.discounts) : u } : b)),
+    customers: bundle.customers,
+    setCustomers: (u) => setBundle((b) => (b ? { ...b, customers: typeof u === "function" ? u(b.customers) : u } : b)),
+    receipts: bundle.receipts,
+    setReceipts: (u) => setBundle((b) => (b ? { ...b, receipts: typeof u === "function" ? u(b.receipts) : u } : b)),
+    refunds: bundle.refunds,
+    setRefunds: (u) => setBundle((b) => (b ? { ...b, refunds: typeof u === "function" ? u(b.refunds) : u } : b)),
+    toast: () => {},
+  };
+
+  return (
+    <PosApp
+      pos={pos}
+      initialTab={initialTab}
+      onSwitchStaff={() => {
+        staffSession.clear(bundle.store.id);
+        setCurrentStaff(null);
+        setPhase("pin");
+      }}
+      onExitStore={exitStore}
+    />
+  );
+}

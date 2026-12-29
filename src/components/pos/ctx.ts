@@ -1,0 +1,86 @@
+// Kontekst panelu kasy: dane sklepu i funkcje zapisu współdzielone przez zakładki.
+import type { Dispatch, SetStateAction } from "react";
+import type { Backend } from "@/lib/backend";
+import type {
+  Category,
+  Customer,
+  Discount,
+  Product,
+  Receipt,
+  Refund,
+  Staff,
+  Store,
+} from "@/lib/types";
+
+export interface PosCtx {
+  backend: Backend;
+  store: Store;
+  setStore: Dispatch<SetStateAction<Store>>;
+  staff: Staff;
+  staffList: Staff[];
+  setStaffList: Dispatch<SetStateAction<Staff[]>>;
+  categories: Category[];
+  setCategories: Dispatch<SetStateAction<Category[]>>;
+  products: Product[];
+  setProducts: Dispatch<SetStateAction<Product[]>>;
+  discounts: Discount[];
+  setDiscounts: Dispatch<SetStateAction<Discount[]>>;
+  customers: Customer[];
+  setCustomers: Dispatch<SetStateAction<Customer[]>>;
+  receipts: Receipt[];
+  setReceipts: Dispatch<SetStateAction<Receipt[]>>;
+  refunds: Refund[];
+  setRefunds: Dispatch<SetStateAction<Refund[]>>;
+  toast: (msg: string) => void;
+}
+
+export type PosTab =
+  | "sprzedaz"
+  | "historia"
+  | "zwroty"
+  | "produkty"
+  | "klienci"
+  | "pracownicy"
+  | "raporty"
+  | "karty"
+  | "ustawienia";
+
+export function canManageProducts(staff: Staff): boolean {
+  return staff.role === "owner" || staff.role === "manager";
+}
+
+export function canSeeReports(staff: Staff): boolean {
+  return staff.role === "owner" || staff.role === "viewer";
+}
+
+export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[] {
+  switch (role) {
+    case "seller":
+      return [
+        { id: "sprzedaz", label: "Sprzedaż" },
+        { id: "historia", label: "Moje paragony" },
+      ];
+    case "manager":
+      return [
+        { id: "sprzedaz", label: "Sprzedaż" },
+        { id: "zwroty", label: "Zwroty" },
+        { id: "produkty", label: "Produkty" },
+        { id: "klienci", label: "Użytkownicy programu" },
+        { id: "historia", label: "Paragony" },
+      ];
+    case "owner":
+      return [
+        { id: "sprzedaz", label: "Sprzedaż" },
+        { id: "zwroty", label: "Zwroty" },
+        { id: "produkty", label: "Produkty" },
+        { id: "klienci", label: "Klienci" },
+        { id: "pracownicy", label: "Pracownicy" },
+        { id: "raporty", label: "Raporty" },
+        { id: "karty", label: "Karty lojalnościowe" },
+        { id: "historia", label: "Paragony" },
+        { id: "ustawienia", label: "Ustawienia" },
+      ];
+    case "viewer":
+      return [{ id: "raporty", label: "Raporty" }];
+  }
+}

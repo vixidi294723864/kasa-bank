@@ -1,0 +1,694 @@
+"use client";
+
+// Główny ekran sprzedaży: kafelki produktów, kategoria „Rabaty”, koszyk i płatność.
+import {
+  ArrowRight,
+  BadgePercent,
+  Minus,
+  Plus,
+  Scale,
+  ScanBarcode,
+  Search,
+  ShoppingCart,
+  Tag,
+  Trash2,
+  UserRound,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
+import {
+  addToCart,
+  appliedFromDiscount,
+  computeTotals,
+  discountLabel,
+  pointsForAmount,
+  removeLine,
+  setLineQty,
+  toReceiptItems,
+  type CartLine,
+} from "@/lib/cart";
+import { newId, sixDigitCode } from "@/lib/ids";
+import { fmtPln, round2 } from "@/lib/money";
+import { normalizeScanned } from "@/lib/barcode";
+import { openScanLink, type ScanLink } from "@/lib/scan-link";
+import type { AppliedDiscount, Customer, Product, Receipt } from "@/lib/types";
+import { canManageProducts, type PosCtx } from "./ctx";
+import { CustomerModal, DiscountModal, WeightModal } from "./SaleModals";
+import { PaymentModal, ReceiptModal, ScannerModal, type PaymentResult, type ScanAck } from "./SaleModals2";
+
+const QTY_OPTIONS = [1, 2, 3, 6, 12];
+
+export function SaleTab({ pos }: { pos: PosCtx }) {
+  const { backend, store, setStore, staff, products, categories, discounts, customers, setCustomers, setReceipts, toast } = pos;
+  const canCustom = canManageProducts(staff);
+  const canBrowse = canManageProducts(staff);
+
+  const [lines, setLines] = useState<CartLine[]>([]);
+  const [applied, setApplied] = useState<AppliedDiscount[]>([]);
+  const [customerId, setCustomerId] = useState<string | null>(null);
+  const [qty, setQty] = useState(1);
+  const [tab, setTab] = useState<string>("popularne");
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(60);
+
+  const [weightProduct, setWeightProduct] = useState<Product | null>(null);
+  const [showCustomer, setShowCustomer] = useState(false);
+  const [showDiscount, setShowDiscount] = useState(false);
+  const [showPayment, setShowPayment] = useState(false);
+  const [doneReceipt, setDoneReceipt] = useState<Receipt | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
+  const [scannerCode, setScannerCode] = useState("");
+  const [scannerConnected, setScannerConnected] = useState(false);
+  const [scannerAcks, setScannerAcks] = useState<ScanAck[]>([]);
+  const [flash, setFlash] = useState<{ ok: boolean; text: string; id: number } | null>(null);
+
+  // Referencje dla funkcji wołanych z zewnątrz (skaner) – zawsze aktualne dane.
+  const linesRef = useRef(lines);
+  const qtyRef = useRef(qty);
+  const productsRef = useRef(products);
+  const customersRef = useRef(customers);
+  linesRef.current = lines;
+  qtyRef.current = qty;
+  productsRef.current = products;
+  customersRef.current = customers;
+
+  const linkRef = useRef<ScanLink | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const customer = customers.find((c) => c.id === customerId) ?? null;
+  const totals = useMemo(() => computeTotals(lines, applied), [lines, applied]);
+
+  const sortedCategories = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
+
+  const popular = useMemo(() => {
+    const withPhoto = products.filter((p) => p.barcode);
+    return withPhoto
+      .map((p, i) => ({ p, k: (i * 2654435761) >>> 0 }))
+      .sort((a, b) => a.k - b.k)
+      .slice(0, 48)
+      .map((x) => x.p);
+  }, [products]);
+
+  const visibleProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (q.length >= 2) {
+      return products.filter((p) => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.includes(q)));
+    }
+    if (tab === "popularne") return popular;
+    return products.filter((p) => p.categoryId === tab);
+  }, [products, search, tab, popular]);
+
+  useEffect(() => {
+    setLimit(60);
+  }, [tab, search]);
+
+  const showFlash = useCallback((ok: boolean, text: string) => {
+    setFlash({ ok, text, id: Date.now() });
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlash(null), 2600);
+  }, []);
+
+  /* ------------------------------ koszyk ------------------------------ */
+
+  const addProduct = useCallback((product: Product, count: number) => {
+    const next = addToCart(linesRef.current, product, count);
+    linesRef.current = next;
+    setLines(next);
+  }, []);
+
+  function tapProduct(p: Product) {
+    if (p.byWeight) {
+      setWeightProduct(p);
+      return;
+    }
+    addProduct(p, Math.floor(qty));
+  }
+
+  function onWeightAdd(kg: number) {
+    if (!weightProduct) return;
+    addProduct(weightProduct, kg);
+    setWeightProduct(null);
+  }
+
+  const subtotalNow = totals.subtotal;
+
+  function applyDiscount(d: (typeof discounts)[number]) {
+    setApplied((prev) => (prev.some((a) => a.key === d.id) ? prev : [...prev, appliedFromDiscount(d)]));
+  }
+
+  function addCustomDiscount(name: string, type: "percent" | "amount", value: number) {
+    setApplied((prev) => [...prev, { key: newId("cus"), name, type, value }]);
+  }
+
+  /* ------------------------------ skaner ------------------------------ */
+
+  const pushAck = useCallback((ack: Omit<ScanAck, "at">) => {
+    const full = { ...ack, at: Date.now() };
+    setScannerAcks((prev) => [full, ...prev].slice(0, 8));
+    linkRef.current?.send({ type: "ack", from: "pos", ok: ack.ok, kind: ack.kind, text: ack.text });
+  }, []);
+
+  const handleScan = useCallback(
+    (raw: string, phoneQty: number) => {
+      const code = normalizeScanned(raw);
+      if (!code) return;
+      const effective = phoneQty > 0 ? Math.floor(phoneQty) : Math.max(1, Math.floor(qtyRef.current));
+      const product = productsRef.current.find((p) => p.barcode === code) ?? null;
+      if (product) {
+        const count = product.byWeight ? 1 : effective;
+        addProduct(product, count);
+        const text = product.byWeight ? `Dodano: ${product.name} (1 szt.)` : `Dodano: ${product.name} ×${count}`;
+        pushAck({ ok: true, kind: "product", text });
+        showFlash(true, text);
+        return;
+      }
+      const cust = customersRef.current.find((c) => c.number === code) ?? null;
+      if (cust) {
+        setCustomerId(cust.id);
+        const text = `Klient: ${cust.firstName} ${cust.lastName} (${cust.points.toFixed(2).replace(".", ",")} pkt)`;
+        pushAck({ ok: true, kind: "customer", text });
+        showFlash(true, text);
+        return;
+      }
+      const text = `Nieznany kod: ${code}`;
+      pushAck({ ok: false, kind: "unknown", text });
+      showFlash(false, text);
+    },
+    [addProduct, pushAck, showFlash],
+  );
+
+  const handleScanRef = useRef(handleScan);
+  handleScanRef.current = handleScan;
+
+  function openScanner() {
+    const code = sixDigitCode();
+    setScannerCode(code);
+    setScannerAcks([]);
+    setScannerConnected(false);
+    setShowScanner(true);
+  }
+
+  useEffect(() => {
+    if (!showScanner || !scannerCode) return;
+    let disposed = false;
+    let link: ScanLink | null = null;
+    (async () => {
+      const l = await openScanLink(scannerCode);
+      if (disposed) {
+        void l.close();
+        return;
+      }
+      link = l;
+      linkRef.current = l;
+      l.onMessage((msg) => {
+        if (msg.type === "hello") {
+          setScannerConnected(true);
+          l.send({ type: "state", from: "pos", storeName: store.name, staffName: staff.name, qty: qtyRef.current });
+        } else if (msg.type === "scan") {
+          handleScanRef.current(msg.code, msg.qty);
+        }
+      });
+    })();
+    return () => {
+      disposed = true;
+      link?.close();
+      linkRef.current = null;
+    };
+  }, [showScanner, scannerCode, store.name, staff.name]);
+
+  // Wysyłamy aktualną ilość z kasy do telefonu.
+  useEffect(() => {
+    if (!showScanner) return;
+    linkRef.current?.send({ type: "state", from: "pos", storeName: store.name, staffName: staff.name, qty });
+  }, [qty, showScanner, store.name, staff.name]);
+
+  function closeScanner() {
+    linkRef.current?.send({ type: "bye", from: "pos" });
+    setShowScanner(false);
+    setScannerConnected(false);
+  }
+
+  /* ------------------------------ płatność ------------------------------ */
+
+  async function handlePayment(result: PaymentResult) {
+    const now = new Date();
+    const counter = store.receiptCounter + 1;
+    const number = `${String(counter).padStart(4, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
+    const pointsGrosze = Math.round(result.pointsUsed * 100);
+    const total = Math.max(0, totals.total - pointsGrosze);
+    const earned = customer ? pointsForAmount(total, store.pointsPercent) : 0;
+    const receipt: Receipt = {
+      id: newId("rcp"),
+      storeId: store.id,
+      number,
+      createdAt: now.toISOString(),
+      staffId: staff.id,
+      staffName: staff.name,
+      customerId: customer?.id ?? null,
+      customerName: customer ? `${customer.firstName} ${customer.lastName}` : null,
+      customerNumber: customer?.number ?? null,
+      items: toReceiptItems(totals),
+      subtotal: totals.subtotal,
+      discountTotal: totals.discountTotal,
+      discountLabel: discountLabel(applied, totals.discountTotal),
+      pointsUsed: result.pointsUsed,
+      total,
+      payment: result.method,
+      cashGiven: result.cashGiven,
+      change: result.change,
+      pointsEarned: earned,
+      refundedTotal: 0,
+    };
+    const customerAfter: Customer | null = customer
+      ? { ...customer, points: round2(customer.points - result.pointsUsed + earned) }
+      : null;
+    const storeAfter = { ...store, receiptCounter: counter };
+
+    await backend.saveReceipt(receipt);
+    await backend.updateStore(storeAfter);
+    if (customerAfter) await backend.saveCustomer(customerAfter);
+
+    setStore(storeAfter);
+    if (customerAfter) setCustomers((cs) => cs.map((c) => (c.id === customerAfter.id ? customerAfter : c)));
+    setReceipts((rs) => [receipt, ...rs]);
+
+    linesRef.current = [];
+    setLines([]);
+    setApplied([]);
+    setCustomerId(null);
+    setShowPayment(false);
+    setDoneReceipt(receipt);
+    toast(`Zapisano paragon ${receipt.number}`);
+  }
+
+  const totalQty = lines.reduce((s, l) => s + (l.byWeight ? 0 : l.qty), 0);
+
+  /* ------------------------------ widok ------------------------------ */
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+      {/* LEWA: produkty */}
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+        {/* pasek narzędzi */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[180px] flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Szukaj produktu lub kodu kreskowego…"
+              className="h-12 bg-white pl-10 pr-9"
+            />
+            {search ? (
+              <button onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 grid h-7 w-7 -translate-y-1/2 cursor-pointer place-items-center rounded-full text-slate-400 hover:bg-slate-100" aria-label="Wyczyść szukanie">
+                <X className="h-4 w-4" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-1 rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-200/70">
+            <span className="pl-2 pr-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Ile sztuk</span>
+            {QTY_OPTIONS.map((q) => (
+              <button
+                key={q}
+                onClick={() => setQty(q)}
+                className={cx(
+                  "h-10 min-w-10 cursor-pointer rounded-xl px-2.5 text-base font-bold transition active:scale-95",
+                  qty === q ? "bg-emerald-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100",
+                )}
+              >
+                ×{q}
+              </button>
+            ))}
+          </div>
+
+          <Btn variant="dark" onClick={openScanner} className="h-12">
+            <ScanBarcode className="h-5 w-5" /> Skaner
+          </Btn>
+        </div>
+
+        {/* kategorie */}
+        <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+          <button
+            onClick={() => setTab("popularne")}
+            className={cx(
+              "flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-4 text-[15px] font-bold transition",
+              tab === "popularne" && !search ? "bg-slate-900 text-white shadow-md" : "bg-white text-slate-700 ring-1 ring-slate-200/70 hover:bg-slate-50",
+            )}
+          >
+            ⭐ Popularne
+          </button>
+          {sortedCategories.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setTab(c.id)}
+              className={cx(
+                "flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-4 text-[15px] font-bold transition",
+                tab === c.id && !search ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/25" : "bg-white text-slate-700 ring-1 ring-slate-200/70 hover:bg-slate-50",
+              )}
+            >
+              <span aria-hidden>{c.emoji}</span>
+              {c.name}
+            </button>
+          ))}
+          <button
+            onClick={() => setTab("rabaty")}
+            className={cx(
+              "flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-4 text-[15px] font-bold transition",
+              tab === "rabaty" && !search ? "bg-amber-400 text-slate-900 shadow-md shadow-amber-400/30" : "bg-white text-slate-700 ring-1 ring-slate-200/70 hover:bg-amber-50",
+            )}
+          >
+            <Tag className="h-4 w-4" /> Rabaty
+          </button>
+        </div>
+
+        {/* siatka */}
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-3xl bg-white/60 p-3 ring-1 ring-slate-200/60">
+          {search.trim().length === 1 ? (
+            <EmptyState icon={<Search className="h-10 w-10" />} title="Wpisz co najmniej 2 znaki" text="Szukamy po nazwie produktu lub kodzie kreskowym." />
+          ) : tab === "rabaty" && !search ? (
+            <div className="grid gap-3 p-1 sm:grid-cols-2 xl:grid-cols-3">
+              {discounts.map((d) => {
+                const active = applied.some((a) => a.key === d.id);
+                return (
+                  <button
+                    key={d.id}
+                    onClick={() => (active ? setApplied((p) => p.filter((a) => a.key !== d.id)) : applyDiscount(d))}
+                    className={cx(
+                      "flex cursor-pointer flex-col justify-between gap-4 rounded-3xl border-2 p-5 text-left transition active:scale-[0.98]",
+                      active ? "border-emerald-500 bg-emerald-50 shadow-md shadow-emerald-500/10" : "border-amber-200 bg-gradient-to-br from-amber-50 to-white hover:border-amber-300 hover:shadow-md",
+                    )}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-amber-400 text-slate-900">
+                        <BadgePercent className="h-6 w-6" />
+                      </span>
+                      {active ? <Badge color="emerald">Naliczony</Badge> : <Badge color="amber">Dotknij, aby dodać</Badge>}
+                    </div>
+                    <div>
+                      <div className="text-lg font-extrabold text-slate-900">{d.name}</div>
+                      <div className="mt-0.5 text-sm text-slate-500">
+                        {d.type === "percent" ? `Rabat ${d.value}% na cały paragon` : `Rabat ${fmtPln(d.value)} na cały paragon`}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+              {discounts.length === 0 ? (
+                <div className="sm:col-span-2 xl:col-span-3">
+                  <EmptyState icon={<Tag className="h-10 w-10" />} title="Brak rabatów sklepu" text="Właściciel lub menedżer może dodać rabaty w zakładce Produkty → Rabaty." />
+                </div>
+              ) : null}
+            </div>
+          ) : visibleProducts.length === 0 ? (
+            <EmptyState icon={<Search className="h-10 w-10" />} title="Nic nie znaleziono" text="Zmień frazę albo wybierz inną kategorię." />
+          ) : (
+            <>
+              {search.trim().length >= 2 ? (
+                <div className="px-1 pb-2 text-sm font-medium text-slate-500">Znaleziono: {visibleProducts.length}</div>
+              ) : null}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+                {visibleProducts.slice(0, limit).map((p) => (
+                  <ProductTile key={p.id} product={p} qty={qty} onTap={() => tapProduct(p)} />
+                ))}
+              </div>
+              {visibleProducts.length > limit ? (
+                <div className="flex justify-center py-4">
+                  <Btn variant="secondary" onClick={() => setLimit((l) => l + 60)}>
+                    Pokaż więcej ({visibleProducts.length - limit})
+                  </Btn>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* PRAWA: koszyk */}
+      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:max-h-full lg:w-[380px] xl:w-[410px]">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <ShoppingCart className="h-5 w-5 text-emerald-600" />
+            <h2 className="text-lg font-extrabold text-slate-900">Paragon</h2>
+            {totalQty > 0 ? <Badge color="emerald">{totalQty} szt.</Badge> : null}
+          </div>
+          <button
+            onClick={() => setShowCustomer(true)}
+            className={cx(
+              "flex h-10 cursor-pointer items-center gap-2 rounded-xl px-3 text-sm font-bold transition",
+              customer ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "bg-slate-100 text-slate-600 hover:bg-slate-200",
+            )}
+          >
+            <UserRound className="h-4 w-4" />
+            {customer ? `${customer.firstName} ${customer.lastName[0]}.` : "Dodaj klienta"}
+          </button>
+        </div>
+
+        {customer ? (
+          <div className="flex items-center justify-between gap-2 bg-emerald-50/70 px-5 py-2 text-sm text-emerald-900">
+            <span>
+              Karta <b className="font-mono">{customer.number}</b> · saldo <b>{customer.points.toFixed(2).replace(".", ",")} pkt</b>
+            </span>
+            <button onClick={() => setShowCustomer(true)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
+              zmień
+            </button>
+          </div>
+        ) : null}
+
+        <div className="min-h-[140px] flex-1 overflow-y-auto px-3 py-2 lg:min-h-0">
+          {lines.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-10 text-center text-slate-400">
+              <ShoppingCart className="h-10 w-10 text-slate-300" />
+              <div className="font-semibold text-slate-500">Koszyk jest pusty</div>
+              <div className="text-sm">Dotknij kafelka produktu, aby dodać go do paragonu.</div>
+            </div>
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {totals.lines.map((c) => (
+                <CartRow
+                  key={c.line.productId}
+                  line={c.line}
+                  paidTotal={c.paidTotal}
+                  discountShare={c.discountShare}
+                  onInc={() => setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty + 1))}
+                  onDec={() => setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty - 1))}
+                  onRemove={() => setLines((ls) => removeLine(ls, c.line.productId))}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="border-t border-slate-100 px-5 py-4">
+          {applied.length > 0 ? (
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {applied.map((a) => (
+                <span key={a.key} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-1 pl-2.5 pr-1 text-xs font-bold text-amber-900">
+                  {a.name}
+                  <button onClick={() => setApplied((p) => p.filter((x) => x.key !== a.key))} className="grid h-5 w-5 cursor-pointer place-items-center rounded-full hover:bg-amber-200" aria-label="Usuń rabat">
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-1 text-[15px]">
+            <div className="flex justify-between text-slate-600">
+              <span>Suma</span>
+              <span className="font-semibold tabular-nums">{fmtPln(totals.subtotal)}</span>
+            </div>
+            {totals.discountTotal > 0 ? (
+              <div className="flex justify-between text-amber-700">
+                <span>Rabat</span>
+                <span className="font-semibold tabular-nums">−{fmtPln(totals.discountTotal)}</span>
+              </div>
+            ) : null}
+            <div className="mt-1 flex items-end justify-between">
+              <span className="text-base font-bold text-slate-900">Do zapłaty</span>
+              <span className="text-3xl font-extrabold tabular-nums tracking-tight text-slate-900">{fmtPln(totals.total)}</span>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <Btn variant="secondary" onClick={() => setShowDiscount(true)} disabled={lines.length === 0 && false}>
+              <BadgePercent className="h-4 w-4" /> Rabaty
+            </Btn>
+            <Btn variant="secondary" onClick={() => setShowCustomer(true)}>
+              <UserRound className="h-4 w-4" /> Klient
+            </Btn>
+          </div>
+          <Btn size="xl" className="mt-2 w-full" disabled={lines.length === 0} onClick={() => setShowPayment(true)}>
+            Do płatności <ArrowRight className="h-5 w-5" />
+          </Btn>
+        </div>
+      </aside>
+
+      {/* Komunikaty */}
+      {flash ? (
+        <div
+          className={cx(
+            "fixed bottom-5 left-1/2 z-40 -translate-x-1/2 rounded-2xl px-5 py-3 text-sm font-bold text-white shadow-2xl anim-slide",
+            flash.ok ? "bg-emerald-600" : "bg-rose-600",
+          )}
+        >
+          {flash.text}
+        </div>
+      ) : null}
+
+      {/* Okna */}
+      {weightProduct ? <WeightModal product={weightProduct} onClose={() => setWeightProduct(null)} onAdd={onWeightAdd} /> : null}
+
+      {showCustomer ? (
+        <CustomerModal
+          customers={customers}
+          current={customer}
+          canBrowse={canBrowse}
+          onSelect={(c) => {
+            setCustomerId(c.id);
+            setShowCustomer(false);
+            showFlash(true, `Dodano klienta: ${c.firstName} ${c.lastName}`);
+          }}
+          onClear={() => {
+            setCustomerId(null);
+            setShowCustomer(false);
+          }}
+          onClose={() => setShowCustomer(false)}
+        />
+      ) : null}
+
+      {showDiscount ? (
+        <DiscountModal
+          discounts={discounts}
+          applied={applied}
+          subtotal={subtotalNow}
+          canCustom={canCustom}
+          onApply={applyDiscount}
+          onRemove={(key) => setApplied((p) => p.filter((a) => a.key !== key))}
+          onAddCustom={addCustomDiscount}
+          onClose={() => setShowDiscount(false)}
+        />
+      ) : null}
+
+      {showPayment ? (
+        <PaymentModal
+          total={totals.total}
+          customer={customer}
+          pointsPercent={store.pointsPercent}
+          onConfirm={handlePayment}
+          onClose={() => setShowPayment(false)}
+        />
+      ) : null}
+
+      {doneReceipt ? (
+        <ReceiptModal
+          receipt={doneReceipt}
+          store={store}
+          title="Zapłacono! Paragon gotowy"
+          subtitle={`Reszta: ${fmtPln(doneReceipt.change)}${doneReceipt.customerId ? ` · punkty +${doneReceipt.pointsEarned.toFixed(2).replace(".", ",")}` : ""}`}
+          onClose={() => setDoneReceipt(null)}
+        />
+      ) : null}
+
+      {showScanner ? (
+        <ScannerModal code={scannerCode} qty={qty} connected={scannerConnected} acks={scannerAcks} onClose={closeScanner} />
+      ) : null}
+    </div>
+  );
+}
+
+/* ------------------------------ kafelek ------------------------------ */
+
+function ProductTile({ product, qty, onTap }: { product: Product; qty: number; onTap: () => void }) {
+  return (
+    <button
+      onClick={onTap}
+      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-slate-200/80 transition hover:-translate-y-0.5 hover:shadow-lg hover:ring-emerald-300 active:scale-[0.97]"
+    >
+      <div className="relative aspect-square w-full overflow-hidden bg-slate-50">
+        <img
+          src={product.image}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.04]"
+        />
+        {product.byWeight ? (
+          <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-amber-400/95 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-900 shadow-sm">
+            <Scale className="h-3 w-3" /> na wagę
+          </span>
+        ) : null}
+        {qty > 1 && !product.byWeight ? (
+          <span className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/85 px-2 py-0.5 text-[11px] font-extrabold text-white shadow-sm">
+            +{Math.floor(qty)}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-1 flex-col gap-1 p-2.5 pt-2">
+        <div className="line-clamp-2 min-h-[2.4em] text-[13px] font-semibold leading-[1.2] text-slate-800">{product.name}</div>
+        <div className="mt-auto flex items-baseline justify-between gap-1">
+          <span className="text-[15px] font-extrabold text-emerald-700">{fmtPln(product.price)}</span>
+          {product.byWeight ? <span className="text-[11px] font-semibold text-slate-400">/ kg</span> : null}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+/* ------------------------------ pozycja koszyka ------------------------------ */
+
+function CartRow({
+  line,
+  paidTotal,
+  discountShare,
+  onInc,
+  onDec,
+  onRemove,
+}: {
+  line: CartLine;
+  paidTotal: number;
+  discountShare: number;
+  onInc: () => void;
+  onDec: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <li className="flex items-center gap-2.5 rounded-2xl px-2 py-2 transition hover:bg-slate-50">
+      <img src={line.image} alt="" className="h-11 w-11 shrink-0 rounded-xl bg-slate-100 object-cover" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] font-semibold text-slate-800">{line.name}</div>
+        <div className="text-xs text-slate-500">
+          {line.byWeight ? (
+            <>
+              {String(line.qty).replace(".", ",")} kg × {fmtPln(line.unitPrice)}
+            </>
+          ) : (
+            <>
+              {fmtPln(line.unitPrice)} / szt.
+              {discountShare > 0 ? <span className="ml-1 font-semibold text-amber-700">−{fmtPln(discountShare)}</span> : null}
+            </>
+          )}
+        </div>
+      </div>
+      {line.byWeight ? (
+        <div className="shrink-0 text-right">
+          <div className="text-sm font-extrabold tabular-nums text-slate-900">{fmtPln(paidTotal)}</div>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1 rounded-xl bg-slate-100 p-0.5">
+          <button onClick={onDec} className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-slate-600 transition hover:bg-white active:scale-90" aria-label="Mniej">
+            <Minus className="h-4 w-4" />
+          </button>
+          <span className="min-w-7 text-center text-sm font-extrabold tabular-nums text-slate-900">{line.qty}</span>
+          <button onClick={onInc} className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-emerald-700 transition hover:bg-white active:scale-90" aria-label="Więcej">
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      <button onClick={onRemove} className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń pozycję">
+        <Trash2 className="h-4 w-4" />
+      </button>
+    </li>
+  );
+}
