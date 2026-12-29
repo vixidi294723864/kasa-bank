@@ -138,6 +138,8 @@ create index if not exists refunds_store_idx on refunds (store_id, created_at de
 -- Dostęp dla klucza publicznego (publishable sb_publishable_... / anon; rola bazy: anon)
 -- (aplikacja loguje użytkowników po stronie przeglądarki)
 -- ============================================================================
+grant usage on schema public to anon, authenticated;
+
 do $$
 declare
   t text;
@@ -147,6 +149,7 @@ begin
     'discounts', 'customers', 'receipts', 'refunds'
   ] loop
     execute format('alter table %I enable row level security', t);
+    execute format('grant select, insert, update, delete on table %I to anon, authenticated', t);
     execute format('drop policy if exists "kasasklep_anon_all" on %I', t);
     execute format(
       'create policy "kasasklep_anon_all" on %I for all to anon, authenticated using (true) with check (true)',

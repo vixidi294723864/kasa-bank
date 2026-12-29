@@ -23,3 +23,5 @@ scripts/.cache/
 
 # wyniki testów e2e
 e2e-shots/
+.vercel
+.env*
