@@ -1,0 +1,273 @@
+# KasaSklep – symulator kasy fiskalnej do nauki i zabawy
+
+Aplikacja webowa dla Sawrka: kasa sklepowa na iPada (przeglądarka), telefon jako skaner kodów kreskowych i komputer do raportów.
+Interfejs jest po polsku, przyciski i kafelki są duże, a układ dobrze wygląda na iPadzie w orientacji poziomej.
+
+To **zabawka edukacyjna**. Nie spełnia prawdziwych wymogów fiskalnych i nie łączy się z prawdziwymi płatnościami.
+
+![Kasa](docs/screenshots/kasa.png)
+
+| Koszyk, waga i rabaty | Paragon 58 mm |
+|---|---|
+| ![Koszyk](docs/screenshots/koszyk.png) | ![Paragon](docs/screenshots/paragon.png) |
+| **Raporty właściciela** | **Karty lojalnościowe** |
+| ![Raporty](docs/screenshots/raporty.png) | ![Karty](docs/screenshots/karty.png) |
+
+## Co potrafi aplikacja
+
+- **Trzy poziomy logowania:** administrator systemu → sklep (login i hasło) → pracownik kasy (PIN 4-cyfrowy na klawiaturze 0–9).
+- **Cztery role:** właściciel, menedżer, sprzedawca i „Podgląd raportów” (czwarty poziom – widzi tylko raporty).
+- **Kasa:** kafelki produktów ze zdjęciami, kategorie, dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą.
+- **Paragon** jak z drukarki termicznej 58 mm lub 80 mm, z przyciskiem „Drukuj paragon” (okno drukowania przeglądarki, można zapisać jako PDF).
+- **Baza produktów:** 1489 produktów w 16 kategoriach, każde ze zdjęciem, ceną i stawką VAT (23%, 8%, 5%, 0%, zw.). 1052 produkty mają poprawny kod kreskowy EAN-13. 255 produktów jest „na wagę”.
+- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie).
+- **Karty lojalnościowe do Worda** (.docx): arkusz wszystkich klientów lub pojedyncza karta.
+
+## Konta demo
+
+| Gdzie | Login | Hasło / PIN |
+|---|---|---|
+| Administrator systemu (`/admin`) | `admin` | `admin123` |
+| Sklep (`/sklep`) | `demo` | `sklep123` |
+| Właściciel (PIN) | – | `0000` |
+| Menedżer (PIN) | – | `1111` |
+| Sprzedawca (PIN) | – | `2222` |
+| Podgląd raportów (PIN) | – | `3333` |
+
+Po pierwszym logowaniu zmień hasło administratora (przycisk „Hasło administratora”) i PIN-y pracowników (zakładka „Pracownicy”).
+
+## Uruchomienie lokalne (tryb lokalny, bez żadnych kluczy)
+
+Potrzebujesz Node.js 20 lub nowszego.
+
+```bash
+npm install
+npm run dev
+```
+
+Otwórz `http://localhost:3000`.
+
+Bez zmiennych Supabase aplikacja działa w **trybie lokalnym**: wszystkie dane (sklep demo, produkty, paragony, zwroty, klienci) zapisują się w przeglądarce (IndexedDB). Przy pierwszym uruchomieniu sklep demo tworzy się sam. Dane są przypisane do przeglądarki i urządzenia.
+
+Inne przydatne komendy:
+
+```bash
+npm run build      # produkcyjny build
+npm start          # uruchomienie po buildzie (port 3000)
+npm test           # testy jednostkowe (vitest)
+npm run typecheck  # sprawdzenie typów TypeScript
+```
+
+## Tryb lokalny czy Supabase?
+
+- **Brak** `NEXT_PUBLIC_SUPABASE_URL` i `NEXT_PUBLIC_SUPABASE_ANON_KEY` → tryb lokalny (IndexedDB).
+- **Są ustawione** → aplikacja korzysta z bazy Supabase (dane wspólne dla iPada, telefonu i komputera).
+
+Wybór jest automatyczny. Na stronie głównej widać plakietkę z aktualnym trybem.
+
+## Konfiguracja Supabase (krok po kroku)
+
+1. Wejdź na [supabase.com](https://supabase.com), załóż darmowy projekt (plan Free).
+2. W projekcie otwórz **SQL Editor → New query**, wklej całą zawartość `supabase/schema.sql` i kliknij **Run**.
+   Powstają tabele, polityki dostępu, konto administratora (`admin` / `admin123`) i sklep demo (`demo` / `sklep123`) z pracownikami, rabatami i klientami.
+3. Kolejny nowy query: wklej całą zawartość `supabase/seed.sql` i kliknij **Run**.
+   To 16 kategorii i 1489 produktów sklepu demo (plik ma ok. 270 kB – wklejanie może chwilę potrwać).
+   Zamiast wklejania możesz też ustawić `SUPABASE_SERVICE_ROLE_KEY` w `.env.local` i uruchomić `npm run supabase:seed`.
+4. W **Project Settings → API** skopiuj:
+   - `Project URL` → `NEXT_PUBLIC_SUPABASE_URL`
+   - `anon public` key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+5. Utwórz plik `.env.local` (wzór jest w `.env.example`):
+
+   ```env
+   NEXT_PUBLIC_SUPABASE_URL=https://twoj-projekt.supabase.co
+   NEXT_PUBLIC_SUPABASE_ANON_KEY=twoj-klucz-anon
+   SUPABASE_SERVICE_ROLE_KEY=twoj-klucz-service-role   # tylko do skryptu seedującego, nie do Vercel
+   ```
+
+6. Zrestartuj `npm run dev`.
+
+**Realtime (skaner przez internet):** w Supabase otwórz **Database → Replication → Realtime** i włącz Realtime dla projektu. Skaner i kasa używają kanału broadcast (`kasasklep-scan-<kod>`), więc nie trzeba dodawać żadnych tabel. Jeśli Realtime nie działa, skaner nadal połączy się w obrębie tej samej przeglądarki (BroadcastChannel).
+
+**Ważne o bezpieczeństwie:** aplikacja loguje użytkowników sama (login sklepu + PIN), a klucz `anon` ma dostęp do tabel. To wystarcza do nauki i zabawy w gronie rodziny. Nie wpisuj tam prawdziwych danych osobowych ani nie używaj do prawdziwej sprzedaży. Hasła i PIN-y są zapisane jako skrót SHA-256 z solą (nie jawnym tekstem).
+
+## Wdrożenie na GitHub i Vercel (Sawrk robi to sam)
+
+Projekt nie jest nigdzie wdrożony ani wypchnięty na GitHub.
+
+1. **GitHub:** utwórz puste repozytorium (np. `kasasklep`) i wypchnij kod:
+
+   ```bash
+   git remote add origin https://github.com/TWOJ-LOGIN/kasasklep.git
+   git push -u origin main
+   ```
+
+   (Jeśli pracujesz na gałęzi innej niż `main`, najpierw: `git branch -M main`.)
+
+2. **Vercel:** wejdź na [vercel.com](https://vercel.com), **Add New → Project**, wybierz repozytorium `kasasklep`. Framework wykryje się sam (Next.js), ustawień builda nie trzeba zmieniać.
+3. W sekcji **Environment Variables** dodaj (dla Production i Preview):
+
+   | Nazwa | Wartość |
+   |---|---|
+   | `NEXT_PUBLIC_SUPABASE_URL` | Project URL z Supabase |
+   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | klucz anon z Supabase |
+
+   Nie dodawaj `SUPABASE_SERVICE_ROLE_KEY` do Vercel – jest potrzebny tylko lokalnie do seedowania.
+
+4. Kliknij **Deploy**. Po chwili aplikacja będzie pod adresem `https://kasasklep-....vercel.app`.
+5. Wejdź na ten adres, zaloguj się jako administrator i **zmień hasło `admin123`**. Potem zaloguj się do sklepu demo i zmień hasła/PIN-y.
+6. Na telefonie otwórz `https://twoj-adres.vercel.app/skaner`. Kamera działa tylko po HTTPS – Vercel daje HTTPS automatycznie.
+
+Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane tylko w przeglądarce danego urządzenia).
+
+## Role i uprawnienia
+
+| Uprawnienie | Sprzedawca | Menedżer | Właściciel | Podgląd raportów |
+|---|:---:|:---:|:---:|:---:|
+| Sprzedaż, kafelki, waga, rabaty z listy sklepu, paragon | ✔ | ✔ | ✔ | – |
+| Podgląd własnych paragonów z dzisiejszej zmiany | ✔ | – | – | – |
+| Podgląd wszystkich paragonów sklepu | – | ✔ | ✔ | – |
+| Dodawanie klienta do paragonu po numerze (widzi tylko saldo) | ✔ | ✔ | ✔ | – |
+| Rabat niestandardowy (dowolny procent lub kwota) | – | ✔ | ✔ | – |
+| Zwroty (paragon, karta, punkty lub gotówka) | – | ✔ | ✔ | – |
+| Produkty i kategorie (dodawanie, edycja, usuwanie) | – | ✔ | ✔ | – |
+| Rabaty sklepu (kategoria „Rabaty”) | – | ✔ | ✔ | – |
+| Lista klientów programu („Użytkownicy programu”) | – | podgląd | ✔ pełna edycja | – |
+| Zmiana salda punktów i zasad programu | – | – | ✔ | – |
+| Pracownicy kasy (dodawanie, PIN, rola, usuwanie) | – | – | ✔ | – |
+| Raporty sprzedaży, VAT, gotówki, zwrotów | – | – | ✔ | ✔ |
+| Karty lojalnościowe (.docx) | – | – | ✔ | – |
+| Ustawienia sklepu (papier 58/80 mm, % punktów, nazwa, adres) | – | – | ✔ | – |
+
+**Czwarty poziom uprawnień** to rola **„Podgląd raportów”**. Taka osoba (np. księgowa, drugi właściciel, który tylko patrzy na wyniki) loguje się PIN-em jak wszyscy, ale widzi wyłącznie zakładkę „Raporty”. Nie ma dostępu do kasy.
+
+## Jak korzystać z kasy
+
+1. `/sklep` → login i hasło sklepu → wybierz swoją kartę (osobę) → wpisz PIN (albo na komputerze wpisz PIN z klawiatury).
+2. **Sprzedaż:**
+   - Dotknij kafelka = 1 sztuka. Kolejne dotknięcia dodają kolejne sztuki.
+   - **Ile sztuk:** wybierz ×2, ×3, ×6 lub ×12, a każde dotknięcie kafelka doda tyle sztuk. Kliknij ×1, żeby wrócić do pojedynczych sztuk.
+   - **Na wagę:** produkty z żółtą plakietką „na wagę” mają cenę za kilogram. Po dotknięciu wpisz wagę (np. `0,35`) albo wybierz gotową porcję.
+   - **Rabaty:** zakładka „Rabaty” pokazuje rabaty sklepu (lista ustawiona przez menedżera/właściciela). Sprzedawca może dodać tylko rabat z listy. Menedżer i właściciel mogą dodatkowo wpisać rabat niestandardowy (procent lub kwota).
+   - **Klient:** przycisk „Dodaj klienta” w koszyku lub „Klient” na dole. Wpisz numer karty (ciąg cyfr). Sprzedawca widzi tylko saldo punktów klienta i nie może go zmieniać. Menedżer i właściciel widzą też listę klientów do wyszukania.
+   - **Płatność:** „Do płatności” → karta (symulacja terminala) lub gotówka (wpisz kwotę otrzymaną, zobacz resztę) → „Zapłacone”.
+   - **Punkty:** klient dostaje procent od zapłaconej kwoty (domyślnie 5%, ustawia właściciel w „Ustawieniach”). 1 punkt = 1 zł rabatu. Przy płatności można wpisać, ile punktów klient chce użyć (maksymalnie do salda i wartości rachunku).
+   - Po zapłacie pokazuje się paragon. **„Drukuj paragon”** otwiera okno drukowania przeglądarki – wybierz drukarkę termiczną 58 mm (albo 80 mm, jeśli tak ustawiono w „Ustawieniach”) lub „Zapisz jako PDF”. W oknie drukowania ustaw marginesy na „brak”/„domyślne” i skalę 100%.
+3. **Zwroty** (menedżer, właściciel):
+   - Znajdź paragon po numerze (np. `42` albo `0042/12/2026`) albo po karcie klienta (wpisz numer lub zeskanuj kamerą; pojawi się lista paragonów tego klienta).
+   - Zaznacz pozycje: „Zaznacz wszystko do zwrotu” lub wybierz ilość przy każdej pozycji (np. 1 z 2 sztuk; przy produktach na wagę wpisz kilogramy).
+   - Sposób zwrotu: **punkty na konto** (domyślnie, 100% wartości wraca jako punkty; tylko paragon z klientem) albo **gotówka z kasy** (pomniejsza stan kasy i sprzedaż w raportach).
+   - Częściowe zwroty można robić wielokrotnie. Nie da się zwrócić więcej, niż kupiono.
+   - Zasada: przy zwrocie wartość pozycji liczona jest od kwoty zapłaconej (po rabacie). Punkty użyte przy zakupie nie wracają – zwrot trafia w punktach (nowe punkty) albo w gotówce.
+4. **Paragony:** sprzedawca widzi swoje paragony z dzisiejszej zmiany, menedżer i właściciel – wszystkie paragony sklepu. Każdy paragon można otworzyć i wydrukować ponownie.
+
+## Skaner na telefonie (`/skaner`)
+
+![Skaner](docs/screenshots/skaner.png)
+
+1. W kasie na iPadzie (zakładka „Sprzedaż”) dotknij przycisku **Skaner**. Kasa pokaże **6-cyfrowy kod**.
+2. Na telefonie otwórz stronę `/skaner` (np. `https://twoj-adres.vercel.app/skaner`).
+3. Zaloguj się jak w sklepie: login i hasło sklepu, potem PIN pracownika.
+4. Wpisz 6-cyfrowy kod z kasy i dotknij **Połącz**. Gdy kasa pokaże „Telefon podłączony”, telefon jest gotowy.
+5. Dotknij **Włącz kamerę** i skieruj telefon na kod kreskowy. Możesz też wpisać cyfry kodu ręcznie i dotknąć „Wyślij”.
+
+Co robi zeskanowany kod:
+
+- **Kod produktu z bazy** → produkt trafia do koszyka kasy. Dwa skany to dwie sztuki.
+- **Wiele sztuk:** wybierz liczbę na telefonie (×2, ×3, ×6, ×12 – działa raz, na następny skan) albo ustaw „Ile sztuk” w kasie (działa dla każdego skanu, dopóki nie wrócisz do ×1). Pierwszy zeskanowany produkt doda tyle sztuk.
+- **Kod karty klienta** (numer identyfikatora) → klient zostaje dodany do rachunku.
+- Nieznany kod → telefon i kasa pokazują „Nieznany kod”.
+
+Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (albo nie zamkniesz okna „Skaner” w kasie).
+
+**Gdzie to działa:**
+
+- **Z Supabase (Realtime):** z dowolnego telefonu z internetem, także gdy iPad i telefon są w różnych sieciach.
+- **W trybie lokalnym (bez kluczy):** w obrębie tej samej przeglądarki – otwórz `/skaner` w drugiej karcie tej samej przeglądarki (na komputerze) albo na iPadzie w drugiej karcie. To wygodny sposób na przetestowanie skanera bez Supabase.
+
+**Jak działa 6-cyfrowy kod (prosto):** kasa losuje 6 cyfr i „nasłuchuje” na kanale o tej nazwie (np. `kasasklep-scan-482913`). Telefon, po wpisaniu kodu, woła „tu telefon” na tym samym kanale. Kasa odpowiada „tu kasa, jestem” i od tej pory telefon wysyła do niej zeskanowane kody. Kod jest tylko „adresem” do połączenia – nic nie zapisuje i traci ważność po zamknięciu okna „Skaner”.
+
+**Jak działa kod kreskowy (prosto):** kod kreskowy to zapis ciągu cyfr w postaci czarnych kresek różnej szerokości. Na kartach lojalnościowych używamy formatu **Code 128**: każda cyfra numeru to inny układ kresek, a na końcu jest znak „stop”. Skaner (kamera + biblioteka ZXing) zamienia kreski z powrotem na ciąg cyfr i wysyła go do kasy. Kasa szuka produktu z takim kodem, a jeśli go nie ma – klienta z takim numerem.
+
+**Karty pracowników:** świadomie ich nie dodaliśmy. Wyższy poziom uprawnień uzyskuje się, logując się na stronie skanera PIN-em (właściciel `0000` lub menedżer `1111`). PIN w kasie też można zmienić przyciskiem „Zmień kasjera”. Dzięki temu nie trzeba drukować i pilnować dodatkowych kart.
+
+## Karty lojalnościowe do wydruku (Word)
+
+Zakładka **Karty lojalnościowe** (właściciel):
+
+- **Arkusz wszystkich klientów** – pobiera plik `.docx` z kartami wszystkich klientów (siatka 2 kolumny, na stronie A4 mieści się 8 kart z odstępami do wycięcia).
+- **Pojedyncza karta** – przycisk przy wybranym kliencie pobiera plik `.docx` z jedną kartą.
+- Karta to zaokrąglony prostokąt: u góry nazwa sklepu, w środku kod kreskowy (Code 128 z numeru konta), pod nim numer, imię i nazwisko oraz „1 punkt = 1 zł rabatu”.
+- Plik otwórz w Wordzie lub LibreOffice Writer i wydrukuj na A4 (skala 100%).
+
+Karty są obrazkami wstawionymi do dokumentu, więc wyglądają tak samo w każdym programie.
+
+## Raporty (właściciel i „Podgląd raportów”)
+
+Filtry: **Dziś**, **Tydzień** (od poniedziałku), **Miesiąc**, **Wszystko**, **Zakres dat** (od–do).
+
+- Sprzedaż łącznie, liczba paragonów, średni paragon, sprzedaż po zwrotach.
+- **VAT w rozbiciu na stawki** (23%, 8%, 5%, 0%, zw.): sprzedaż brutto i netto, VAT od sprzedaży, zwroty brutto, VAT od zwrotów, VAT do zapłaty.
+- Płatności kartą i gotówką, stan gotówki w kasie (sprzedaż gotówkowa minus zwroty gotówkowe).
+- Zwroty: razem, w punktach, w gotówce.
+- Punkty: naliczone, użyte do zapłaty, zwrócone przy zwrotach, łączne saldo klientów.
+- Najlepiej sprzedające się produkty (ilość sprzedana minus zwrócona).
+- Sprzedaż w czasie (wykres słupkowy: godziny dla „Dziś”, dni dla dłuższych okresów).
+- Liczba klientów i nowych klientów w okresie.
+
+## Produkty i zdjęcia
+
+- Katalog źródłowy: `scripts/catalog/*.mjs` (16 kategorii, 318 pozycji bazowych → 1489 produktów po rozwinięciu marek i odmian).
+- `scripts/fetch-images.mjs` pobiera zdjęcia z **Wikimedia Commons** (wolne licencje), przycina do 200×200 px i zapisuje jako WebP (~7–11 kB każde). Uruchomienie: `npm run images:fetch` (można wznawiać, gotowe pliki są pomijane).
+- `scripts/generate-products.mjs` tworzy `src/data/seed-catalog.json` (nazwy, ceny, VAT, kody EAN-13, przypisanie zdjęć). Uruchomienie: `npm run products:generate`.
+- Źródła i licencje wszystkich zdjęć: [`docs/ZDJECIA.md`](docs/ZDJECIA.md).
+- Właściciel/menedżer może w panelu „Produkty” dodawać, edytować i usuwać produkty, zmieniać kategorie, dodawać rabaty sklepu i skanować kod kreskowy kamerą. Zdjęcie produktu można wgrać z pliku (jest automatycznie zmniejszane do 200×200).
+
+## Testy
+
+```bash
+npm test           # 29 testów jednostkowych (vitest): koszyk, rabaty, VAT, punkty, zwroty, Code 128, EAN-13, SHA-256, raporty, katalog produktów
+npm run typecheck  # TypeScript
+```
+
+Dodatkowo jest scenariusz w przeglądarce (Playwright, Chromium): `npm run e2e` przy uruchomionym `npm start`.
+Przechodzi przez: logowanie sklepu, PIN, dodawanie kafelków, ×3, produkt na wagę, klienta, rabat, płatność gotówką z punktami, wydruk paragonu, skaner (kod 6-cyfrowy, skan produktu, skan karty, wiele sztuk), pobranie pliku .docx, zwrot w punktach i panel administratora.
+Playwright nie jest potrzebny do działania aplikacji – to tylko narzędzie do sprawdzania.
+
+## Struktura projektu
+
+```
+src/app/            strony: / (start), /sklep, /kasa, /admin, /skaner
+src/components/     interfejs: PinLogin, ui, ReceiptView, CameraModal, pos/* (SaleTab, panele)
+src/lib/            logika: types, money, cart, reports, barcode, hash, cards, scan-link, backend (lokalny + Supabase)
+src/data/           seed-catalog.json (1489 produktów)
+public/images/      zdjęcia produktów (WebP 200×200) + placeholder.svg
+supabase/           schema.sql (tabele, polityki, konto admina, sklep demo) i seed.sql (produkty demo)
+scripts/            katalog produktów, pobieranie zdjęć, generator danych, seed Supabase, test e2e
+docs/               ZDJECIA.md (źródła zdjęć), screenshots/
+```
+
+## Czego potrzebuję od Sawrka
+
+1. **Darmowe konto Supabase** i projekt (region np. Frankfurt).
+2. Z **Project Settings → API**: `Project URL` oraz klucz `anon public`. Klucz `service_role` jest opcjonalny (tylko do szybszego seedowania z terminala).
+3. Po wgraniu `schema.sql` i `seed.sql` w Supabase: włączenie Realtime (Database → Replication → Realtime).
+4. Konto GitHub i Vercel do wdrożenia (instrukcja wyżej) oraz zmianę haseł demo po pierwszym uruchomieniu.
+
+Klucze wklej do `.env.local` lokalnie oraz do Environment Variables w Vercel. Nie wysyłaj ich czatem i nie dodawaj `service_role` do Vercel.
+
+## Co jest sprawdzone, a czego nie
+
+**Sprawdzone:**
+
+- `npm run build` i `npm run typecheck` przechodzą.
+- 29 testów jednostkowych przechodzi.
+- Scenariusz w przeglądarce (Chromium, okno 1180×820 jak iPad w poziomie, telefon 390×844) w trybie lokalnym: logowanie, kasa, koszyk, waga, klient, rabat, płatność gotówką z punktami, paragon i wywołanie wydruku, skaner w drugiej karcie (połączenie kodem, skan produktu, karty klienta, wiele sztuk), pobranie pliku Word (sprawdzony strukturalnie: 6 kart, 3 tabele), zwrot w punktach, panel administratora. Konsola bez błędów.
+- Wygląd oceniony na zrzutach ekranu z testu (kilka w `docs/screenshots/`).
+
+**Niesprawdzone (nie miałem danych dostępowych ani urządzeń):**
+
+- Tryb Supabase – kod jest napisany, ale nie uruchamiałem go na prawdziwym projekcie (brak kluczy). Pierwsze uruchomienie z Supabase warto zrobić razem i sprawdzić logowanie, paragon i Realtime.
+- Skanowanie kamerą na prawdziwym telefonie (w teście nie ma kamery – sprawdzona została część bez kamery: łączenie z kasą i wysyłanie kodów). Pamiętaj: kamera w przeglądarce wymaga HTTPS (Vercel) albo `localhost`.
+- Druk na prawdziwej drukarce termicznej 58 mm (sprawdzone tylko wywołanie okna drukowania i obszar wydruku; wygląd na papierze zależy od drukarki i sterownika).
+- Długotrwałe używanie z wieloma urządzeniami naraz (Supabase nie ma transakcji przy kasie – przy jednoczesnej sprzedaży na dwóch kasach numer paragonu mógłby się powtórzyć; dla jednej kasy na sklep to bez znaczenia).
