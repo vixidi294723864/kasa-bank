@@ -1,0 +1,732 @@
+"use client";
+
+// Zakładka „Promocje” (menedżer i właściciel): promocje na artykuł, na zakupy (próg kwotowy), z kartą lojalnościową.
+import { BadgePercent, CreditCard, Pencil, Plus, Search, ShoppingCart, Tag, Trash2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Alert, Badge, Btn, Card, EmptyState, Field, Input, Modal, cx } from "@/components/ui";
+import { newId } from "@/lib/ids";
+import { fmtPln, parsePln } from "@/lib/money";
+import { promoDescription, promoKindShort } from "@/lib/promotions";
+import type { Category, Product, Promotion, PromotionDiscountType, PromotionKind, PromotionScope } from "@/lib/types";
+import type { PosCtx } from "../ctx";
+
+type KindFilter = "all" | PromotionKind;
+
+interface PromoForm {
+  id?: string;
+  name: string;
+  kind: PromotionKind;
+  active: boolean;
+  productId: string;
+  mode: "always" | "quantity";
+  minQty: string;
+  threshold: string;
+  scope: PromotionScope;
+  categoryId: string;
+  discountType: PromotionDiscountType;
+  value: string;
+}
+
+const KIND_ICON: Record<PromotionKind, typeof Tag> = {
+  product: Tag,
+  cart: ShoppingCart,
+  loyalty: CreditCard,
+};
+
+const KIND_COLOR: Record<PromotionKind, "amber" | "emerald" | "violet"> = {
+  product: "amber",
+  cart: "emerald",
+  loyalty: "violet",
+};
+
+function emptyForm(kind: PromotionKind, categories: Category[]): PromoForm {
+  return {
+    name: "",
+    kind,
+    active: true,
+    productId: "",
+    mode: "always",
+    minQty: "2",
+    threshold: "",
+    scope: "all",
+    categoryId: categories[0]?.id ?? "",
+    discountType: "percent",
+    value: "",
+  };
+}
+
+export function PromotionsPanel({ pos }: { pos: PosCtx }) {
+  const { backend, store, promotions, setPromotions, products, categories, toast } = pos;
+  const [filter, setFilter] = useState<KindFilter>("all");
+  const [form, setForm] = useState<PromoForm | null>(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const sortedCats = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
+  const list = useMemo(
+    () => promotions.filter((p) => filter === "all" || p.kind === filter),
+    [promotions, filter],
+  );
+
+  function openAdd(kind: PromotionKind = "product") {
+    setError("");
+    setForm(emptyForm(kind, sortedCats));
+  }
+
+  function openEdit(p: Promotion) {
+    setError("");
+    setForm({
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      active: p.active,
+      productId: p.productId ?? "",
+      mode: p.mode === "quantity" ? "quantity" : "always",
+      minQty: String(p.minQty ?? 1),
+      threshold: p.threshold ? fmtPln(p.threshold).replace(" zł", "") : "",
+      scope: p.scope ?? "all",
+      categoryId: p.categoryId ?? sortedCats[0]?.id ?? "",
+      discountType: p.discountType,
+      value: p.discountType === "percent" ? String(p.value) : fmtPln(p.value).replace(" zł", ""),
+    });
+  }
+
+  function changeKind(kind: PromotionKind) {
+    if (!form) return;
+    setError("");
+    setForm({
+      ...form,
+      kind,
+      scope: "all",
+      discountType: "percent",
+      value: "",
+      mode: "always",
+      minQty: "2",
+      threshold: "",
+    });
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form) return;
+    setError("");
+    const name = form.name.trim();
+    if (name.length < 2) {
+      setError("Podaj nazwę promocji, np. „Pomidory -50% z kartą”.");
+      return;
+    }
+
+    const allowedTypes: PromotionDiscountType[] =
+      form.kind === "product" ? ["percent", "amount_per_unit", "bundle_price"] : ["percent", "amount"];
+    const discountType = allowedTypes.includes(form.discountType) ? form.discountType : "percent";
+
+    let value: number;
+    if (discountType === "percent") {
+      value = Number(form.value.replace(",", "."));
+      if (!Number.isFinite(value) || value <= 0 || value > 100) {
+        setError("Procent rabatu musi być liczbą od 1 do 100.");
+        return;
+      }
+    } else {
+      const gr = parsePln(form.value);
+      if (gr === null || gr <= 0) {
+        setError(discountType === "amount_per_unit" ? "Podaj poprawną kwotę rabatu na sztukę, np. 1,00." : "Podaj poprawną kwotę, np. 5,00.");
+        return;
+      }
+      value = gr;
+    }
+
+    const next: Promotion = {
+      id: form.id ?? newId("prm"),
+      storeId: store.id,
+      name,
+      kind: form.kind,
+      active: form.active,
+      discountType,
+      value,
+    };
+
+    if (form.kind === "product") {
+      if (!form.productId) {
+        setError("Wybierz produkt, którego dotyczy promocja.");
+        return;
+      }
+      next.productId = form.productId;
+      next.categoryId = null;
+      next.threshold = 0;
+      next.scope = "all";
+      if (discountType === "bundle_price") {
+        const n = Math.floor(Number(form.minQty.replace(",", ".")));
+        if (!Number.isFinite(n) || n < 2) {
+          setError("Liczba sztuk w zestawie musi być liczbą całkowitą od 2 w górę.");
+          return;
+        }
+        next.mode = "quantity";
+        next.minQty = n;
+        if (value >= n * (products.find((p) => p.id === form.productId)?.price ?? 0)) {
+          setError("Cena zestawu musi być niższa niż zwykła cena tych sztuk.");
+          return;
+        }
+      } else {
+        next.mode = form.mode;
+        if (form.mode === "quantity") {
+          const n = Math.floor(Number(form.minQty.replace(",", ".")));
+          if (!Number.isFinite(n) || n < 2) {
+            setError("Próg ilościowy musi być liczbą całkowitą od 2 w górę.");
+            return;
+          }
+          next.minQty = n;
+        } else {
+          next.minQty = 1;
+        }
+      }
+    } else if (form.kind === "cart") {
+      const threshold = parsePln(form.threshold);
+      if (threshold === null || threshold <= 0) {
+        setError("Podaj próg zakupów w złotych, np. 50,00.");
+        return;
+      }
+      if ((form.scope === "category" || form.scope === "category_except") && !form.categoryId) {
+        setError("Wybierz kategorię dla tej promocji.");
+        return;
+      }
+      next.threshold = threshold;
+      next.scope = form.scope;
+      next.categoryId = form.scope === "category" || form.scope === "category_except" ? form.categoryId : null;
+      next.mode = "always";
+      next.minQty = 1;
+      next.productId = null;
+    } else {
+      if (form.scope === "product" && !form.productId) {
+        setError("Wybierz produkt dla promocji z kartą.");
+        return;
+      }
+      if (form.scope === "category" && !form.categoryId) {
+        setError("Wybierz kategorię dla promocji z kartą.");
+        return;
+      }
+      next.scope = form.scope;
+      next.productId = form.scope === "product" ? form.productId : null;
+      next.categoryId = form.scope === "category" ? form.categoryId : null;
+      next.mode = "always";
+      next.minQty = 1;
+      next.threshold = 0;
+    }
+
+    setSaving(true);
+    try {
+      await backend.savePromotion(next);
+      setPromotions((l) => (l.some((x) => x.id === next.id) ? l.map((x) => (x.id === next.id ? next : x)) : [...l, next]));
+      toast(next.active ? (form.id ? "Zapisano promocję." : "Dodano promocję.") : "Zapisano promocję (wyłączona).");
+      setForm(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Nie udało się zapisać promocji.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggle(p: Promotion) {
+    const next = { ...p, active: !p.active };
+    try {
+      await backend.savePromotion(next);
+      setPromotions((l) => l.map((x) => (x.id === next.id ? next : x)));
+      toast(next.active ? `Promocja „${next.name}” włączona.` : `Promocja „${next.name}” wyłączona.`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Nie udało się zmienić promocji.");
+    }
+  }
+
+  async function remove(p: Promotion) {
+    if (!confirm(`Usunąć promocję „${p.name}”?`)) return;
+    try {
+      await backend.deletePromotion(p.id);
+      setPromotions((l) => l.filter((x) => x.id !== p.id));
+      toast("Promocja usunięta.");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Nie udało się usunąć promocji.");
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-extrabold text-slate-900">
+            <BadgePercent className="h-6 w-6 text-rose-500" /> Promocje
+          </h1>
+          <p className="text-sm text-slate-500">
+            Promocje naliczają się automatycznie w koszyku. Produkty objęte promocją widać w kategorii <b>Przeceny</b> na kasie.
+          </p>
+        </div>
+        <Btn onClick={() => openAdd("product")}>
+          <Plus className="h-5 w-5" /> Dodaj promocję
+        </Btn>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-200/70">
+          {(
+            [
+              { id: "all", label: "Wszystkie" },
+              { id: "product", label: "Na artykuł" },
+              { id: "cart", label: "Na zakupy" },
+              { id: "loyalty", label: "Z kartą" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setFilter(t.id)}
+              className={cx(
+                "h-10 cursor-pointer rounded-xl px-4 text-sm font-bold transition",
+                filter === t.id ? "bg-emerald-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100",
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="rounded-2xl bg-amber-50 px-4 py-2 text-xs leading-snug text-amber-900 ring-1 ring-amber-200/70">
+          <b>Zasady łączenia:</b> 1 promocja na artykuł (największa) → promocje z kartą (procenty się sumują, maks. 100%) → próg zakupów (procenty się sumują) → kwoty na końcu.
+        </div>
+      </div>
+
+      {list.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<BadgePercent className="h-10 w-10" />}
+            title={promotions.length === 0 ? "Brak promocji" : "Brak promocji w tym filtrze"}
+            text="Dodaj pierwszą promocję: na artykuł (np. 3 sztuki -20%), na zakupy (np. od 50 zł -2 zł) albo z kartą lojalnościową."
+          />
+        </Card>
+      ) : (
+        <div className="grid gap-2.5 md:grid-cols-2">
+          {list.map((p) => {
+            const Icon = KIND_ICON[p.kind];
+            return (
+              <Card key={p.id} className={cx("flex items-start gap-3 p-4 transition", !p.active && "opacity-60")}>
+                <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-slate-100 text-slate-700">
+                  <Icon className="h-5 w-5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="truncate font-bold text-slate-900">{p.name}</div>
+                    <Badge color={KIND_COLOR[p.kind]}>{promoKindShort(p.kind)}</Badge>
+                    <Badge color={p.active ? "emerald" : "slate"}>{p.active ? "Włączona" : "Wyłączona"}</Badge>
+                  </div>
+                  <div className="mt-0.5 text-sm text-slate-500">{promoDescription(p, products, sortedCats)}</div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    onClick={() => void toggle(p)}
+                    className={cx(
+                      "relative h-7 w-12 cursor-pointer rounded-full transition",
+                      p.active ? "bg-emerald-500" : "bg-slate-300",
+                    )}
+                    title={p.active ? "Wyłącz promocję" : "Włącz promocję"}
+                    aria-label={p.active ? "Wyłącz promocję" : "Włącz promocję"}
+                    aria-pressed={p.active}
+                  >
+                    <span className={cx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all", p.active ? "left-[22px]" : "left-0.5")} />
+                  </button>
+                  <button onClick={() => openEdit(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-emerald-700" aria-label="Edytuj">
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button onClick={() => void remove(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <Modal
+        open={form !== null}
+        onClose={() => setForm(null)}
+        title={form?.id ? "Edytuj promocję" : "Nowa promocja"}
+        subtitle="Promocja działa od razu na kasie i w kategorii Przeceny."
+        size="lg"
+      >
+        {form ? (
+          <form onSubmit={save} className="flex flex-col gap-4">
+            {/* Rodzaj promocji */}
+            <div className="grid gap-2 sm:grid-cols-3">
+              {(
+                [
+                  { id: "product", label: "Na artykuł", hint: "np. 3 sztuki -20%", icon: Tag },
+                  { id: "cart", label: "Na zakupy", hint: "np. od 50 zł -2 zł", icon: ShoppingCart },
+                  { id: "loyalty", label: "Z kartą", hint: "np. pomidory -50%", icon: CreditCard },
+                ] as const
+              ).map((k) => (
+                <button
+                  key={k.id}
+                  type="button"
+                  onClick={() => changeKind(k.id)}
+                  className={cx(
+                    "flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3 text-left transition",
+                    form.kind === k.id ? "border-emerald-500 bg-emerald-50" : "border-slate-200 bg-white hover:border-slate-300",
+                  )}
+                >
+                  <k.icon className={cx("h-5 w-5 shrink-0", form.kind === k.id ? "text-emerald-700" : "text-slate-500")} />
+                  <span>
+                    <span className="block text-sm font-bold text-slate-900">{k.label}</span>
+                    <span className="text-xs text-slate-500">{k.hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <Field label="Nazwa promocji (widoczna na kasie i paragonie)">
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder={
+                  form.kind === "product" ? "np. Czekolada 3 szt. -20%" : form.kind === "cart" ? "np. Zakupy od 50 zł -2 zł" : "np. Pomidory -50% z kartą"
+                }
+                autoFocus
+              />
+            </Field>
+
+            {/* Pola zależne od rodzaju */}
+            {form.kind === "product" ? (
+              <>
+                <ProductPicker
+                  products={products}
+                  value={form.productId}
+                  onChange={(id) => setForm({ ...form, productId: id })}
+                />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Rabat">
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+                      {(
+                        [
+                          { id: "percent", label: "Procent" },
+                          { id: "amount_per_unit", label: "Kwota/szt." },
+                          { id: "bundle_price", label: "Cena za N" },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              discountType: t.id,
+                              mode: t.id === "bundle_price" ? "quantity" : form.mode,
+                              value: "",
+                            })
+                          }
+                          className={cx(
+                            "h-10 cursor-pointer rounded-lg px-1 text-xs font-bold transition",
+                            form.discountType === t.id ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                          )}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                  <Field
+                    label={
+                      form.discountType === "percent"
+                        ? "Rabat (%)"
+                        : form.discountType === "amount_per_unit"
+                          ? "Rabat na sztukę (zł)"
+                          : `Cena za ${Math.max(1, Number(form.minQty) || 1)} szt. (zł)`
+                    }
+                  >
+                    <Input
+                      inputMode="decimal"
+                      value={form.value}
+                      onChange={(e) => setForm({ ...form, value: e.target.value.replace(/[^\d.,]/g, "") })}
+                      placeholder={form.discountType === "percent" ? "np. 20" : form.discountType === "bundle_price" ? "np. 5,00" : "np. 1,00"}
+                    />
+                  </Field>
+                </div>
+                {form.discountType !== "bundle_price" ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Kiedy działa">
+                      <div className="flex rounded-xl bg-slate-100 p-1">
+                        {(
+                          [
+                            { id: "always", label: "Zawsze" },
+                            { id: "quantity", label: "Od ilości sztuk" },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setForm({ ...form, mode: m.id })}
+                            className={cx(
+                              "h-10 flex-1 cursor-pointer rounded-lg text-sm font-bold transition",
+                              form.mode === m.id ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                            )}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </Field>
+                    {form.mode === "quantity" ? (
+                      <Field label="Od ilu sztuk (N)" hint="Np. 3 = przy zakupie 3 sztuk rabat obejmie wszystkie 3.">
+                        <Input
+                          inputMode="numeric"
+                          value={form.minQty}
+                          onChange={(e) => setForm({ ...form, minQty: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                          placeholder="np. 3"
+                          className="max-w-[140px] text-center text-lg font-bold"
+                        />
+                      </Field>
+                    ) : null}
+                  </div>
+                ) : (
+                  <Field label="Liczba sztuk w zestawie (N)" hint="Cena zestawu obejmuje każdą pełną grupę N sztuk, reszta w normalnej cenie.">
+                    <Input
+                      inputMode="numeric"
+                      value={form.minQty}
+                      onChange={(e) => setForm({ ...form, minQty: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                      placeholder="np. 2"
+                      className="max-w-[140px] text-center text-lg font-bold"
+                    />
+                  </Field>
+                )}
+              </>
+            ) : null}
+
+            {form.kind === "cart" ? (
+              <>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Próg zakupów (zł)" hint="Promocja działa, gdy wartość objętych artykułów osiągnie tę kwotę.">
+                    <Input
+                      inputMode="decimal"
+                      value={form.threshold}
+                      onChange={(e) => setForm({ ...form, threshold: e.target.value.replace(/[^\d.,]/g, "") })}
+                      placeholder="np. 50,00"
+                    />
+                  </Field>
+                  <Field label="Rabat">
+                    <div className="flex rounded-xl bg-slate-100 p-1">
+                      {(
+                        [
+                          { id: "percent", label: "Procent" },
+                          { id: "amount", label: "Kwota" },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setForm({ ...form, discountType: t.id, value: "" })}
+                          className={cx(
+                            "h-10 flex-1 cursor-pointer rounded-lg text-sm font-bold transition",
+                            form.discountType === t.id ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                          )}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label={form.discountType === "percent" ? "Rabat (%)" : "Kwota rabatu (zł)"}>
+                    <Input
+                      inputMode="decimal"
+                      value={form.value}
+                      onChange={(e) => setForm({ ...form, value: e.target.value.replace(/[^\d.,]/g, "") })}
+                      placeholder={form.discountType === "percent" ? "np. 5" : "np. 2,00"}
+                    />
+                  </Field>
+                  <Field label="Zakres">
+                    <div className="flex flex-col gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "Wszystkie artykuły" },
+                          { id: "category", label: "Tylko wybrana kategoria" },
+                          { id: "category_except", label: "Wszystkie oprócz wybranej kategorii" },
+                        ] as const
+                      ).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setForm({ ...form, scope: s.id })}
+                          className={cx(
+                            "h-10 cursor-pointer rounded-xl border-2 px-3 text-left text-sm font-bold transition",
+                            form.scope === s.id ? "border-emerald-500 bg-emerald-50 text-emerald-800" : "border-slate-200 text-slate-600 hover:bg-slate-50",
+                          )}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
+                {form.scope === "category" || form.scope === "category_except" ? (
+                  <CategorySelect categories={sortedCats} value={form.categoryId} onChange={(id) => setForm({ ...form, categoryId: id })} />
+                ) : null}
+              </>
+            ) : null}
+
+            {form.kind === "loyalty" ? (
+              <>
+                <div className="rounded-2xl bg-violet-50 p-4 text-sm text-violet-900">
+                  Promocja z kartą działa zawsze, gdy karta klienta jest zeskanowana lub wybrana — niezależnie od ilości i kwoty zakupów.
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      { id: "all", label: "Cały koszyk" },
+                      { id: "product", label: "Wybrany produkt" },
+                      { id: "category", label: "Wybrana kategoria" },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setForm({ ...form, scope: s.id })}
+                      className={cx(
+                        "h-11 cursor-pointer rounded-xl border-2 px-3 text-sm font-bold transition",
+                        form.scope === s.id ? "border-violet-500 bg-violet-50 text-violet-800" : "border-slate-200 text-slate-600 hover:bg-slate-50",
+                      )}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                {form.scope === "product" ? (
+                  <ProductPicker products={products} value={form.productId} onChange={(id) => setForm({ ...form, productId: id })} />
+                ) : null}
+                {form.scope === "category" ? (
+                  <CategorySelect categories={sortedCats} value={form.categoryId} onChange={(id) => setForm({ ...form, categoryId: id })} />
+                ) : null}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Rabat">
+                    <div className="flex rounded-xl bg-slate-100 p-1">
+                      {(
+                        [
+                          { id: "percent", label: "Procent" },
+                          { id: "amount", label: "Kwota" },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setForm({ ...form, discountType: t.id, value: "" })}
+                          className={cx(
+                            "h-10 flex-1 cursor-pointer rounded-lg text-sm font-bold transition",
+                            form.discountType === t.id ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                          )}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                  <Field label={form.discountType === "percent" ? "Rabat (%)" : "Kwota rabatu (zł)"} hint={form.discountType === "amount" ? "Kwota od wartości objętych artykułów." : undefined}>
+                    <Input
+                      inputMode="decimal"
+                      value={form.value}
+                      onChange={(e) => setForm({ ...form, value: e.target.value.replace(/[^\d.,]/g, "") })}
+                      placeholder={form.discountType === "percent" ? "np. 50" : "np. 5,00"}
+                    />
+                  </Field>
+                </div>
+              </>
+            ) : null}
+
+            <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-700">
+              <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="h-4 w-4 accent-emerald-600" />
+              Promocja włączona (od razu działa na kasie)
+            </label>
+
+            {error ? <Alert tone="error">{error}</Alert> : null}
+            <div className="flex justify-end gap-2">
+              <Btn type="button" variant="secondary" onClick={() => setForm(null)}>
+                Anuluj
+              </Btn>
+              <Btn type="submit" disabled={saving}>
+                {form.id ? "Zapisz zmiany" : "Dodaj promocję"}
+              </Btn>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+/* ------------------------------ wybór produktu / kategorii ------------------------------ */
+
+function ProductPicker({ products, value, onChange }: { products: Product[]; value: string; onChange: (id: string) => void }) {
+  const [query, setQuery] = useState("");
+  const selected = products.find((p) => p.id === value) ?? null;
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const arr = q
+      ? products.filter((p) => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.includes(q)))
+      : products;
+    return arr.slice(0, 40);
+  }, [products, query]);
+
+  return (
+    <div>
+      <div className="mb-1.5 text-sm font-semibold text-slate-700">Produkt</div>
+      {selected ? (
+        <div className="mb-2 flex items-center gap-3 rounded-2xl bg-emerald-50 p-3">
+          <img src={selected.image} alt="" className="h-11 w-11 rounded-xl bg-white object-cover" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-bold text-slate-900">{selected.name}</div>
+            <div className="text-xs text-slate-500">{fmtPln(selected.price)}</div>
+          </div>
+          <button type="button" onClick={() => onChange("")} className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-slate-500 hover:bg-white" aria-label="Wyczyść produkt">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Szukaj produktu po nazwie lub kodzie…" className="pl-10" />
+      </div>
+      <div className="mt-2 max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-200">
+        {results.length === 0 ? <div className="p-4 text-center text-sm text-slate-500">Brak produktów.</div> : null}
+        {results.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => onChange(p.id)}
+            className={cx(
+              "flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition hover:bg-emerald-50",
+              p.id === value && "bg-emerald-50",
+            )}
+          >
+            <img src={p.image} alt="" className="h-9 w-9 shrink-0 rounded-lg bg-slate-100 object-cover" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-slate-800">{p.name}</span>
+              <span className="text-xs text-slate-500">{fmtPln(p.price)}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CategorySelect({ categories, value, onChange }: { categories: Category[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <Field label="Kategoria">
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-12 w-full cursor-pointer rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
+      >
+        {categories.length === 0 ? <option value="">Brak kategorii</option> : null}
+        {categories.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.emoji} {c.name}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}

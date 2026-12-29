@@ -10,6 +10,7 @@ import type {
   Customer,
   Discount,
   Product,
+  Promotion,
   Receipt,
   Refund,
   Staff,
@@ -17,7 +18,7 @@ import type {
 } from "./types";
 
 const DB_NAME = "kasasklep";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const STORES = [
   "admins",
   "stores",
@@ -25,6 +26,7 @@ export const STORES = [
   "categories",
   "products",
   "discounts",
+  "promotions",
   "customers",
   "receipts",
   "refunds",
@@ -205,6 +207,16 @@ export class LocalBackend implements Backend {
   }
   async deleteDiscount(id: string) {
     await remove("discounts", id);
+  }
+
+  listPromotions(storeId: string) {
+    return byStore<Promotion>("promotions", storeId);
+  }
+  async savePromotion(promotion: Promotion) {
+    await put("promotions", promotion);
+  }
+  async deletePromotion(id: string) {
+    await remove("promotions", id);
   }
 
   listCustomers(storeId: string) {

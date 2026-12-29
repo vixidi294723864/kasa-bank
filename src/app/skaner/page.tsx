@@ -1,8 +1,9 @@
 "use client";
 
 // Skaner na telefonie (/skaner): logowanie sklepu, PIN, kod 6-cyfrowy z kasy i skanowanie kodów kamerą.
+// Parowanie jest zapamiętane (localStorage): po zamknięciu i ponownym otwarciu strony skaner łączy się sam.
 import Link from "next/link";
-import { ArrowLeft, Camera, CameraOff, CheckCircle2, Delete, Link2, LogOut, ScanBarcode, Send, Smartphone, Unlink, XCircle } from "lucide-react";
+import { ArrowLeft, Camera, CameraOff, CheckCircle2, Delete, Link2, LogOut, ScanBarcode, Send, Smartphone, Unlink, WifiOff, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Logo } from "@/components/Logo";
 import { PinLogin } from "@/components/PinLogin";
@@ -10,6 +11,7 @@ import { Alert, Badge, Btn, Field, Input, Spinner, cx } from "@/components/ui";
 import { getBackend, type Backend } from "@/lib/backend";
 import { normalizeScanned } from "@/lib/barcode";
 import { openScanLink, type ScanLink } from "@/lib/scan-link";
+import { scannerPairing } from "@/lib/scan-session";
 import { DEMO_STORE } from "@/lib/seed";
 import { ROLE_LABEL, type Staff, type Store } from "@/lib/types";
 import { useZxingScanner } from "@/lib/use-zxing";
@@ -29,6 +31,7 @@ interface LogEntry {
 }
 
 const QTY_CHOICES = [1, 2, 3, 6, 12];
+const ROLE_ORDER = { owner: 0, manager: 1, seller: 2, viewer: 3 } as const;
 
 export default function ScannerPage() {
   const [backend, setBackend] = useState<Backend | null>(null);
@@ -46,38 +49,160 @@ export default function ScannerPage() {
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
   const [posState, setPosState] = useState<PosState | null>(null);
+  const [posOnline, setPosOnline] = useState(false);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [myQty, setMyQty] = useState(1);
   const [manual, setManual] = useState("");
 
   const linkRef = useRef<ScanLink | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const codeRef = useRef(code);
-  codeRef.current = code;
   const myQtyRef = useRef(myQty);
   myQtyRef.current = myQty;
+  const storeRef = useRef<Store | null>(store);
+  const staffRef = useRef<Staff | null>(staff);
+  storeRef.current = store;
+  staffRef.current = staff;
+  const posStateRef = useRef<PosState | null>(posState);
+  posStateRef.current = posState;
+  const offlineTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { running, error: camError, start, stop } = useZxingScanner(videoRef, (text) => sendScan(text));
 
-  useEffect(() => {
-    (async () => {
-      const b = await getBackend();
-      setBackend(b);
-      setPhase("store");
-    })();
+  const closeLink = useCallback(async (notifyPos: boolean) => {
+    const link = linkRef.current;
+    linkRef.current = null;
+    if (!link) return;
+    try {
+      if (notifyPos) link.send({ type: "bye", from: "phone" });
+      await link.close();
+    } catch {
+      // ignorujemy
+    }
   }, []);
 
-  // Zamknięcie strony = rozłączenie skanera.
+  const disconnect = useCallback(
+    async (message?: string) => {
+      if (offlineTimer.current) {
+        clearTimeout(offlineTimer.current);
+        offlineTimer.current = null;
+      }
+      scannerPairing.clearPhone();
+      await closeLink(true);
+      stop();
+      setPosState(null);
+      setPosOnline(false);
+      setConnecting(false);
+      setConnectError(message ?? "");
+      setPhase("code");
+    },
+    [closeLink, stop],
+  );
+
+  const disconnectRef = useRef(disconnect);
+  disconnectRef.current = disconnect;
+
+  const markOnline = useCallback(() => {
+    setPosOnline(true);
+    if (offlineTimer.current) clearTimeout(offlineTimer.current);
+    offlineTimer.current = setTimeout(() => setPosOnline(false), 12000);
+  }, []);
+
+  const openLink = useCallback(
+    async (c: string, onState?: () => void): Promise<ScanLink> => {
+      await closeLink(false);
+      const link = await openScanLink(c);
+      linkRef.current = link;
+      link.onMessage((msg) => {
+        if (linkRef.current !== link) return;
+        if (msg.type === "state") {
+          markOnline();
+          setPosState({ storeName: msg.storeName, staffName: msg.staffName, qty: msg.qty });
+          setConnecting(false);
+          setPhase("scan");
+          const st = storeRef.current;
+          const sf = staffRef.current;
+          if (st && sf) scannerPairing.setPhone({ storeId: st.id, staffId: sf.id, code: c });
+          onState?.();
+        } else if (msg.type === "ack") {
+          setLog((l) => [{ ok: msg.ok, text: msg.text, at: Date.now() }, ...l].slice(0, 12));
+          setMyQty(1);
+        } else if (msg.type === "bye" && msg.from === "pos") {
+          void disconnectRef.current("Kasa została rozłączona.");
+        }
+      });
+      return link;
+    },
+    [closeLink, markOnline],
+  );
+
+  // Start: wczytaj backend i odtwórz zapamiętane parowanie (sklep + pracownik + kod).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const b = await getBackend();
+        if (cancelled) return;
+        setBackend(b);
+        const saved = scannerPairing.getPhone();
+        if (!saved) {
+          setPhase("store");
+          return;
+        }
+        const st = await b.getStore(saved.storeId);
+        if (cancelled) return;
+        if (!st || st.blocked) {
+          scannerPairing.clearPhone();
+          setPhase("store");
+          return;
+        }
+        const list = await b.listStaff(saved.storeId);
+        if (cancelled) return;
+        const sf = list.find((s) => s.id === saved.staffId && s.role !== "viewer") ?? null;
+        if (!sf) {
+          scannerPairing.clearPhone();
+          setPhase("store");
+          return;
+        }
+        const sorted = [...list].sort((a, c) => ROLE_ORDER[a.role] - ROLE_ORDER[c.role]).filter((s) => s.role !== "viewer");
+        setStore(st);
+        setStaffList(sorted);
+        setStaff(sf);
+        setCode(saved.code);
+        setPhase("scan"); // ekran „Szukam kasy…” – pojawia się, dopóki kasa nie odpowie
+        void openLink(saved.code);
+      } catch {
+        if (!cancelled) setPhase("store");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [openLink]);
+
+  // Czyszczenie przy zamknięciu karty: zamykamy łącze, ale NIE wysyłamy „bye” –
+  // parowanie zostaje zapamiętane i po ponownym otwarciu strony skaner wraca.
   useEffect(() => {
     return () => {
+      if (offlineTimer.current) clearTimeout(offlineTimer.current);
       try {
-        linkRef.current?.send({ type: "bye", from: "phone" });
         void linkRef.current?.close();
       } catch {
         // ignorujemy
       }
+      linkRef.current = null;
     };
   }, []);
+
+  // Puls „hello” do kasy: kasa odpowiada „state” i dzięki temu wiemy, że jest połączona.
+  useEffect(() => {
+    if ((phase !== "scan" && !connecting) || !staff || !store) return;
+    const beat = () => {
+      if (linkRef.current) linkRef.current.send({ type: "hello", from: "phone" });
+    };
+    beat();
+    const t = setInterval(beat, 2500);
+    return () => clearInterval(t);
+  }, [phase, connecting, staff, store]);
 
   /* ---------- logowanie sklepu i PIN ---------- */
 
@@ -93,7 +218,7 @@ export default function ScannerPage() {
         return;
       }
       const list = await backend.listStaff(res.store.id);
-      list.sort((a, c) => ({ owner: 0, manager: 1, seller: 2, viewer: 3 })[a.role] - { owner: 0, manager: 1, seller: 2, viewer: 3 }[c.role]);
+      list.sort((a, c) => ROLE_ORDER[a.role] - ROLE_ORDER[c.role]);
       setStore(res.store);
       setStaffList(list.filter((s) => s.role !== "viewer"));
       setPassword("");
@@ -107,21 +232,6 @@ export default function ScannerPage() {
 
   /* ---------- łączenie z kasą ---------- */
 
-  const disconnect = useCallback(async (message?: string) => {
-    try {
-      linkRef.current?.send({ type: "bye", from: "phone" });
-      await linkRef.current?.close();
-    } catch {
-      // ignorujemy
-    }
-    linkRef.current = null;
-    stop();
-    setPosState(null);
-    setConnecting(false);
-    setConnectError(message ?? "");
-    setPhase("code");
-  }, [stop]);
-
   const connect = useCallback(
     async (rawCode: string) => {
       const c = rawCode.replace(/\D/g, "");
@@ -132,47 +242,25 @@ export default function ScannerPage() {
       setConnecting(true);
       setConnectError("");
       setPosState(null);
+      setPosOnline(false);
       setLog([]);
       setMyQty(1);
-      try {
-        linkRef.current?.send({ type: "bye", from: "phone" });
-        await linkRef.current?.close();
-      } catch {
-        // ignorujemy
-      }
-      const link = await openScanLink(c);
-      linkRef.current = link;
-
       let gotState = false;
-      let finished = false;
-      link.onMessage((msg) => {
-        if (finished) return;
-        if (msg.type === "state") {
-          gotState = true;
-          setPosState({ storeName: msg.storeName, staffName: msg.staffName, qty: msg.qty });
-          setConnecting(false);
-          setPhase("scan");
-        } else if (msg.type === "ack") {
-          setLog((l) => [{ ok: msg.ok, text: msg.text, at: Date.now() }, ...l].slice(0, 12));
-          setMyQty(1);
-        } else if (msg.type === "bye") {
-          finished = true;
-          void disconnect("Kasa została rozłączona.");
-        }
+      const link = await openLink(c, () => {
+        gotState = true;
       });
-
-      // Wołamy kasę kilka razy, aż odpowie.
-      for (let i = 0; i < 4 && !gotState && !finished; i++) {
-        link.send({ type: "hello", from: "phone" });
+      // Pętla „hello” wysyła puls, dopóki kasa nie odpowie.
+      for (let i = 0; i < 8 && !gotState; i++) {
         await new Promise((r) => setTimeout(r, 1000));
-        if (linkRef.current !== link) return;
       }
-      if (!gotState && !finished) {
-        finished = true;
-        await disconnect("Nie znaleziono kasy o tym kodzie. Sprawdź, czy okno „Skaner” jest otwarte na iPadzie, i spróbuj ponownie.");
+      if (!gotState && linkRef.current === link) {
+        await closeLink(false);
+        scannerPairing.clearPhone();
+        setConnecting(false);
+        setConnectError("Nie znaleziono kasy o tym kodzie. Sprawdź, czy kasa jest otwarta na zakładce Sprzedaż, i spróbuj ponownie.");
       }
     },
-    [disconnect],
+    [openLink, closeLink],
   );
 
   const sendScan = useCallback((raw: string) => {
@@ -181,8 +269,6 @@ export default function ScannerPage() {
     if (!linkRef.current || !posStateRef.current) return;
     linkRef.current.send({ type: "scan", from: "phone", code: text, qty: Math.max(1, Math.floor(myQtyRef.current)) });
   }, []);
-  const posStateRef = useRef<PosState | null>(null);
-  posStateRef.current = posState;
 
   function sendManual(e: React.FormEvent) {
     e.preventDefault();
@@ -334,12 +420,34 @@ export default function ScannerPage() {
           </div>
         ) : null}
 
+        {phase === "scan" && !posState ? (
+          <div className="flex flex-1 flex-col justify-center">
+            <div className="rounded-3xl border border-slate-200/80 bg-white p-6 text-center shadow-xl shadow-slate-300/20">
+              <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-emerald-50 text-emerald-700">
+                <Smartphone className="h-7 w-7" />
+              </div>
+              <h1 className="text-xl font-extrabold text-slate-900">Szukam kasy…</h1>
+              <p className="mt-1 text-sm text-slate-500">
+                Skaner jest zapamiętany i łączy się z kasą o kodzie{" "}
+                <span className="font-mono font-bold tracking-wider text-slate-800">{code}</span>. Otwórz sprzedaż na iPadzie — połączymy się automatycznie.
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-2 text-sm font-semibold text-emerald-700">
+                <Spinner className="h-4 w-4" /> Łączenie…
+              </div>
+              <Btn variant="secondary" size="lg" className="mt-5 w-full text-rose-700" onClick={() => disconnect()}>
+                <Unlink className="h-5 w-5" /> Odłącz
+              </Btn>
+            </div>
+          </div>
+        ) : null}
+
         {phase === "scan" && posState ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-white">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm font-bold">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" /> Połączono z kasą
+                  <span className={cx("h-2 w-2 rounded-full", posOnline ? "bg-emerald-400" : "bg-amber-400")} />{" "}
+                  {posOnline ? "Połączono z kasą" : "Kasa nie odpowiada"}
                 </div>
                 <div className="truncate text-xs text-slate-300">
                   {posState.storeName} · {staff?.name} ({staff ? ROLE_LABEL[staff.role] : ""})
@@ -347,6 +455,12 @@ export default function ScannerPage() {
               </div>
               <span className="shrink-0 rounded-full bg-white/10 px-3 py-1 font-mono text-sm font-bold tracking-wider">{code}</span>
             </div>
+
+            {!posOnline ? (
+              <div className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
+                <WifiOff className="h-4 w-4 shrink-0" /> Kasa nie odpowiada. Sprawdź, czy kasa jest otwarta — połączymy się ponownie automatycznie.
+              </div>
+            ) : null}
 
             {posState.qty > 1 ? (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">

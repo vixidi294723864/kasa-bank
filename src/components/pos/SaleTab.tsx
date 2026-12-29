@@ -1,6 +1,7 @@
 "use client";
 
-// Główny ekran sprzedaży: kafelki produktów, kategoria „Rabaty”, koszyk i płatność.
+// Główny ekran sprzedaży: kafelki produktów, kategorie (Popularne, Przeceny, …), koszyk i płatność.
+// Na iPadzie w poziomie (lg): paragon po lewej (ok. 1/3), produkty po prawej. Na telefonie w pionie: jak dotąd.
 import {
   ArrowRight,
   BadgePercent,
@@ -32,6 +33,8 @@ import { newId, sixDigitCode } from "@/lib/ids";
 import { fmtPln, round2 } from "@/lib/money";
 import { normalizeScanned } from "@/lib/barcode";
 import { openScanLink, type ScanLink } from "@/lib/scan-link";
+import { scannerPairing } from "@/lib/scan-session";
+import { productsWithPromo, tilePromo } from "@/lib/promotions";
 import type { AppliedDiscount, Customer, Product, Receipt } from "@/lib/types";
 import { canManageProducts, type PosCtx } from "./ctx";
 import { CustomerModal, DiscountModal, WeightModal } from "./SaleModals";
@@ -40,7 +43,7 @@ import { PaymentModal, ReceiptModal, ScannerModal, type PaymentResult, type Scan
 const QTY_OPTIONS = [1, 2, 3, 6, 12];
 
 export function SaleTab({ pos }: { pos: PosCtx }) {
-  const { backend, store, setStore, staff, products, categories, discounts, customers, setCustomers, setReceipts, toast } = pos;
+  const { backend, store, setStore, staff, products, categories, discounts, promotions, customers, setCustomers, setReceipts, toast } = pos;
   const canCustom = canManageProducts(staff);
   const canBrowse = canManageProducts(staff);
 
@@ -75,9 +78,13 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   const linkRef = useRef<ScanLink | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const phoneSeenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const customer = customers.find((c) => c.id === customerId) ?? null;
-  const totals = useMemo(() => computeTotals(lines, applied), [lines, applied]);
+  const totals = useMemo(
+    () => computeTotals(lines, applied, promotions, Boolean(customerId)),
+    [lines, applied, promotions, customerId],
+  );
 
   const sortedCategories = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
 
@@ -90,14 +97,21 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       .map((x) => x.p);
   }, [products]);
 
+  // Kategoria „Przeceny”: produkty z aktywną promocją na artykuł albo z promocją z kartą.
+  const discounted = useMemo(() => {
+    const ids = productsWithPromo(products, promotions);
+    return products.filter((p) => ids.has(p.id));
+  }, [products, promotions]);
+
   const visibleProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (q.length >= 2) {
       return products.filter((p) => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.includes(q)));
     }
     if (tab === "popularne") return popular;
+    if (tab === "przeceny") return discounted;
     return products.filter((p) => p.categoryId === tab);
-  }, [products, search, tab, popular]);
+  }, [products, search, tab, popular, discounted]);
 
   useEffect(() => {
     setLimit(60);
@@ -181,18 +195,23 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const handleScanRef = useRef(handleScan);
   handleScanRef.current = handleScan;
 
-  function openScanner() {
-    const code = sixDigitCode();
-    setScannerCode(code);
-    setScannerAcks([]);
-    setScannerConnected(false);
-    setShowScanner(true);
-  }
+  const markPhoneSeen = useCallback(() => {
+    setScannerConnected(true);
+    if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
+    phoneSeenTimer.current = setTimeout(() => setScannerConnected(false), 12000);
+  }, []);
 
+  // Po wejściu na sprzedaż kasa odtwarza zapamiętane parowanie (localStorage).
   useEffect(() => {
-    if (!showScanner || !scannerCode) return;
+    setScannerCode(scannerPairing.getPos(store.id) ?? "");
+  }, [store.id]);
+
+  // Połączenie ze skanerem żyje niezależnie od okna „Skaner” – zamyka je dopiero „Odłącz”.
+  useEffect(() => {
+    if (!scannerCode) return;
     let disposed = false;
     let link: ScanLink | null = null;
+    setScannerConnected(false);
     (async () => {
       const l = await openScanLink(scannerCode);
       if (disposed) {
@@ -203,30 +222,59 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       linkRef.current = l;
       l.onMessage((msg) => {
         if (msg.type === "hello") {
-          setScannerConnected(true);
+          markPhoneSeen();
           l.send({ type: "state", from: "pos", storeName: store.name, staffName: staff.name, qty: qtyRef.current });
         } else if (msg.type === "scan") {
+          markPhoneSeen();
           handleScanRef.current(msg.code, msg.qty);
+        } else if (msg.type === "bye" && msg.from === "phone") {
+          if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
+          setScannerConnected(false);
         }
       });
     })();
     return () => {
       disposed = true;
+      if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
       link?.close();
-      linkRef.current = null;
+      if (linkRef.current === link) linkRef.current = null;
     };
-  }, [showScanner, scannerCode, store.name, staff.name]);
+  }, [scannerCode, store.id, store.name, staff.name, markPhoneSeen]);
 
   // Wysyłamy aktualną ilość z kasy do telefonu.
   useEffect(() => {
-    if (!showScanner) return;
+    if (!scannerCode) return;
     linkRef.current?.send({ type: "state", from: "pos", storeName: store.name, staffName: staff.name, qty });
-  }, [qty, showScanner, store.name, staff.name]);
+  }, [qty, scannerCode, store.name, staff.name]);
+
+  function openScanner() {
+    if (!scannerCode) {
+      const code = sixDigitCode();
+      scannerPairing.setPos(store.id, code);
+      setScannerAcks([]);
+      setScannerCode(code);
+    }
+    setShowScanner(true);
+  }
 
   function closeScanner() {
-    linkRef.current?.send({ type: "bye", from: "pos" });
+    // Zamknięcie okna nie rozłącza skanera – połączenie zostaje.
     setShowScanner(false);
+  }
+
+  function unpairScanner() {
+    try {
+      linkRef.current?.send({ type: "bye", from: "pos" });
+    } catch {
+      // ignorujemy
+    }
+    scannerPairing.clearPos(store.id);
+    if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
     setScannerConnected(false);
+    setScannerAcks([]);
+    setScannerCode("");
+    setShowScanner(false);
+    showFlash(true, "Skaner odłączony.");
   }
 
   /* ------------------------------ płatność ------------------------------ */
@@ -251,7 +299,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       items: toReceiptItems(totals),
       subtotal: totals.subtotal,
       discountTotal: totals.discountTotal,
-      discountLabel: discountLabel(applied, totals.discountTotal),
+      discountLabel: discountLabel([...totals.appliedPromotions, ...applied], totals.discountTotal),
       pointsUsed: result.pointsUsed,
       total,
       payment: result.method,
@@ -283,12 +331,13 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   const totalQty = lines.reduce((s, l) => s + (l.byWeight ? 0 : l.qty), 0);
+  const legacyDiscount = totals.discountTotal - totals.promotionDiscount;
 
   /* ------------------------------ widok ------------------------------ */
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-      {/* LEWA: produkty */}
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row-reverse">
+      {/* PRAWA (na iPadzie w poziomie): produkty, kategorie, ilości, wyszukiwanie, skaner */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {/* pasek narzędzi */}
         <div className="flex flex-wrap items-center gap-2">
@@ -323,8 +372,16 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             ))}
           </div>
 
-          <Btn variant="dark" onClick={openScanner} className="h-12">
+          <Btn
+            variant="dark"
+            onClick={openScanner}
+            className={cx("relative h-12", scannerConnected && "ring-2 ring-emerald-400 ring-offset-2")}
+            title={scannerConnected ? "Skaner połączony" : "Połącz skaner"}
+          >
             <ScanBarcode className="h-5 w-5" /> Skaner
+            {scannerConnected ? (
+              <span className="absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-400 shadow" aria-label="Skaner połączony" />
+            ) : null}
           </Btn>
         </div>
 
@@ -338,6 +395,20 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             )}
           >
             ⭐ Popularne
+          </button>
+          <button
+            onClick={() => setTab("przeceny")}
+            className={cx(
+              "flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-4 text-[15px] font-bold transition",
+              tab === "przeceny" && !search ? "bg-rose-500 text-white shadow-md shadow-rose-500/25" : "bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50",
+            )}
+          >
+            <BadgePercent className="h-4 w-4" /> Przeceny
+            {discounted.length > 0 ? (
+              <span className={cx("rounded-full px-1.5 py-0.5 text-[11px] font-extrabold", tab === "przeceny" && !search ? "bg-white/20 text-white" : "bg-rose-100 text-rose-700")}>
+                {discounted.length}
+              </span>
+            ) : null}
           </button>
           {sortedCategories.map((c) => (
             <button
@@ -401,6 +472,12 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                 </div>
               ) : null}
             </div>
+          ) : tab === "przeceny" && !search && discounted.length === 0 ? (
+            <EmptyState
+              icon={<BadgePercent className="h-10 w-10" />}
+              title="Brak przecenionych produktów"
+              text="Dodaj promocję na artykuł albo z kartą lojalnościową w zakładce Promocje — produkty pojawią się tutaj automatycznie."
+            />
           ) : visibleProducts.length === 0 ? (
             <EmptyState icon={<Search className="h-10 w-10" />} title="Nic nie znaleziono" text="Zmień frazę albo wybierz inną kategorię." />
           ) : (
@@ -410,7 +487,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               ) : null}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
                 {visibleProducts.slice(0, limit).map((p) => (
-                  <ProductTile key={p.id} product={p} qty={qty} onTap={() => tapProduct(p)} />
+                  <ProductTile key={p.id} product={p} qty={qty} promo={tilePromo(p, promotions, qty)} onTap={() => tapProduct(p)} />
                 ))}
               </div>
               {visibleProducts.length > limit ? (
@@ -425,8 +502,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         </div>
       </section>
 
-      {/* PRAWA: koszyk */}
-      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:max-h-full lg:w-[380px] xl:w-[410px]">
+      {/* LEWA (na iPadzie w poziomie, ok. 1/3 szerokości): paragon / koszyk */}
+      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:max-h-full lg:w-[33%] lg:min-w-[300px] lg:max-w-[440px]">
         <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
           <div className="flex items-center gap-2">
             <ShoppingCart className="h-5 w-5 text-emerald-600" />
@@ -469,6 +546,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                 <CartRow
                   key={c.line.productId}
                   line={c.line}
+                  total={c.total}
                   paidTotal={c.paidTotal}
                   discountShare={c.discountShare}
                   onInc={() => setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty + 1))}
@@ -481,6 +559,21 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         </div>
 
         <div className="border-t border-slate-100 px-5 py-4">
+          {totals.appliedPromotions.length > 0 ? (
+            <div className="mb-3 rounded-2xl bg-amber-50/80 px-3 py-2.5 ring-1 ring-amber-200/70">
+              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                {totals.appliedPromotions.map((p) => (
+                  <span key={p.id} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-1 pl-2.5 pr-2 text-xs font-bold text-amber-900">
+                    {p.name}
+                    <span className="tabular-nums text-amber-700">−{fmtPln(p.amount)}</span>
+                  </span>
+                ))}
+              </div>
+              <div className="text-[11px] leading-snug text-amber-900/80">
+                Łączenie: 1 promocja na artykuł (największa), procenty z karty i progu się sumują (maks. 100%), kwoty schodzą na końcu.
+              </div>
+            </div>
+          ) : null}
           {applied.length > 0 ? (
             <div className="mb-3 flex flex-wrap gap-1.5">
               {applied.map((a) => (
@@ -499,10 +592,16 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               <span>Suma</span>
               <span className="font-semibold tabular-nums">{fmtPln(totals.subtotal)}</span>
             </div>
-            {totals.discountTotal > 0 ? (
+            {totals.promotionDiscount > 0 ? (
               <div className="flex justify-between text-amber-700">
-                <span>Rabat</span>
-                <span className="font-semibold tabular-nums">−{fmtPln(totals.discountTotal)}</span>
+                <span>Promocje</span>
+                <span className="font-semibold tabular-nums">−{fmtPln(totals.promotionDiscount)}</span>
+              </div>
+            ) : null}
+            {legacyDiscount > 0 ? (
+              <div className="flex justify-between text-amber-700">
+                <span>Rabaty</span>
+                <span className="font-semibold tabular-nums">−{fmtPln(legacyDiscount)}</span>
               </div>
             ) : null}
             <div className="mt-1 flex items-end justify-between">
@@ -512,7 +611,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <Btn variant="secondary" onClick={() => setShowDiscount(true)} disabled={lines.length === 0 && false}>
+            <Btn variant="secondary" onClick={() => setShowDiscount(true)}>
               <BadgePercent className="h-4 w-4" /> Rabaty
             </Btn>
             <Btn variant="secondary" onClick={() => setShowCustomer(true)}>
@@ -592,7 +691,14 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       ) : null}
 
       {showScanner ? (
-        <ScannerModal code={scannerCode} qty={qty} connected={scannerConnected} acks={scannerAcks} onClose={closeScanner} />
+        <ScannerModal
+          code={scannerCode}
+          qty={qty}
+          connected={scannerConnected}
+          acks={scannerAcks}
+          onClose={closeScanner}
+          onUnpair={unpairScanner}
+        />
       ) : null}
     </div>
   );
@@ -600,7 +706,18 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
 /* ------------------------------ kafelek ------------------------------ */
 
-function ProductTile({ product, qty, onTap }: { product: Product; qty: number; onTap: () => void }) {
+function ProductTile({
+  product,
+  qty,
+  promo,
+  onTap,
+}: {
+  product: Product;
+  qty: number;
+  promo: { badge: string; oldPrice?: number; newPrice?: number } | null;
+  onTap: () => void;
+}) {
+  const hasNewPrice = promo?.newPrice !== undefined && promo.newPrice < product.price;
   return (
     <button
       onClick={onTap}
@@ -624,11 +741,23 @@ function ProductTile({ product, qty, onTap }: { product: Product; qty: number; o
             +{Math.floor(qty)}
           </span>
         ) : null}
+        {promo ? (
+          <span className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-full bg-rose-500/95 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm">
+            {promo.badge}
+          </span>
+        ) : null}
       </div>
       <div className="flex flex-1 flex-col gap-1 p-2.5 pt-2">
         <div className="line-clamp-2 min-h-[2.4em] text-[13px] font-semibold leading-[1.2] text-slate-800">{product.name}</div>
         <div className="mt-auto flex items-baseline justify-between gap-1">
-          <span className="text-[15px] font-extrabold text-emerald-700">{fmtPln(product.price)}</span>
+          {hasNewPrice ? (
+            <span className="flex flex-wrap items-baseline gap-x-1.5">
+              <span className="text-[15px] font-extrabold text-rose-600">{fmtPln(promo!.newPrice!)}</span>
+              <s className="text-[11px] font-semibold text-slate-400">{fmtPln(product.price)}</s>
+            </span>
+          ) : (
+            <span className="text-[15px] font-extrabold text-emerald-700">{fmtPln(product.price)}</span>
+          )}
           {product.byWeight ? <span className="text-[11px] font-semibold text-slate-400">/ kg</span> : null}
         </div>
       </div>
@@ -640,6 +769,7 @@ function ProductTile({ product, qty, onTap }: { product: Product; qty: number; o
 
 function CartRow({
   line,
+  total,
   paidTotal,
   discountShare,
   onInc,
@@ -647,6 +777,7 @@ function CartRow({
   onRemove,
 }: {
   line: CartLine;
+  total: number;
   paidTotal: number;
   discountShare: number;
   onInc: () => void;
@@ -654,7 +785,7 @@ function CartRow({
   onRemove: () => void;
 }) {
   return (
-    <li className="flex items-center gap-2.5 rounded-2xl px-2 py-2 transition hover:bg-slate-50">
+    <li className="flex items-start gap-2.5 rounded-2xl px-2 py-2 transition hover:bg-slate-50">
       <img src={line.image} alt="" className="h-11 w-11 shrink-0 rounded-xl bg-slate-100 object-cover" />
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px] font-semibold text-slate-800">{line.name}</div>
@@ -665,11 +796,16 @@ function CartRow({
             </>
           ) : (
             <>
-              {fmtPln(line.unitPrice)} / szt.
-              {discountShare > 0 ? <span className="ml-1 font-semibold text-amber-700">−{fmtPln(discountShare)}</span> : null}
+              {line.qty} × {fmtPln(line.unitPrice)}
             </>
           )}
+          {discountShare > 0 ? <s className="ml-1.5 text-slate-400">{fmtPln(total)}</s> : null}
         </div>
+        {discountShare > 0 ? (
+          <div className="text-xs font-bold text-amber-700">
+            −{fmtPln(discountShare)} · po rabacie <span className="text-slate-900">{fmtPln(paidTotal)}</span>
+          </div>
+        ) : null}
       </div>
       {line.byWeight ? (
         <div className="shrink-0 text-right">

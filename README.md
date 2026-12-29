@@ -17,11 +17,11 @@ To **zabawka edukacyjna**. Nie spełnia prawdziwych wymogów fiskalnych i nie ł
 
 - **Trzy poziomy logowania:** administrator systemu → sklep (login i hasło) → pracownik kasy (PIN 4-cyfrowy na klawiaturze 0–9).
 - **Cztery role:** właściciel, menedżer, sprzedawca i „Podgląd raportów” (czwarty poziom – widzi tylko raporty).
-- **Kasa:** kafelki produktów ze zdjęciami, kategorie, dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą.
+- **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą. Na iPadzie w poziomie paragon jest po lewej (ok. 1/3), produkty po prawej; na telefonie w pionie układ jak dotąd.
 - **Paragon** jak z drukarki termicznej 58 mm lub 80 mm, z przyciskiem „Drukuj paragon” (okno drukowania przeglądarki, można zapisać jako PDF).
 - **Baza produktów:** 1489 produktów w 16 kategoriach, każde ze zdjęciem, ceną i stawką VAT (23%, 8%, 5%, 0%, zw.). 1052 produkty mają poprawny kod kreskowy EAN-13. 255 produktów jest „na wagę”.
-- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
-- **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie).
+- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie). Parowanie jest zapamiętane: po zamknięciu okna „Skaner” i odświeżeniu strony skaner działa dalej, dopóki nie dotkniesz „Odłącz”.
 - **Karty lojalnościowe do Worda** (.docx): arkusz wszystkich klientów lub pojedyncza karta.
 
 ## Konta demo
@@ -134,6 +134,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
 | Zwroty (paragon, karta, punkty lub gotówka) | – | ✔ | ✔ | – |
 | Produkty i kategorie (dodawanie, edycja, usuwanie) | – | ✔ | ✔ | – |
 | Rabaty sklepu (kategoria „Rabaty”) | – | ✔ | ✔ | – |
+| Promocje (na artykuł, na zakupy, z kartą; dodawanie, edycja, wyłączanie) | – | ✔ | ✔ | – |
 | Lista klientów programu („Użytkownicy programu”) | – | podgląd | ✔ pełna edycja | – |
 | Zmiana salda punktów i zasad programu | – | – | ✔ | – |
 | Pracownicy kasy (dodawanie, PIN, rola, usuwanie) | – | – | ✔ | – |
@@ -172,6 +173,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
 3. Zaloguj się jak w sklepie: login i hasło sklepu, potem PIN pracownika.
 4. Wpisz 6-cyfrowy kod z kasy i dotknij **Połącz**. Gdy kasa pokaże „Telefon podłączony”, telefon jest gotowy.
 5. Dotknij **Włącz kamerę** i skieruj telefon na kod kreskowy. Możesz też wpisać cyfry kodu ręcznie i dotknąć „Wyślij”.
+6. Możesz zamknąć okno „Skaner” w kasie – połączenie zostaje, a przy ikonce skanera świeci się zielona kropka. Po odświeżeniu strony kasy i telefonu parowanie też zostaje zapamiętane.
 
 Co robi zeskanowany kod:
 
@@ -180,14 +182,30 @@ Co robi zeskanowany kod:
 - **Kod karty klienta** (numer identyfikatora) → klient zostaje dodany do rachunku.
 - Nieznany kod → telefon i kasa pokazują „Nieznany kod”.
 
-Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (albo nie zamkniesz okna „Skaner” w kasie).
+Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (w kasie w oknie „Skaner” albo na telefonie). Zamknięcie okna „Skaner” w kasie nie rozłącza skanera.
 
 **Gdzie to działa:**
 
 - **Z Supabase (Realtime):** z dowolnego telefonu z internetem, także gdy iPad i telefon są w różnych sieciach.
 - **W trybie lokalnym (bez kluczy):** w obrębie tej samej przeglądarki – otwórz `/skaner` w drugiej karcie tej samej przeglądarki (na komputerze) albo na iPadzie w drugiej karcie. To wygodny sposób na przetestowanie skanera bez Supabase.
 
-**Jak działa 6-cyfrowy kod (prosto):** kasa losuje 6 cyfr i „nasłuchuje” na kanale o tej nazwie (np. `kasasklep-scan-482913`). Telefon, po wpisaniu kodu, woła „tu telefon” na tym samym kanale. Kasa odpowiada „tu kasa, jestem” i od tej pory telefon wysyła do niej zeskanowane kody. Kod jest tylko „adresem” do połączenia – nic nie zapisuje i traci ważność po zamknięciu okna „Skaner”.
+**Jak działa 6-cyfrowy kod (prosto):** kasa losuje 6 cyfr i „nasłuchuje” na kanale o tej nazwie (np. `kasasklep-scan-482913`). Telefon, po wpisaniu kodu, woła „tu telefon” na tym samym kanale. Kasa odpowiada „tu kasa, jestem” i od tej pory telefon wysyła do niej zeskanowane kody. Kod jest tylko „adresem” do połączenia – kasa i telefon zapisują go w pamięci przeglądarki (localStorage), żeby parowanie przetrwało zamknięcie okna i odświeżenie strony. Kasowanie parowania następuje po dotknięciu „Odłącz”.
+
+## Promocje i kategoria „Przeceny”
+
+Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi). Promocje naliczają się automatycznie w koszyku i na paragonie, a produkty nimi objęte trafiają do kategorii **Przeceny** (druga kategoria na liście, zaraz po „Popularne”).
+
+- **Na artykuł:** procent, kwota od sztuki albo cena za N sztuk (np. „2 szt. za 5 zł”); zawsze albo od ilości sztuk (np. „przy 3 sztukach każda 20% taniej”).
+- **Na zakupy (próg kwotowy):** od kwoty koszyka rabat procentowy albo kwotowy; zakres: wszystkie artykuły, tylko wybrana kategoria albo wszystkie oprócz wybranej kategorii.
+- **Z kartą lojalnościową:** działa zawsze, gdy karta jest zeskanowana; rabat procentowy albo kwotowy na cały koszyk, wybrany produkt albo kategorię.
+
+**Zasady łączenia promocji:**
+
+1. Na pozycji działa najwyżej jedna promocja artykułowa – wygrywa największa.
+2. Potem (gdy karta jest zeskanowana) promocje z kartą: procenty się sumują (maks. 100%), potem odliczane są kwoty.
+3. Na końcu promocje na zakupy (próg): procenty się sumują (maks. 100%), kwoty schodzą po nich. Próg liczy się od wartości artykułów objętych promocją po wcześniejszych promocjach.
+4. Rabaty ręczne (kategoria „Rabaty”, rabat niestandardowy) schodzą na końcu, po kolei.
+5. Rabat na pozycji nigdy nie przekracza jej wartości.
 
 **Jak działa kod kreskowy (prosto):** kod kreskowy to zapis ciągu cyfr w postaci czarnych kresek różnej szerokości. Na kartach lojalnościowych używamy formatu **Code 128**: każda cyfra numeru to inny układ kresek, a na końcu jest znak „stop”. Skaner (kamera + biblioteka ZXing) zamienia kreski z powrotem na ciąg cyfr i wysyła go do kasy. Kasa szuka produktu z takim kodem, a jeśli go nie ma – klienta z takim numerem.
 

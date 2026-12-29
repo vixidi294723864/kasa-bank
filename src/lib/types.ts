@@ -83,6 +83,41 @@ export interface Discount {
   value: number;
 }
 
+export type PromotionKind = "product" | "cart" | "loyalty";
+export type PromotionScope = "all" | "product" | "category" | "category_except";
+export type PromotionDiscountType = "percent" | "amount" | "amount_per_unit" | "bundle_price";
+
+/**
+ * Promocja sklepu (zakładka „Promocje” dla menedżera i właściciela).
+ * - product: na artykuł (percent / amount_per_unit / bundle_price),
+ * - cart: próg kwotowy koszyka (percent / amount), zakres: wszystkie / kategoria / wszystkie oprócz kategorii,
+ * - loyalty: z kartą lojalnościową (percent / amount), zakres: cały koszyk / produkt / kategoria.
+ */
+export interface Promotion {
+  id: string;
+  storeId: string;
+  name: string;
+  kind: PromotionKind;
+  active: boolean;
+  productId?: string | null;
+  mode?: "always" | "quantity";
+  /** Liczba sztuk N (próg ilościowy albo wielkość zestawu). */
+  minQty?: number;
+  /** Próg zakupów w groszach (promocja na zakupy). */
+  threshold?: number;
+  scope?: PromotionScope;
+  categoryId?: string | null;
+  discountType: PromotionDiscountType;
+  /** Procent (0-100) albo kwota w groszach (w zależności od discountType). */
+  value: number;
+}
+
+export const PROMO_KIND_LABEL: Record<PromotionKind, string> = {
+  product: "Na artykuł",
+  cart: "Na zakupy",
+  loyalty: "Z kartą lojalnościową",
+};
+
 export interface Customer {
   id: string;
   storeId: string;

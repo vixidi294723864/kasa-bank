@@ -5,6 +5,7 @@ import type {
   Customer,
   Discount,
   Product,
+  Promotion,
   Receipt,
   Refund,
   Staff,
@@ -62,6 +63,11 @@ export interface Backend {
   saveDiscount(discount: Discount): Promise<void>;
   saveDiscounts(list: Discount[]): Promise<void>;
   deleteDiscount(id: string): Promise<void>;
+
+  // Promocje sklepu (zakładka „Promocje”)
+  listPromotions(storeId: string): Promise<Promotion[]>;
+  savePromotion(promotion: Promotion): Promise<void>;
+  deletePromotion(id: string): Promise<void>;
 
   // Klienci programu lojalnościowego
   listCustomers(storeId: string): Promise<Customer[]>;

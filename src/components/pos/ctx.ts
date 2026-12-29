@@ -6,6 +6,7 @@ import type {
   Customer,
   Discount,
   Product,
+  Promotion,
   Receipt,
   Refund,
   Staff,
@@ -25,6 +26,8 @@ export interface PosCtx {
   setProducts: Dispatch<SetStateAction<Product[]>>;
   discounts: Discount[];
   setDiscounts: Dispatch<SetStateAction<Discount[]>>;
+  promotions: Promotion[];
+  setPromotions: Dispatch<SetStateAction<Promotion[]>>;
   customers: Customer[];
   setCustomers: Dispatch<SetStateAction<Customer[]>>;
   receipts: Receipt[];
@@ -39,6 +42,7 @@ export type PosTab =
   | "historia"
   | "zwroty"
   | "produkty"
+  | "promocje"
   | "klienci"
   | "pracownicy"
   | "raporty"
@@ -46,6 +50,11 @@ export type PosTab =
   | "ustawienia";
 
 export function canManageProducts(staff: Staff): boolean {
+  return staff.role === "owner" || staff.role === "manager";
+}
+
+/** Promocje dodaje i zmienia menedżer oraz właściciel (nie sprzedawca). */
+export function canManagePromotions(staff: Staff): boolean {
   return staff.role === "owner" || staff.role === "manager";
 }
 
@@ -65,6 +74,7 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "sprzedaz", label: "Sprzedaż" },
         { id: "zwroty", label: "Zwroty" },
         { id: "produkty", label: "Produkty" },
+        { id: "promocje", label: "Promocje" },
         { id: "klienci", label: "Użytkownicy programu" },
         { id: "historia", label: "Paragony" },
       ];
@@ -73,6 +83,7 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "sprzedaz", label: "Sprzedaż" },
         { id: "zwroty", label: "Zwroty" },
         { id: "produkty", label: "Produkty" },
+        { id: "promocje", label: "Promocje" },
         { id: "klienci", label: "Klienci" },
         { id: "pracownicy", label: "Pracownicy" },
         { id: "raporty", label: "Raporty" },

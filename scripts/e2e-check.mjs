@@ -131,6 +131,11 @@ await phone.getByRole("button", { name: /Połącz/ }).click();
 await phone.getByText("Połączono z kasą").waitFor({ timeout: 12000 });
 await page.getByText("Telefon podłączony").waitFor({ timeout: 5000 });
 step("telefon połączony z kasą");
+// Zamykamy okno skanera – połączenie ma zostać (zielona kropka przy ikonce skanera).
+await page.locator('[role="dialog"]').getByRole("button", { name: /Zamknij okno/ }).click();
+await page.waitForTimeout(300);
+await page.locator('main section span[aria-label="Skaner połączony"]').waitFor({ timeout: 5000 });
+step("okno zamknięte, skaner dalej połączony");
 
 // skan produktu z bazy (pierwszy kod kreskowy z katalogu)
 const cat = JSON.parse(fs.readFileSync("src/data/seed-catalog.json", "utf8"));
@@ -162,9 +167,9 @@ const afterMulti = await page.locator("aside").innerText();
 fs.writeFileSync(`${OUT}/koszyk-po-skanach.txt`, afterMulti);
 step("koszyk po skanach: " + afterMulti.replace(/\s+/g, " ").slice(0, 300));
 
-await phone.getByRole("button", { name: /Odłącz/ }).click();
-await page.waitForTimeout(300);
-await page.locator('[role="dialog"]').getByRole("button", { name: /Odłącz skaner i zamknij/ }).click();
+await page.getByRole("button", { name: /Skaner/ }).click();
+await page.locator('[role="dialog"]').getByRole("button", { name: "Odłącz", exact: true }).click();
+await phone.getByPlaceholder("000000").waitFor({ timeout: 6000 });
 await phone.close();
 
 // 11. Zakładki: raporty, zwroty, produkty, klienci, pracownicy, karty, ustawienia, historia

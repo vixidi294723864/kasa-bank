@@ -75,6 +75,8 @@ export interface TimelineBucket {
 export interface ReportData {
   receiptsCount: number;
   salesGross: number;
+  /** Łączne rabaty i promocje udzielone na paragonach (grosze). */
+  discountsTotal: number;
   salesAfterRefunds: number;
   itemsCount: number;
   avgBasket: number;
@@ -114,6 +116,7 @@ export function buildReport(receipts: Receipt[], refunds: Refund[], customers: C
   const receiptById = new Map(receipts.map((r) => [r.id, r]));
 
   const salesGross = inReceipts.reduce((s, r) => s + r.total, 0);
+  const discountsTotal = inReceipts.reduce((s, r) => s + (r.discountTotal || 0), 0);
   const paymentCard = inReceipts.filter((r) => r.payment === "card").reduce((s, r) => s + r.total, 0);
   const paymentCash = inReceipts.filter((r) => r.payment === "cash").reduce((s, r) => s + r.total, 0);
   const pointsUsedValue = inReceipts.reduce((s, r) => s + Math.round(r.pointsUsed * 100), 0);
@@ -224,6 +227,7 @@ export function buildReport(receipts: Receipt[], refunds: Refund[], customers: C
   return {
     receiptsCount: inReceipts.length,
     salesGross,
+    discountsTotal,
     salesAfterRefunds: salesGross - refundsTotal,
     itemsCount,
     avgBasket: inReceipts.length > 0 ? Math.round(salesGross / inReceipts.length) : 0,

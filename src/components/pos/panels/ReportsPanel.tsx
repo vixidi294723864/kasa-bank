@@ -113,7 +113,7 @@ export function ReportsPanel({ pos }: { pos: PosCtx }) {
           icon={<TrendingUp className="h-6 w-6" />}
           label="Sprzedaż łącznie"
           value={fmtPln(rep.salesGross)}
-          hint={`Po zwrotach: ${fmtPln(rep.salesAfterRefunds)} · ${range.label.toLowerCase()}`}
+          hint={`Po zwrotach: ${fmtPln(rep.salesAfterRefunds)} · rabaty i promocje: ${fmtPln(rep.discountsTotal)}`}
           tone="emerald"
         />
         <Kpi icon={<BarChart3 className="h-6 w-6" />} label="Liczba paragonów" value={String(rep.receiptsCount)} hint={`Średni paragon: ${fmtPln(rep.avgBasket)}`} tone="slate" />

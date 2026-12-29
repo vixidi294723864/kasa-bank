@@ -79,6 +79,25 @@ create table if not exists discounts (
 );
 create index if not exists discounts_store_idx on discounts (store_id);
 
+-- Promocje sklepu (zakładka „Promocje”: na artykuł, na zakupy, z kartą lojalnościową)
+create table if not exists promotions (
+  id text primary key,
+  store_id text not null references stores (id) on delete cascade,
+  name text not null default '',
+  kind text not null default 'product' check (kind in ('product', 'cart', 'loyalty')),
+  active boolean not null default true,
+  product_id text,
+  mode text not null default 'always',
+  min_qty numeric(10, 3) not null default 1,
+  threshold int not null default 0,
+  scope text not null default 'all',
+  category_id text,
+  discount_type text not null default 'percent',
+  value numeric(12, 2) not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists promotions_store_idx on promotions (store_id);
+
 -- Klienci programu lojalnościowego
 create table if not exists customers (
   id text primary key,
@@ -146,7 +165,7 @@ declare
 begin
   foreach t in array array[
     'admins', 'stores', 'staff', 'categories', 'products',
-    'discounts', 'customers', 'receipts', 'refunds'
+    'discounts', 'promotions', 'customers', 'receipts', 'refunds'
   ] loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on table %I to anon, authenticated', t);

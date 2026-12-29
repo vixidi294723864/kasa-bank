@@ -6,6 +6,7 @@ import {
   CreditCard,
   LogOut,
   Package,
+  Percent,
   ReceiptText,
   RotateCcw,
   Settings,
@@ -22,6 +23,7 @@ import { CardsPanel } from "./panels/CardsPanel";
 import { CustomersPanel } from "./panels/CustomersPanel";
 import { HistoryPanel } from "./panels/HistoryPanel";
 import { ProductsPanel } from "./panels/ProductsPanel";
+import { PromotionsPanel } from "./panels/PromotionsPanel";
 import { ReportsPanel } from "./panels/ReportsPanel";
 import { ReturnsPanel } from "./panels/ReturnsPanel";
 import { SettingsPanel } from "./panels/SettingsPanel";
@@ -33,6 +35,7 @@ const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
   historia: ReceiptText,
   zwroty: RotateCcw,
   produkty: Package,
+  promocje: Percent,
   klienci: Users,
   pracownicy: UserCog,
   raporty: BarChart3,
@@ -155,6 +158,7 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
             {tab === "historia" ? <HistoryPanel pos={ctx} /> : null}
             {tab === "zwroty" ? <ReturnsPanel pos={ctx} /> : null}
             {tab === "produkty" ? <ProductsPanel pos={ctx} /> : null}
+            {tab === "promocje" ? <PromotionsPanel pos={ctx} /> : null}
             {tab === "klienci" ? <CustomersPanel pos={ctx} /> : null}
             {tab === "pracownicy" ? <StaffPanel pos={ctx} /> : null}
             {tab === "raporty" ? <ReportsPanel pos={ctx} /> : null}

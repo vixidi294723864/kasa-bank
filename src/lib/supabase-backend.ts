@@ -10,6 +10,10 @@ import type {
   Customer,
   Discount,
   Product,
+  Promotion,
+  PromotionDiscountType,
+  PromotionKind,
+  PromotionScope,
   Receipt,
   Refund,
   Staff,
@@ -119,6 +123,43 @@ const discountToRow = (d: Discount): Row => ({
   name: d.name,
   type: d.type,
   value: d.value,
+});
+
+const promoKindFromDb = (v: unknown): PromotionKind => (v === "cart" ? "cart" : v === "loyalty" ? "loyalty" : "product");
+const promoScopeFromDb = (v: unknown): PromotionScope =>
+  v === "product" || v === "category" || v === "category_except" ? v : "all";
+const promoDiscountFromDb = (v: unknown): PromotionDiscountType =>
+  v === "amount" || v === "amount_per_unit" || v === "bundle_price" ? v : "percent";
+
+const promotionFromRow = (r: Row): Promotion => ({
+  id: r.id,
+  storeId: r.store_id,
+  name: r.name ?? "",
+  kind: promoKindFromDb(r.kind),
+  active: r.active !== false,
+  productId: r.product_id ?? null,
+  mode: r.mode === "quantity" ? "quantity" : "always",
+  minQty: Number(r.min_qty ?? 1),
+  threshold: Number(r.threshold ?? 0),
+  scope: promoScopeFromDb(r.scope),
+  categoryId: r.category_id ?? null,
+  discountType: promoDiscountFromDb(r.discount_type),
+  value: Number(r.value ?? 0),
+});
+const promotionToRow = (p: Promotion): Row => ({
+  id: p.id,
+  store_id: p.storeId,
+  name: p.name,
+  kind: p.kind,
+  active: p.active,
+  product_id: p.productId ?? null,
+  mode: p.mode ?? "always",
+  min_qty: p.minQty ?? 1,
+  threshold: p.threshold ?? 0,
+  scope: p.scope ?? "all",
+  category_id: p.categoryId ?? null,
+  discount_type: p.discountType,
+  value: p.value,
 });
 
 const customerFromRow = (r: Row): Customer => ({
@@ -359,6 +400,17 @@ export class SupabaseBackend implements Backend {
   }
   async deleteDiscount(id: string): Promise<void> {
     check(await client().from("discounts").delete().eq("id", id), "discounts");
+  }
+
+  async listPromotions(storeId: string): Promise<Promotion[]> {
+    const res = await client().from("promotions").select("*").eq("store_id", storeId).order("created_at", { ascending: true });
+    return (check(res, "promotions") ?? []).map(promotionFromRow);
+  }
+  async savePromotion(promotion: Promotion): Promise<void> {
+    check(await client().from("promotions").upsert(promotionToRow(promotion)), "promotions");
+  }
+  async deletePromotion(id: string): Promise<void> {
+    check(await client().from("promotions").delete().eq("id", id), "promotions");
   }
 
   async listCustomers(storeId: string): Promise<Customer[]> {

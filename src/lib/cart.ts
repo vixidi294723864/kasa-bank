@@ -3,12 +3,15 @@ import type {
   AppliedDiscount,
   Discount,
   Product,
+  Promotion,
+  PromotionKind,
   Receipt,
   ReceiptItem,
   VatRate,
   VatSummaryRow,
 } from "./types";
 import { round2 } from "./money";
+import { productPromoDiscount } from "./promotions";
 
 export interface CartLine {
   productId: string;
@@ -19,6 +22,15 @@ export interface CartLine {
   byWeight: boolean;
   unit: "szt" | "kg";
   vat: VatRate;
+  /** Kategoria produktu – potrzebna do promocji na kategorię. */
+  categoryId?: string;
+}
+
+export interface PromotionEffect {
+  id: string;
+  name: string;
+  kind: PromotionKind;
+  amount: number;
 }
 
 export interface ComputedLine {
@@ -32,6 +44,10 @@ export interface ComputedLine {
 export interface CartTotals {
   subtotal: number;
   discountTotal: number;
+  /** Część rabatu pochodząca z automatycznych promocji (grosze). */
+  promotionDiscount: number;
+  /** Promocje, które faktycznie naliczyły rabat (do podglądu koszyka i paragonu). */
+  appliedPromotions: PromotionEffect[];
   total: number;
   lines: ComputedLine[];
   vat: VatSummaryRow[];
@@ -58,6 +74,7 @@ export function addToCart(lines: CartLine[], product: Product, qty = 1): CartLin
       byWeight: product.byWeight,
       unit: product.unit,
       vat: product.vat,
+      categoryId: product.categoryId,
     },
   ];
 }
@@ -102,51 +119,167 @@ export function appliedFromDiscount(d: Discount): AppliedDiscount {
   return { key: d.id, name: d.name, type: d.type, value: d.value };
 }
 
-/**
- * Liczy podsumowanie koszyka: wartości pozycji, rabaty (nakładane po kolei),
- * podział rabatu na pozycje (metoda największej reszty) i VAT w rozbiciu na stawki.
- */
-export function computeTotals(lines: CartLine[], discounts: AppliedDiscount[] = []): CartTotals {
-  const raw = lines.map((line, index) => ({ line, index, total: lineTotal(line) }));
-  const subtotal = raw.reduce((s, r) => s + r.total, 0);
-
-  let remaining = subtotal;
-  let discountTotal = 0;
-  for (const d of discounts) {
-    const amount = discountAmount(d, remaining);
-    discountTotal += amount;
-    remaining -= amount;
-  }
-  discountTotal = Math.min(discountTotal, subtotal);
-
-  // Podział rabatu na pozycje proporcjonalnie do wartości.
-  const shares = raw.map((r) => (subtotal > 0 ? Math.round((r.total * discountTotal) / subtotal) : 0));
-  let diff = discountTotal - shares.reduce((s, x) => s + x, 0);
-  // Korygujemy różnicę zaokrągleń na pozycjach o największej wartości.
-  const order = raw.map((r) => r.index).sort((a, b) => raw[b].total - raw[a].total);
-  let oi = 0;
+/** Dzieli kwotę `total` na pozycje proporcjonalnie do `caps` (metoda największej reszty, bez przekroczenia `caps[i]`). */
+function distribute(total: number, caps: number[]): number[] {
+  const sum = caps.reduce((s, c) => s + Math.max(0, c), 0);
+  if (total <= 0 || sum <= 0) return caps.map(() => 0);
+  const t = Math.min(total, sum);
+  const shares = caps.map((c) => Math.floor((t * Math.max(0, c)) / sum));
+  let left = t - shares.reduce((s, x) => s + x, 0);
+  const order = caps
+    .map((c, i) => ({ i, frac: (t * Math.max(0, c)) / sum - Math.floor((t * Math.max(0, c)) / sum) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
   let guard = 0;
-  while (diff !== 0 && order.length > 0 && guard < order.length * 4) {
-    const i = order[oi % order.length];
-    if (diff > 0 && shares[i] < raw[i].total) {
-      shares[i] += 1;
-      diff -= 1;
-    } else if (diff < 0 && shares[i] > 0) {
-      shares[i] -= 1;
-      diff += 1;
+  while (left > 0 && guard < order.length * 4 + 8) {
+    for (const o of order) {
+      if (left <= 0) break;
+      if (shares[o.i] < Math.max(0, caps[o.i])) {
+        shares[o.i] += 1;
+        left -= 1;
+      }
     }
-    oi++;
     guard++;
   }
+  return shares;
+}
 
-  const computed: ComputedLine[] = raw.map((r, i) => ({
-    line: r.line,
-    index: r.index,
-    total: r.total,
-    discountShare: shares[i],
-    paidTotal: r.total - shares[i],
-  }));
+/** Czy promocja obejmuje daną pozycję koszyka (zakres: wszystko / produkt / kategoria / wszystko oprócz kategorii). */
+function scopeCovers(p: Promotion, line: CartLine): boolean {
+  if (p.scope === "product") return Boolean(p.productId) && line.productId === p.productId;
+  if (p.scope === "category") return Boolean(p.categoryId) && (line.categoryId ?? "") === p.categoryId;
+  if (p.scope === "category_except") return !(Boolean(p.categoryId) && (line.categoryId ?? "") === p.categoryId);
+  return true;
+}
+
+/**
+ * Liczy podsumowanie koszyka: wartości pozycji, promocje, rabaty ręczne, VAT.
+ *
+ * Zasady łączenia promocji:
+ *  1. Na pozycji działa najwyżej JEDNA promocja artykułowa – wygrywa największa.
+ *  2. Potem (gdy klient ma kartę) promocje z kartą: procenty się sumują (maks. 100%)
+ *     i liczą od wartości po promocji artykułowej, potem kwoty (kwotowe) są odejmowane.
+ *  3. Na końcu promocje na zakupy (próg kwotowy): procenty się sumują (maks. 100%),
+ *     kwoty są odejmowane na końcu. Próg liczy się od wartości artykułów objętych promocją
+ *     po wcześniejszych promocjach.
+ *  4. Rabaty ręczne (kategoria „Rabaty” i rabat niestandardowy) schodzą na końcu, po kolei.
+ *  5. Rabat na pozycji nigdy nie przekracza jej wartości.
+ */
+export function computeTotals(
+  lines: CartLine[],
+  discounts: AppliedDiscount[] = [],
+  promos: Promotion[] = [],
+  hasCustomer = false,
+): CartTotals {
+  const raw = lines.map((line, index) => ({ line, index, total: lineTotal(line) }));
+  const subtotal = raw.reduce((s, r) => s + r.total, 0);
+  const remaining = raw.map((r) => r.total);
+  const promoAmounts = new Map<string, { promo: Promotion; amount: number }>();
+  const addPromo = (p: Promotion, amount: number) => {
+    if (amount <= 0) return;
+    const e = promoAmounts.get(p.id);
+    if (e) e.amount += amount;
+    else promoAmounts.set(p.id, { promo: p, amount });
+  };
+
+  const active = promos.filter((p) => p.active);
+
+  /* 1) Promocje artykułowe – jedna (największa) na pozycję. */
+  const productPromos = active.filter((p) => p.kind === "product" && p.productId);
+  raw.forEach((r, i) => {
+    if (remaining[i] <= 0) return;
+    let best: Promotion | null = null;
+    let bestAmount = 0;
+    for (const p of productPromos) {
+      if (p.productId !== r.line.productId) continue;
+      const amount = productPromoDiscount(p, r.line, r.total);
+      if (amount > bestAmount) {
+        bestAmount = amount;
+        best = p;
+      }
+    }
+    if (best && bestAmount > 0) {
+      remaining[i] -= bestAmount;
+      addPromo(best, bestAmount);
+    }
+  });
+
+  /* Wspólne nakładanie grupy promocji (karta albo próg): procenty sumują się, kwoty schodzą po nich. */
+  const applyGroup = (group: Promotion[]) => {
+    if (group.length === 0) return;
+    const pctPromos = group.filter((p) => p.discountType === "percent");
+    if (pctPromos.length > 0) {
+      raw.forEach((r, i) => {
+        const base = remaining[i];
+        if (base <= 0) return;
+        const applicable = pctPromos.filter((p) => scopeCovers(p, r.line) && Math.max(0, p.value) > 0);
+        if (applicable.length === 0) return;
+        const rateSum = Math.min(100, applicable.reduce((s, p) => s + Math.max(0, p.value), 0));
+        const disc = Math.min(base, Math.round((base * rateSum) / 100));
+        if (disc <= 0) return;
+        remaining[i] -= disc;
+        let left = disc;
+        applicable.forEach((p, idx) => {
+          const w = Math.max(0, p.value);
+          const share = idx === applicable.length - 1 ? left : Math.min(left, Math.round((disc * w) / rateSum));
+          addPromo(p, share);
+          left -= share;
+        });
+      });
+    }
+    for (const p of group.filter((p) => p.discountType !== "percent")) {
+      const idxs = raw.map((r, i) => i).filter((i) => remaining[i] > 0 && scopeCovers(p, raw[i].line));
+      const eligible = idxs.reduce((s, i) => s + remaining[i], 0);
+      if (eligible <= 0) continue;
+      const pool = Math.min(eligible, Math.max(0, Math.round(p.value)));
+      if (pool <= 0) continue;
+      const shares = distribute(pool, idxs.map((i) => remaining[i]));
+      idxs.forEach((i, k) => {
+        const amount = Math.min(remaining[i], shares[k]);
+        remaining[i] -= amount;
+        addPromo(p, amount);
+      });
+    }
+  };
+
+  /* 2) Promocje z kartą lojalnościową – tylko gdy karta jest zeskanowana. */
+  if (hasCustomer) {
+    applyGroup(active.filter((p) => p.kind === "loyalty"));
+  }
+
+  /* 3) Promocje na zakupy – najpierw sprawdzamy próg od wartości objętych artykułów. */
+  const cartPromos = active.filter((p) => {
+    if (p.kind !== "cart") return false;
+    const eligible = raw.reduce((s, r, i) => (scopeCovers(p, r.line) ? s + remaining[i] : s), 0);
+    return eligible > 0 && eligible >= Math.max(0, p.threshold ?? 0);
+  });
+  applyGroup(cartPromos);
+
+  const promotionDiscount = subtotal - remaining.reduce((s, x) => s + x, 0);
+
+  /* 4) Rabaty ręczne (kategoria „Rabaty”, rabat niestandardowy) – po promocjach, po kolei. */
+  const remainingTotal = remaining.reduce((s, x) => s + x, 0);
+  let legacyTotal = 0;
+  let rem = remainingTotal;
+  for (const d of discounts) {
+    const amount = discountAmount(d, rem);
+    legacyTotal += amount;
+    rem -= amount;
+  }
+  legacyTotal = Math.min(legacyTotal, remainingTotal);
+  const legacyShares = distribute(legacyTotal, remaining);
+
+  const computed: ComputedLine[] = raw.map((r, i) => {
+    const paidTotal = remaining[i] - legacyShares[i];
+    return {
+      line: r.line,
+      index: r.index,
+      total: r.total,
+      discountShare: r.total - paidTotal,
+      paidTotal,
+    };
+  });
   const total = computed.reduce((s, c) => s + c.paidTotal, 0);
+  const discountTotal = subtotal - total;
 
   // VAT w rozbiciu na stawki (liczony od kwot brutto po rabacie).
   const byRate = new Map<VatRate, number>();
@@ -160,9 +293,15 @@ export function computeTotals(lines: CartLine[], discounts: AppliedDiscount[] = 
     })
     .sort((a, b) => rateOrder(b.rate) - rateOrder(a.rate));
 
+  const appliedPromotions: PromotionEffect[] = [...promoAmounts.values()]
+    .filter((e) => e.amount > 0)
+    .map((e) => ({ id: e.promo.id, name: e.promo.name, kind: e.promo.kind, amount: e.amount }));
+
   return {
     subtotal,
     discountTotal,
+    promotionDiscount,
+    appliedPromotions,
     total,
     lines: computed,
     vat,
@@ -239,7 +378,7 @@ export function refundedShare(item: ReceiptItem): number {
 }
 
 /** Tekst rabatu do paragonu, np. "Karta lojalnościowa -10%, Rabat 5,00 zł". */
-export function discountLabel(discounts: AppliedDiscount[], discountTotal: number): string {
+export function discountLabel(discounts: { name: string }[], discountTotal: number): string {
   if (discounts.length === 0 || discountTotal === 0) return "";
   return discounts.map((d) => d.name).join(", ");
 }

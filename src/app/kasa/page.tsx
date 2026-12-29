@@ -12,7 +12,7 @@ import type { PosCtx, PosTab } from "@/components/pos/ctx";
 import { Btn, Spinner } from "@/components/ui";
 import { getBackend, type Backend } from "@/lib/backend";
 import { staffSession, storeSession } from "@/lib/session";
-import type { Category, Customer, Discount, Product, Receipt, Refund, Staff, Store } from "@/lib/types";
+import type { Category, Customer, Discount, Product, Promotion, Receipt, Refund, Staff, Store } from "@/lib/types";
 
 interface Bundle {
   store: Store;
@@ -20,12 +20,13 @@ interface Bundle {
   categories: Category[];
   products: Product[];
   discounts: Discount[];
+  promotions: Promotion[];
   customers: Customer[];
   receipts: Receipt[];
   refunds: Refund[];
 }
 
-const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "klienci", "pracownicy", "raporty", "karty", "ustawienia"];
+const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "klienci", "pracownicy", "raporty", "karty", "ustawienia"];
 
 export default function KasaPage() {
   const router = useRouter();
@@ -37,16 +38,17 @@ export default function KasaPage() {
   const [fatal, setFatal] = useState("");
 
   const loadAll = useCallback(async (b: Backend, store: Store): Promise<Bundle> => {
-    const [staffList, categories, products, discounts, customers, receipts, refunds] = await Promise.all([
+    const [staffList, categories, products, discounts, promotions, customers, receipts, refunds] = await Promise.all([
       b.listStaff(store.id),
       b.listCategories(store.id),
       b.listProducts(store.id),
       b.listDiscounts(store.id),
+      b.listPromotions(store.id),
       b.listCustomers(store.id),
       b.listReceipts(store.id),
       b.listRefunds(store.id),
     ]);
-    return { store, staffList, categories, products, discounts, customers, receipts, refunds };
+    return { store, staffList, categories, products, discounts, promotions, customers, receipts, refunds };
   }, []);
 
   useEffect(() => {
@@ -162,6 +164,8 @@ export default function KasaPage() {
     setProducts: (u) => setBundle((b) => (b ? { ...b, products: typeof u === "function" ? u(b.products) : u } : b)),
     discounts: bundle.discounts,
     setDiscounts: (u) => setBundle((b) => (b ? { ...b, discounts: typeof u === "function" ? u(b.discounts) : u } : b)),
+    promotions: bundle.promotions,
+    setPromotions: (u) => setBundle((b) => (b ? { ...b, promotions: typeof u === "function" ? u(b.promotions) : u } : b)),
     customers: bundle.customers,
     setCustomers: (u) => setBundle((b) => (b ? { ...b, customers: typeof u === "function" ? u(b.customers) : u } : b)),
     receipts: bundle.receipts,

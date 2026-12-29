@@ -1,7 +1,7 @@
 "use client";
 
 // Płatności (karta/gotówka), paragon po zakupie, okno kodu skanera.
-import { Banknote, CheckCircle2, CreditCard, Printer, ScanBarcode, Smartphone, XCircle } from "lucide-react";
+import { Banknote, CheckCircle2, CreditCard, Printer, ScanBarcode, Smartphone, Unlink, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
@@ -355,14 +355,16 @@ export function ScannerModal({
   connected,
   acks,
   onClose,
+  onUnpair,
 }: {
   code: string;
   qty: number;
   connected: boolean;
   acks: ScanAck[];
   onClose: () => void;
+  onUnpair: () => void;
 }) {
-  const digits = code.split("");
+  const digits = code.padStart(6, " ").split("");
   return (
     <Modal open onClose={onClose} title="Skaner na telefonie" subtitle="Telefon jako skaner kodów kreskowych dla tej kasy" size="lg">
       <div className="flex flex-col gap-5">
@@ -383,6 +385,13 @@ export function ScannerModal({
           <div className={cx("mt-5 inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold", connected ? "bg-emerald-500/20 text-emerald-300" : "bg-white/10 text-slate-300")}>
             <span className={cx("h-2 w-2 rounded-full", connected ? "bg-emerald-400" : "bg-slate-400 anim-pulse")} />
             {connected ? "Telefon podłączony" : "Czekam na telefon…"}
+          </div>
+        </div>
+
+        <div className={cx("flex items-start gap-3 rounded-2xl p-4 text-sm", connected ? "bg-emerald-50 text-emerald-900" : "bg-slate-50 text-slate-600")}>
+          <ScanBarcode className="mt-0.5 h-5 w-5 shrink-0" />
+          <div>
+            <b>Możesz zamknąć to okno.</b> Skaner zostaje połączony, dopóki nie dotkniesz przycisku <b>Odłącz</b>. Przy ikonce skanera świeci się wtedy zielona kropka. Po odświeżeniu strony kasa pamięta parowanie.
           </div>
         </div>
 
@@ -416,9 +425,14 @@ export function ScannerModal({
           )}
         </div>
 
-        <Btn variant="secondary" size="lg" onClick={onClose}>
-          Odłącz skaner i zamknij
-        </Btn>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+          <Btn variant="secondary" size="lg" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={onUnpair}>
+            <Unlink className="h-5 w-5" /> Odłącz
+          </Btn>
+          <Btn size="lg" onClick={onClose}>
+            Zamknij okno (skaner działa dalej)
+          </Btn>
+        </div>
       </div>
     </Modal>
   );
