@@ -1,0 +1,40 @@
+{
+  "name": "kasa-sklep",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KasaSklep – symulator kasy fiskalnej do nauki i zabawy (Next.js + Supabase / tryb lokalny)",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "images:fetch": "node scripts/fetch-images.mjs",
+    "products:generate": "node scripts/generate-products.mjs",
+    "supabase:gen-sql": "node scripts/gen-supabase-seed.mjs",
+    "supabase:seed": "node scripts/seed-supabase.mjs",
+    "e2e": "node scripts/e2e-check.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "@zxing/browser": "^0.2.1",
+    "docx": "^9.22.0",
+    "lucide-react": "^1.96.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "dotenv": "^16.4.7",
+    "playwright": "^1.66.1",
+    "postcss": "^8.5.0",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,25 @@
+node_modules/
+.next/
+out/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# zmienne środowiskowe (klucze Supabase itd.)
+.env
+.env.local
+.env.*.local
+
+# systemowe
+.DS_Store
+Thumbs.db
+npm-debug.log*
+*.log
+
+# robocze skrypty (pobrane surowe zdjęcia)
+scripts/.cache/
+
+# wyniki testów e2e
+e2e-shots/

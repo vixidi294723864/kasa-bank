@@ -1,0 +1,391 @@
+// Magazyn Supabase. Włączany automatycznie, gdy ustawione są NEXT_PUBLIC_SUPABASE_URL i NEXT_PUBLIC_SUPABASE_ANON_KEY.
+// Tabele i polityki dostępu: supabase/schema.sql
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Backend } from "./backend";
+import { hashSecret } from "./hash";
+import type {
+  AdminAccount,
+  Category,
+  Customer,
+  Discount,
+  Product,
+  Receipt,
+  Refund,
+  Staff,
+  Store,
+  VatRate,
+} from "./types";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Row = Record<string, any>;
+
+const vatFromDb = (v: unknown): VatRate => (String(v) === "zw" ? "zw" : (Number(v) as VatRate));
+
+const storeFromRow = (r: Row): Store => ({
+  id: r.id,
+  name: r.name,
+  address: r.address ?? "",
+  login: r.login,
+  passwordHash: r.password_hash,
+  blocked: Boolean(r.blocked),
+  createdAt: r.created_at,
+  pointsPercent: Number(r.points_percent ?? 0),
+  paperWidth: Number(r.paper_width ?? 58) === 80 ? 80 : 58,
+  receiptCounter: Number(r.receipt_counter ?? 0),
+});
+const storeToRow = (s: Store): Row => ({
+  id: s.id,
+  name: s.name,
+  address: s.address,
+  login: s.login,
+  password_hash: s.passwordHash,
+  blocked: s.blocked,
+  created_at: s.createdAt,
+  points_percent: s.pointsPercent,
+  paper_width: s.paperWidth,
+  receipt_counter: s.receiptCounter,
+});
+
+const staffFromRow = (r: Row): Staff => ({
+  id: r.id,
+  storeId: r.store_id,
+  name: r.name,
+  role: r.role,
+  pinHash: r.pin_hash,
+  createdAt: r.created_at,
+});
+const staffToRow = (s: Staff): Row => ({
+  id: s.id,
+  store_id: s.storeId,
+  name: s.name,
+  role: s.role,
+  pin_hash: s.pinHash,
+  created_at: s.createdAt,
+});
+
+const categoryFromRow = (r: Row): Category => ({
+  id: r.id,
+  storeId: r.store_id,
+  name: r.name,
+  emoji: r.emoji ?? "🛒",
+  color: r.color ?? "#e2e8f0",
+  order: Number(r.sort_order ?? 0),
+});
+const categoryToRow = (c: Category): Row => ({
+  id: c.id,
+  store_id: c.storeId,
+  name: c.name,
+  emoji: c.emoji,
+  color: c.color,
+  sort_order: c.order,
+});
+
+const productFromRow = (r: Row): Product => ({
+  id: r.id,
+  storeId: r.store_id,
+  name: r.name,
+  price: Number(r.price),
+  vat: vatFromDb(r.vat),
+  categoryId: r.category_id,
+  image: r.image ?? "/images/placeholder.svg",
+  byWeight: Boolean(r.by_weight),
+  unit: r.unit === "kg" ? "kg" : "szt",
+  barcode: r.barcode ? String(r.barcode) : null,
+});
+const productToRow = (p: Product): Row => ({
+  id: p.id,
+  store_id: p.storeId,
+  name: p.name,
+  price: p.price,
+  vat: String(p.vat),
+  category_id: p.categoryId,
+  image: p.image,
+  by_weight: p.byWeight,
+  unit: p.unit,
+  barcode: p.barcode,
+});
+
+const discountFromRow = (r: Row): Discount => ({
+  id: r.id,
+  storeId: r.store_id,
+  name: r.name,
+  type: r.type === "amount" ? "amount" : "percent",
+  value: Number(r.value),
+});
+const discountToRow = (d: Discount): Row => ({
+  id: d.id,
+  store_id: d.storeId,
+  name: d.name,
+  type: d.type,
+  value: d.value,
+});
+
+const customerFromRow = (r: Row): Customer => ({
+  id: r.id,
+  storeId: r.store_id,
+  firstName: r.first_name,
+  lastName: r.last_name,
+  number: String(r.number),
+  points: Number(r.points ?? 0),
+  createdAt: r.created_at,
+});
+const customerToRow = (c: Customer): Row => ({
+  id: c.id,
+  store_id: c.storeId,
+  first_name: c.firstName,
+  last_name: c.lastName,
+  number: c.number,
+  points: c.points,
+  created_at: c.createdAt,
+});
+
+const receiptFromRow = (r: Row): Receipt => ({
+  id: r.id,
+  storeId: r.store_id,
+  number: r.number,
+  createdAt: r.created_at,
+  staffId: r.staff_id,
+  staffName: r.staff_name,
+  customerId: r.customer_id,
+  customerName: r.customer_name,
+  customerNumber: r.customer_number,
+  items: r.items ?? [],
+  subtotal: Number(r.subtotal),
+  discountTotal: Number(r.discount_total),
+  discountLabel: r.discount_label ?? "",
+  pointsUsed: Number(r.points_used ?? 0),
+  total: Number(r.total),
+  payment: r.payment === "cash" ? "cash" : "card",
+  cashGiven: Number(r.cash_given ?? 0),
+  change: Number(r.change ?? 0),
+  pointsEarned: Number(r.points_earned ?? 0),
+  refundedTotal: Number(r.refunded_total ?? 0),
+});
+const receiptToRow = (r: Receipt): Row => ({
+  id: r.id,
+  store_id: r.storeId,
+  number: r.number,
+  created_at: r.createdAt,
+  staff_id: r.staffId,
+  staff_name: r.staffName,
+  customer_id: r.customerId,
+  customer_name: r.customerName,
+  customer_number: r.customerNumber,
+  items: r.items,
+  subtotal: r.subtotal,
+  discount_total: r.discountTotal,
+  discount_label: r.discountLabel,
+  points_used: r.pointsUsed,
+  total: r.total,
+  payment: r.payment,
+  cash_given: r.cashGiven,
+  change: r.change,
+  points_earned: r.pointsEarned,
+  refunded_total: r.refundedTotal,
+});
+
+const refundFromRow = (r: Row): Refund => ({
+  id: r.id,
+  storeId: r.store_id,
+  receiptId: r.receipt_id,
+  receiptNumber: r.receipt_number,
+  createdAt: r.created_at,
+  staffId: r.staff_id,
+  staffName: r.staff_name,
+  customerId: r.customer_id,
+  customerName: r.customer_name,
+  items: r.items ?? [],
+  amount: Number(r.amount),
+  method: r.method === "points" ? "points" : "cash",
+});
+const refundToRow = (r: Refund): Row => ({
+  id: r.id,
+  store_id: r.storeId,
+  receipt_id: r.receiptId,
+  receipt_number: r.receiptNumber,
+  created_at: r.createdAt,
+  staff_id: r.staffId,
+  staff_name: r.staffName,
+  customer_id: r.customerId,
+  customer_name: r.customerName,
+  items: r.items,
+  amount: r.amount,
+  method: r.method,
+});
+
+function check<T>(res: { data: T; error: unknown }, what: string): T {
+  if (res.error) {
+    const e = res.error as { message?: string };
+    throw new Error(`Baza Supabase (${what}): ${e.message ?? "nieznany błąd"}`);
+  }
+  return res.data;
+}
+
+async function chunkedUpsert(table: string, rows: Row[], size = 400): Promise<void> {
+  for (let i = 0; i < rows.length; i += size) {
+    const part = rows.slice(i, i + size);
+    const res = await client().from(table).upsert(part);
+    check(res, table);
+  }
+}
+
+let cached: SupabaseClient | null = null;
+function client(): SupabaseClient {
+  if (!cached) {
+    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return cached;
+}
+
+export class SupabaseBackend implements Backend {
+  mode = "supabase" as const;
+
+  async ready(): Promise<void> {
+    // Nic do przygotowania – tabele i dane startowe zakłada plik supabase/schema.sql.
+  }
+
+  async adminLogin(login: string, password: string): Promise<AdminAccount | null> {
+    const res = await client()
+      .from("admins")
+      .select("id, login, password_hash")
+      .eq("login", login.trim().toLowerCase())
+      .maybeSingle();
+    const row = check(res, "admins");
+    if (!row || row.password_hash !== hashSecret(password)) return null;
+    return { id: row.id, login: row.login, passwordHash: row.password_hash };
+  }
+
+  async changeAdminPassword(oldPassword: string, newPassword: string): Promise<boolean> {
+    const res = await client().from("admins").select("id, password_hash").eq("password_hash", hashSecret(oldPassword));
+    const rows = check(res, "admins") ?? [];
+    if (rows.length === 0) return false;
+    for (const r of rows) {
+      check(await client().from("admins").update({ password_hash: hashSecret(newPassword) }).eq("id", r.id), "admins");
+    }
+    return true;
+  }
+
+  async listStores(): Promise<Store[]> {
+    const res = await client().from("stores").select("*").order("created_at", { ascending: true });
+    return (check(res, "stores") ?? []).map(storeFromRow);
+  }
+  async insertStore(store: Store): Promise<void> {
+    check(await client().from("stores").insert(storeToRow(store)), "stores");
+  }
+  async updateStore(store: Store): Promise<void> {
+    check(await client().from("stores").update(storeToRow(store)).eq("id", store.id), "stores");
+  }
+  async getStore(id: string): Promise<Store | null> {
+    const res = await client().from("stores").select("*").eq("id", id).maybeSingle();
+    const row = check(res, "stores");
+    return row ? storeFromRow(row) : null;
+  }
+
+  async storeLogin(login: string, password: string): Promise<{ ok: true; store: Store } | { ok: false; error: string }> {
+    const res = await client().from("stores").select("*").ilike("login", login.trim()).maybeSingle();
+    const row = check(res, "stores");
+    if (!row || row.password_hash !== hashSecret(password)) return { ok: false, error: "Błędny login lub hasło sklepu." };
+    const store = storeFromRow(row);
+    if (store.blocked) return { ok: false, error: "Ten sklep jest zablokowany. Skontaktuj się z administratorem." };
+    return { ok: true, store };
+  }
+
+  async listStaff(storeId: string): Promise<Staff[]> {
+    const res = await client().from("staff").select("*").eq("store_id", storeId).order("created_at", { ascending: true });
+    return (check(res, "staff") ?? []).map(staffFromRow);
+  }
+  async saveStaff(staff: Staff): Promise<void> {
+    check(await client().from("staff").upsert(staffToRow(staff)), "staff");
+  }
+  async saveStaffBatch(staff: Staff[]): Promise<void> {
+    await chunkedUpsert("staff", staff.map(staffToRow));
+  }
+  async deleteStaff(id: string): Promise<void> {
+    check(await client().from("staff").delete().eq("id", id), "staff");
+  }
+
+  async listCategories(storeId: string): Promise<Category[]> {
+    const res = await client().from("categories").select("*").eq("store_id", storeId).order("sort_order", { ascending: true });
+    return (check(res, "categories") ?? []).map(categoryFromRow);
+  }
+  async saveCategory(category: Category): Promise<void> {
+    check(await client().from("categories").upsert(categoryToRow(category)), "categories");
+  }
+  async saveCategories(list: Category[]): Promise<void> {
+    await chunkedUpsert("categories", list.map(categoryToRow));
+  }
+  async deleteCategory(id: string): Promise<void> {
+    check(await client().from("categories").delete().eq("id", id), "categories");
+  }
+
+  async listProducts(storeId: string): Promise<Product[]> {
+    const out: Product[] = [];
+    const page = 1000;
+    for (let from = 0; ; from += page) {
+      const res = await client()
+        .from("products")
+        .select("*")
+        .eq("store_id", storeId)
+        .order("id", { ascending: true })
+        .range(from, from + page - 1);
+      const rows = check(res, "products") ?? [];
+      out.push(...rows.map(productFromRow));
+      if (rows.length < page) break;
+    }
+    return out;
+  }
+  async saveProduct(product: Product): Promise<void> {
+    check(await client().from("products").upsert(productToRow(product)), "products");
+  }
+  async saveProducts(list: Product[]): Promise<void> {
+    await chunkedUpsert("products", list.map(productToRow), 400);
+  }
+  async deleteProduct(id: string): Promise<void> {
+    check(await client().from("products").delete().eq("id", id), "products");
+  }
+
+  async listDiscounts(storeId: string): Promise<Discount[]> {
+    const res = await client().from("discounts").select("*").eq("store_id", storeId);
+    return (check(res, "discounts") ?? []).map(discountFromRow);
+  }
+  async saveDiscount(discount: Discount): Promise<void> {
+    check(await client().from("discounts").upsert(discountToRow(discount)), "discounts");
+  }
+  async saveDiscounts(list: Discount[]): Promise<void> {
+    await chunkedUpsert("discounts", list.map(discountToRow));
+  }
+  async deleteDiscount(id: string): Promise<void> {
+    check(await client().from("discounts").delete().eq("id", id), "discounts");
+  }
+
+  async listCustomers(storeId: string): Promise<Customer[]> {
+    const res = await client().from("customers").select("*").eq("store_id", storeId).order("created_at", { ascending: true });
+    return (check(res, "customers") ?? []).map(customerFromRow);
+  }
+  async saveCustomer(customer: Customer): Promise<void> {
+    check(await client().from("customers").upsert(customerToRow(customer)), "customers");
+  }
+  async saveCustomers(list: Customer[]): Promise<void> {
+    await chunkedUpsert("customers", list.map(customerToRow));
+  }
+  async deleteCustomer(id: string): Promise<void> {
+    check(await client().from("customers").delete().eq("id", id), "customers");
+  }
+
+  async listReceipts(storeId: string): Promise<Receipt[]> {
+    const res = await client().from("receipts").select("*").eq("store_id", storeId).order("created_at", { ascending: false });
+    return (check(res, "receipts") ?? []).map(receiptFromRow);
+  }
+  async saveReceipt(receipt: Receipt): Promise<void> {
+    check(await client().from("receipts").upsert(receiptToRow(receipt)), "receipts");
+  }
+  async listRefunds(storeId: string): Promise<Refund[]> {
+    const res = await client().from("refunds").select("*").eq("store_id", storeId).order("created_at", { ascending: false });
+    return (check(res, "refunds") ?? []).map(refundFromRow);
+  }
+  async saveRefund(refund: Refund): Promise<void> {
+    check(await client().from("refunds").upsert(refundToRow(refund)), "refunds");
+  }
+}
