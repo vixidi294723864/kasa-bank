@@ -1,19 +1,20 @@
 // Alternatywa dla wklejania supabase/seed.sql: wgrywa dane startowe sklepu demo przez API Supabase.
 // Wymaga w .env.local (lub w zmiennych środowiskowych):
-//   NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+//   NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (klucz tajny sb_secret_... albo service_role)
+// Gdy brak klucza tajnego, skrypt spróbuje klucza publicznego (publishable sb_publishable_... / anon).
 // Uruchomienie: npm run supabase:seed
 import fs from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import "dotenv/config";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 if (!url || !key) {
   console.error("Brak NEXT_PUBLIC_SUPABASE_URL lub SUPABASE_SERVICE_ROLE_KEY. Uzupełnij .env.local.");
   process.exit(1);
 }
 if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-  console.warn("Uwaga: używam klucza anon (brak SUPABASE_SERVICE_ROLE_KEY). Skrypt zadziała, jeśli polityki RLS są ustawione jak w schema.sql.");
+  console.warn("Uwaga: używam klucza publicznego (brak SUPABASE_SERVICE_ROLE_KEY). Skrypt zadziała, jeśli polityki RLS są ustawione jak w schema.sql.");
 }
 
 const supabase = createClient(url, key, { auth: { persistSession: false } });

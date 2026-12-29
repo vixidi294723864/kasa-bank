@@ -4,7 +4,8 @@
 -- Potem uruchom supabase/seed.sql (dane sklepu demo: kategorie, produkty, pracownicy, rabaty, klienci).
 --
 -- Uwaga o bezpieczeństwie: aplikacja loguje użytkowników sama (login sklepu + PIN),
--- dlatego polityki RLS poniżej pozwalają kluczowi anon na odczyt i zapis wierszy.
+-- dlatego polityki RLS poniżej pozwalają kluczowi publicznemu (publishable sb_publishable_..., role anon)
+-- na odczyt i zapis wierszy.
 -- To wystarcza do nauki i zabawy. Nie przechowuj tu prawdziwych danych osobowych.
 -- ============================================================================
 
@@ -134,7 +135,8 @@ create table if not exists refunds (
 create index if not exists refunds_store_idx on refunds (store_id, created_at desc);
 
 -- ============================================================================
--- Dostęp dla klucza anon (aplikacja loguje użytkowników po stronie przeglądarki)
+-- Dostęp dla klucza publicznego (publishable sb_publishable_... / anon; rola bazy: anon)
+-- (aplikacja loguje użytkowników po stronie przeglądarki)
 -- ============================================================================
 do $$
 declare

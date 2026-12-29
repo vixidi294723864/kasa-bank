@@ -61,7 +61,7 @@ npm run typecheck  # sprawdzenie typów TypeScript
 
 ## Tryb lokalny czy Supabase?
 
-- **Brak** `NEXT_PUBLIC_SUPABASE_URL` i `NEXT_PUBLIC_SUPABASE_ANON_KEY` → tryb lokalny (IndexedDB).
+- **Brak** `NEXT_PUBLIC_SUPABASE_URL` i klucza publicznego (`NEXT_PUBLIC_SUPABASE_ANON_KEY`) → tryb lokalny (IndexedDB).
 - **Są ustawione** → aplikacja korzysta z bazy Supabase (dane wspólne dla iPada, telefonu i komputera).
 
 Wybór jest automatyczny. Na stronie głównej widać plakietkę z aktualnym trybem.
@@ -73,23 +73,25 @@ Wybór jest automatyczny. Na stronie głównej widać plakietkę z aktualnym try
    Powstają tabele, polityki dostępu, konto administratora (`admin` / `admin123`) i sklep demo (`demo` / `sklep123`) z pracownikami, rabatami i klientami.
 3. Kolejny nowy query: wklej całą zawartość `supabase/seed.sql` i kliknij **Run**.
    To 16 kategorii i 1489 produktów sklepu demo (plik ma ok. 270 kB – wklejanie może chwilę potrwać).
-   Zamiast wklejania możesz też ustawić `SUPABASE_SERVICE_ROLE_KEY` w `.env.local` i uruchomić `npm run supabase:seed`.
-4. W **Project Settings → API** skopiuj:
+   Zamiast wklejania możesz też ustawić w `.env.local` klucz tajny (`SUPABASE_SERVICE_ROLE_KEY` = `sb_secret_...` albo `service_role`) i uruchomić `npm run supabase:seed`.
+4. W **Project Settings → API Keys** skopiuj:
    - `Project URL` → `NEXT_PUBLIC_SUPABASE_URL`
-   - `anon public` key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - klucz **publishable** (`sb_publishable_...`) → `NEXT_PUBLIC_SUPABASE_ANON_KEY` (starsze projekty mają zamiast niego klucz `anon public` – też zadziała).
 5. Utwórz plik `.env.local` (wzór jest w `.env.example`):
 
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://twoj-projekt.supabase.co
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=twoj-klucz-anon
-   SUPABASE_SERVICE_ROLE_KEY=twoj-klucz-service-role   # tylko do skryptu seedującego, nie do Vercel
+   NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_...   # klucz publiczny (publishable)
+   SUPABASE_SERVICE_ROLE_KEY=sb_secret_...              # opcjonalnie, tylko do skryptu seedującego, nie do Vercel
    ```
+
+   Zamiast `NEXT_PUBLIC_SUPABASE_ANON_KEY` można też użyć nazwy `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 
 6. Zrestartuj `npm run dev`.
 
 **Realtime (skaner przez internet):** w Supabase otwórz **Database → Replication → Realtime** i włącz Realtime dla projektu. Skaner i kasa używają kanału broadcast (`kasasklep-scan-<kod>`), więc nie trzeba dodawać żadnych tabel. Jeśli Realtime nie działa, skaner nadal połączy się w obrębie tej samej przeglądarki (BroadcastChannel).
 
-**Ważne o bezpieczeństwie:** aplikacja loguje użytkowników sama (login sklepu + PIN), a klucz `anon` ma dostęp do tabel. To wystarcza do nauki i zabawy w gronie rodziny. Nie wpisuj tam prawdziwych danych osobowych ani nie używaj do prawdziwej sprzedaży. Hasła i PIN-y są zapisane jako skrót SHA-256 z solą (nie jawnym tekstem).
+**Ważne o bezpieczeństwie:** aplikacja loguje użytkowników sama (login sklepu + PIN), a klucz publiczny (`sb_publishable_...` albo `anon`) ma dostęp do tabel. To wystarcza do nauki i zabawy w gronie rodziny. Nie wpisuj tam prawdziwych danych osobowych ani nie używaj do prawdziwej sprzedaży. Hasła i PIN-y są zapisane jako skrót SHA-256 z solą (nie jawnym tekstem). Klucz tajny (`sb_secret_...` / `service_role`) nie jest potrzebny aplikacji – używa go tylko skrypt seedujący, lokalnie.
 
 ## Wdrożenie na GitHub i Vercel (Sawrk robi to sam)
 
@@ -110,9 +112,9 @@ Projekt nie jest nigdzie wdrożony ani wypchnięty na GitHub.
    | Nazwa | Wartość |
    |---|---|
    | `NEXT_PUBLIC_SUPABASE_URL` | Project URL z Supabase |
-   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | klucz anon z Supabase |
+   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | klucz publiczny publishable (`sb_publishable_...`) z Supabase |
 
-   Nie dodawaj `SUPABASE_SERVICE_ROLE_KEY` do Vercel – jest potrzebny tylko lokalnie do seedowania.
+   Nie dodawaj `SUPABASE_SERVICE_ROLE_KEY` (klucza tajnego `sb_secret_...`) do Vercel – aplikacja go nie używa, jest potrzebny tylko lokalnie do seedowania.
 
 4. Kliknij **Deploy**. Po chwili aplikacja będzie pod adresem `https://kasasklep-....vercel.app`.
 5. Wejdź na ten adres, zaloguj się jako administrator i **zmień hasło `admin123`**. Potem zaloguj się do sklepu demo i zmień hasła/PIN-y.
@@ -250,11 +252,11 @@ docs/               ZDJECIA.md (źródła zdjęć), screenshots/
 ## Czego potrzebuję od Sawrka
 
 1. **Darmowe konto Supabase** i projekt (region np. Frankfurt).
-2. Z **Project Settings → API**: `Project URL` oraz klucz `anon public`. Klucz `service_role` jest opcjonalny (tylko do szybszego seedowania z terminala).
+2. Z **Project Settings → API Keys**: `Project URL` oraz klucz publiczny **publishable** (`sb_publishable_...`; w starszych projektach `anon public`). Klucz tajny (`sb_secret_...` / `service_role`) jest opcjonalny i tylko do szybszego seedowania z terminala.
 3. Po wgraniu `schema.sql` i `seed.sql` w Supabase: włączenie Realtime (Database → Replication → Realtime).
 4. Konto GitHub i Vercel do wdrożenia (instrukcja wyżej) oraz zmianę haseł demo po pierwszym uruchomieniu.
 
-Klucze wklej do `.env.local` lokalnie oraz do Environment Variables w Vercel. Nie wysyłaj ich czatem i nie dodawaj `service_role` do Vercel.
+Klucze wklej do `.env.local` lokalnie oraz do Environment Variables w Vercel. Nie wysyłaj ich czatem i nie dodawaj klucza tajnego (`sb_secret_...` / `service_role`) do Vercel.
 
 ## Co jest sprawdzone, a czego nie
 

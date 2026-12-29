@@ -1,7 +1,8 @@
-// Magazyn Supabase. Włączany automatycznie, gdy ustawione są NEXT_PUBLIC_SUPABASE_URL i NEXT_PUBLIC_SUPABASE_ANON_KEY.
+// Magazyn Supabase. Włączany automatycznie, gdy ustawione są NEXT_PUBLIC_SUPABASE_URL i NEXT_PUBLIC_SUPABASE_ANON_KEY
+// (klucz publishable sb_publishable_... albo starszy anon).
 // Tabele i polityki dostępu: supabase/schema.sql
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Backend } from "./backend";
+import { supabasePublicKey, type Backend } from "./backend";
 import { hashSecret } from "./hash";
 import type {
   AdminAccount,
@@ -232,7 +233,7 @@ async function chunkedUpsert(table: string, rows: Row[], size = 400): Promise<vo
 let cached: SupabaseClient | null = null;
 function client(): SupabaseClient {
   if (!cached) {
-    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, supabasePublicKey()!, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
   }

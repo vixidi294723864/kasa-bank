@@ -3,7 +3,7 @@
 //  1) BroadcastChannel – ta sama przeglądarka (np. dwie karty, tryb lokalny),
 //  2) Supabase Realtime (broadcast) – różne urządzenia, gdy Supabase jest skonfigurowane.
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import { isSupabaseConfigured } from "./backend";
+import { isSupabaseConfigured, supabasePublicKey } from "./backend";
 
 export type ScanMessage =
   | { type: "hello"; from: "phone" }
@@ -46,7 +46,7 @@ export async function openScanLink(code: string): Promise<ScanLink> {
     if (!isSupabaseConfigured()) return;
     try {
       const mod = await import("@supabase/supabase-js");
-      supa = mod.createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+      supa = mod.createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, supabasePublicKey()!, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       channel = supa.channel(scanChannelName(code), { config: { broadcast: { self: false } } });

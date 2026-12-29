@@ -76,9 +76,14 @@ export interface Backend {
   saveRefund(refund: Refund): Promise<void>;
 }
 
+/** Klucz publiczny Supabase: publishable (nowy system, sb_publishable_...) albo anon (starszy). */
+export function supabasePublicKey(): string | undefined {
+  return process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+}
+
 /** Zmienna z NEXT_PUBLIC_SUPABASE_URL ustawiona = tryb Supabase; brak = tryb lokalny. */
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && supabasePublicKey());
 }
 
 let backendPromise: Promise<Backend> | null = null;
