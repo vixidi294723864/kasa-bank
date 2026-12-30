@@ -599,3 +599,139 @@ export function randomCustomerWithCard(customers: Customer[], rand: () => number
   if (list.length === 0) return null;
   return pickOne(rand, list);
 }
+
+/* ------------------------------ zaległy backfill (jednorazowy) ------------------------------ */
+
+/** Data (czas lokalny, południe) dla klucza dnia YYYY-MM-DD. */
+export function dayToDate(key: string): Date {
+  return keyToDate(key);
+}
+
+/** Lista dni od `fromDay` do `todayKey` włącznie (maks. `maxDays` ostatnich dni). */
+export function backfillDays(fromDay: string, todayKey: string, maxDays = 14): string[] {
+  if (fromDay > todayKey) return [];
+  const out: string[] = [];
+  let cur = fromDay;
+  let guard = 0;
+  while (cur <= todayKey && guard < 400) {
+    out.push(cur);
+    cur = addDaysKey(cur, 1);
+    guard++;
+  }
+  return out.slice(-Math.max(1, maxDays));
+}
+
+/**
+ * Ustawienia użyte do backfillu: zapisane ustawienia, gdy automat jest włączony i ma porcję dzienną;
+ * w przeciwnym razie rozsądne domyślne włączone (promocje: 3/dzień, max 30%, ważność 3 dni;
+ * kupony: 5/dzień, max 30%, max 10 zł, ważność 2 dni).
+ */
+export function effectiveBackfillPromoSettings(raw: unknown): AutoPromoSettings {
+  const s = normalizeAutoPromoSettings(raw);
+  if (s.enabled && s.dailyCount > 0) return { ...s, enabled: true };
+  return { ...defaultAutoPromoSettings(), enabled: true, dailyCount: 3, maxPercent: 30, durationDays: 3 };
+}
+
+export function effectiveBackfillCouponSettings(raw: unknown): CouponSettings {
+  const s = normalizeCouponSettings(raw);
+  if (s.enabled && s.dailyCount > 0) return { ...s, enabled: true };
+  return { ...defaultCouponSettings(), enabled: true, dailyCount: 5, maxPercent: 30, maxAmount: 1000, validityDays: 2 };
+}
+
+export interface BackfillResult {
+  promosCreated: Promotion[];
+  couponsCreated: Coupon[];
+  promoSettings: AutoPromoSettings;
+  couponSettings: CouponSettings;
+  promoSettingsChanged: boolean;
+  couponSettingsChanged: boolean;
+  promosBackfilled: boolean;
+  couponsBackfilled: boolean;
+}
+
+/**
+ * Backfill automatu za dni od `fromDay` do dziś (włącznie).
+ * Idempotentny: dzień, za który istnieje już porcja automatyczna (source = "auto", autoDay = dzień),
+ * nie jest generowany ponownie (jeden dzień = jedna porcja). Po backfillu zapisane ustawienia są
+ * włączone z lastRunDay = dziś, więc kolejne (przyszłe) dni działa automat zwykłym przebiegiem.
+ */
+export function runBackfillAutomation(input: {
+  now: Date;
+  fromDay: string;
+  storeId: string;
+  promoSettings: unknown;
+  couponSettings: unknown;
+  products: Product[];
+  categories: Category[];
+  promotions: Promotion[];
+  customers: Customer[];
+  coupons: Coupon[];
+}): BackfillResult {
+  const todayKey = dayKey(input.now);
+  const days = backfillDays(input.fromDay, todayKey);
+  const rawPromo = normalizeAutoPromoSettings(input.promoSettings);
+  const rawCoupon = normalizeCouponSettings(input.couponSettings);
+
+  const promosBackfilled = !input.promotions.some((p) => p.source === "auto" && p.autoDay === input.fromDay);
+  const couponsBackfilled = !input.coupons.some((c) => c.source === "auto" && c.autoDay === input.fromDay);
+
+  let promoSettings = rawPromo;
+  let couponSettings = rawCoupon;
+  let promoSettingsChanged = false;
+  let couponSettingsChanged = false;
+  const promosCreated: Promotion[] = [];
+  const couponsCreated: Coupon[] = [];
+
+  if (promosBackfilled) {
+    const eff = effectiveBackfillPromoSettings(input.promoSettings);
+    let existing = [...input.promotions];
+    for (const day of days) {
+      if (existing.some((p) => p.source === "auto" && p.autoDay === day)) continue;
+      const run = runAutoPromotions({
+        now: dayToDate(day),
+        settings: { ...eff, lastRunDay: addDaysKey(day, -1) },
+        products: input.products,
+        categories: input.categories,
+        promotions: existing,
+        storeId: input.storeId,
+      });
+      const created = run.created.filter((p) => p.autoDay === day);
+      existing = [...existing, ...created];
+      promosCreated.push(...created);
+    }
+    promoSettings = { ...eff, lastRunDay: todayKey };
+    promoSettingsChanged = true;
+  }
+
+  if (couponsBackfilled) {
+    const eff = effectiveBackfillCouponSettings(input.couponSettings);
+    let existing = [...input.coupons];
+    for (const day of days) {
+      if (existing.some((c) => c.source === "auto" && c.autoDay === day)) continue;
+      const run = runCoupons({
+        now: day === todayKey ? input.now : dayToDate(day),
+        settings: { ...eff, lastRunDay: addDaysKey(day, -1) },
+        products: input.products,
+        customers: input.customers,
+        coupons: existing,
+        storeId: input.storeId,
+      });
+      const created = run.created.filter((c) => c.autoDay === day);
+      existing = [...existing, ...created];
+      couponsCreated.push(...created);
+    }
+    couponSettings = { ...eff, lastRunDay: todayKey };
+    couponSettingsChanged = true;
+  }
+
+  return {
+    promosCreated,
+    couponsCreated,
+    promoSettings,
+    couponSettings,
+    promoSettingsChanged,
+    couponSettingsChanged,
+    promosBackfilled,
+    couponsBackfilled,
+  };
+}

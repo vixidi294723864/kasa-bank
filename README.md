@@ -221,6 +221,17 @@ Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi
 - Promocje systemowe są domyślnie wyłączone – po włączeniu i zapisaniu ustawień automat od razu tworzy dzisiejszą porcję.
 - **Uprawnienia:** zakładkę „Auto promocje” widzi właściciel i menedżer. Menedżer ma podgląd tylko do odczytu (ustawienia, statystyki, promocje systemowe, licznik użyć, terminy) – bez przełączników, edycji, dodawania i usuwania. Zmiany może robić tylko właściciel, także w promocjach systemowych widocznych w zakładce „Promocje”. Uprawnienia są pilnowane w warstwie danych (`src/lib/automation-actions.ts`, `src/lib/permissions.ts`).
 
+## Zmiana, praca i płace (zakładki „Zmiana” i „Płace”)
+
+- **Otwieranie i zamykanie zmiany (zakładka „Zmiana”):** menedżer lub właściciel klika „Otwórz zmianę” (zapisuje się data, godzina i kto otworzył). W tym samym czasie może być otwarta tylko jedna zmiana. Kasa działa, dopóki zmiana jest otwarta. Menedżer zamyka zmianę przyciskiem „Zamknij zmianę” – system automatycznie kończy wtedy pracę obecnych osób.
+- **Start i koniec pracy:** sprzedawca, menedżer i właściciel mają przycisk „Start pracy” i „Koniec pracy” (dla siebie). Zapisuje się start, koniec i liczba godzin; menedżerowi i właścicielowi godziny liczą się tak samo.
+- **Przerwy („Przerwa” / „Wracam”):** system liczy czas przerwy i pokazuje, ile zostało (liczba przerw i minuty). Po wyczerpaniu limitu przycisk jest zablokowany. Czas przerwy nie liczy się do czasu pracy (praca = suma odcinków minus przerwy). Limity i pracę w odcinkach ustawia właściciel w zakładce „Płace” → „Ustawienia pracy i przerw” (domyślnie: 2 przerwy, łącznie 30 min, praca w odcinkach wyłączona).
+- **Praca w odcinkach:** gdy właściciel włączy „Pracę w odcinkach”, w jednej zmianie można mieć kilka odcinków (Start/Koniec pracy kilka razy); po zamknięciu zmiany odcinki się sumują. Gdy wyłączona – liczy się jeden odcinek od Startu do Końca pracy.
+- **Raport zmiany:** po zamknięciu zmiany menedżer widzi raport: ilu pracowników pracowało, ile godzin każdy (z przerwami), suma godzin, liczba paragonów, zarobek (gotówka/karta), rabaty, zwroty i kupony użyte w czasie zmiany. Menedżer może poprawić godziny i dodać notatkę, a potem klika „Oddaj raport”.
+- **Decyzja właściciela:** po oddaniu raport widzi właściciel i ma 3 dni na zatwierdzenie albo odrzucenie (z powodem). Po 3 dniach raport pokazuje się jako „Po terminie” i dalej czeka na decyzję. Odrzucony raport wraca do menedżera (z powodem), który poprawia go i oddaje ponownie.
+- **Płace:** właściciel w zakładce „Płace” ustala stawkę godzinową (dla pracowników, menedżerów i siebie) oraz premie i dodatki (dodawanie, edycja przez zmianę kwoty, usuwanie). Wyliczenie: godziny × stawka + premie i dodatki. Widać je przy raporcie zmiany i w zakładce „Płace” – rozliczenie za wybrany miesiąc (domyślnie bieżący), liczone z raportów oddanych i zatwierdzonych.
+- **Uprawnienia:** menedżer widzi czas pracy i raporty, a płace pracowników tylko do wglądu (bez edycji stawek). Płace menedżerów i właściciela widzi i edytuje tylko właściciel. Sprzedawca widzi tylko siebie (swoją pracę, godziny i wyliczenie). „Podgląd raportów” nie ma dostępu do „Zmiany” ani „Płac”. Wszystko jest pilnowane też w warstwie danych (`src/lib/work-actions.ts`, `src/lib/permissions.ts`).
+
 ## Kupony (zakładka „Kupony”, właściciel)
 
 - Kupon to karta dla konkretnego klienta programu lojalnościowego. Rodzaje: procent taniej, kwota taniej, stała cena za N sztuk, kup N + M gratis, produkt za darmo / za 1 grosz / za 1 zł (na wskazany produkt; przy automatycznym przydziale system losuje produkt).
@@ -273,7 +284,7 @@ Filtry: **Dziś**, **Tydzień** (od poniedziałku), **Miesiąc**, **Wszystko**, 
 ## Testy
 
 ```bash
-npm test           # 86 testów jednostkowych (vitest): koszyk, rabaty, VAT, punkty, zwroty, promocje (także N+M), automat promocji i kuponów, kupon w koszyku, Code 128, EAN-13, SHA-256, raporty
+npm test           # testy jednostkowe (vitest): koszyk, rabaty, VAT, punkty, zwroty, promocje (także N+M), automat promocji i kuponów, backfill zaległych dni, kupon w koszyku, Code 128, EAN-13, SHA-256, raporty, zmiana i praca (czas, przerwy, odcinki, raport, 3 dni, płace, uprawnienia)
 npm run typecheck  # TypeScript
 ```
 

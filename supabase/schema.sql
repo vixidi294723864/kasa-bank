@@ -206,6 +206,47 @@ create table if not exists refunds (
 );
 create index if not exists refunds_store_idx on refunds (store_id, created_at desc);
 
+
+-- Zmiany pracy (otwierane/zamykane przez menedżera lub właściciela; jedna otwarta zmiana na raz).
+-- work: praca pracowników (odcinki pracy i przerwy, jsonb), report: raport zmiany (jsonb).
+create table if not exists shifts (
+  id text primary key,
+  store_id text not null references stores (id) on delete cascade,
+  opened_at timestamptz not null default now(),
+  opened_by_id text not null,
+  opened_by_name text not null,
+  closed_at timestamptz,
+  closed_by_id text,
+  closed_by_name text,
+  work jsonb not null default '[]'::jsonb,
+  report jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists shifts_store_idx on shifts (store_id, opened_at desc);
+
+-- Stawki godzinowe pracowników i menedżerów (grosze za godzinę); ustawia tylko właściciel.
+create table if not exists pay_rates (
+  id text primary key,
+  store_id text not null references stores (id) on delete cascade,
+  staff_id text not null,
+  hourly_rate int not null default 0,
+  updated_at timestamptz not null default now(),
+  unique (store_id, staff_id)
+);
+create index if not exists pay_rates_store_idx on pay_rates (store_id);
+
+-- Premie i dodatki (bonus / allowance) do wypłaty; ustawia tylko właściciel.
+create table if not exists pay_bonuses (
+  id text primary key,
+  store_id text not null references stores (id) on delete cascade,
+  staff_id text not null,
+  name text not null,
+  amount int not null default 0,
+  kind text not null default 'bonus',
+  created_at timestamptz not null default now()
+);
+create index if not exists pay_bonuses_store_idx on pay_bonuses (store_id, staff_id);
+
 -- ============================================================================
 -- Dostęp dla klucza publicznego (publishable sb_publishable_... / anon; rola bazy: anon)
 -- (aplikacja loguje użytkowników po stronie przeglądarki)
@@ -218,7 +259,8 @@ declare
 begin
   foreach t in array array[
     'admins', 'stores', 'staff', 'categories', 'products',
-    'discounts', 'promotions', 'customers', 'coupons', 'app_settings', 'receipts', 'refunds'
+    'discounts', 'promotions', 'customers', 'coupons', 'app_settings', 'receipts', 'refunds',
+    'shifts', 'pay_rates', 'pay_bonuses'
   ] loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on table %I to anon, authenticated', t);

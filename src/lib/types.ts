@@ -332,3 +332,112 @@ export const VAT_LABEL: Record<string, string> = {
   "0": "0%",
   zw: "zw.",
 };
+
+/* ------------------------------ zmiana i praca ------------------------------ */
+
+export interface WorkSegment {
+  start: string;
+  end: string | null;
+}
+
+export interface WorkBreak {
+  start: string;
+  end: string | null;
+}
+
+/** Praca jednego pracownika w ramach zmiany (odcinki pracy i przerwy). */
+export interface ShiftWorkEntry {
+  staffId: string;
+  staffName: string;
+  role: Role;
+  segments: WorkSegment[];
+  breaks: WorkBreak[];
+  ended: boolean;
+  endedAt?: string | null;
+}
+
+/** Wiersz pracownika w raporcie zmiany (godziny można poprawić przed oddaniem raportu). */
+export interface ShiftStaffReport {
+  staffId: string;
+  staffName: string;
+  role: Role;
+  /** Wyliczony czas pracy (bez przerw) w milisekundach. */
+  workMs: number;
+  /** Czas przerw w milisekundach. */
+  breakMs: number;
+  /** Liczba przerw. */
+  breaks: number;
+  /** Godziny w raporcie (domyślnie z workMs; menedżer może poprawić). */
+  hours: number;
+}
+
+export type ShiftReportStatus = "draft" | "submitted" | "approved" | "rejected";
+
+/** Raport zmiany (zapisany przy zamykaniu zmiany; menedżer oddaje, właściciel zatwierdza/odrzuca). */
+export interface ShiftReport {
+  staff: ShiftStaffReport[];
+  totalHours: number;
+  totalWorkMs: number;
+  totalBreakMs: number;
+  receiptsCount: number;
+  /** Suma zapłaconych paragonów (grosze). */
+  salesTotal: number;
+  salesCash: number;
+  salesCard: number;
+  refundsCount: number;
+  refundsTotal: number;
+  discountsTotal: number;
+  couponsUsed: number;
+  note: string;
+  status: ShiftReportStatus;
+  submittedAt: string | null;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+  rejectReason: string | null;
+  /** Termin sprawdzenia przez właściciela (oddanie + 3 dni). */
+  dueAt: string | null;
+}
+
+/** Zmiana (otwierana przez menedżera/właściciela). W tym samym czasie otwarta jest najwyżej jedna. */
+export interface Shift {
+  id: string;
+  storeId: string;
+  openedAt: string;
+  openedById: string;
+  openedByName: string;
+  closedAt: string | null;
+  closedById?: string | null;
+  closedByName?: string | null;
+  work: ShiftWorkEntry[];
+  report: ShiftReport | null;
+}
+
+/** Ustawienia pracy (właściciel): limity przerw i praca w odcinkach. */
+export interface WorkSettings {
+  /** Maksymalna liczba przerw na zmianę (0 = brak przerw). */
+  maxBreaksPerShift: number;
+  /** Maksymalny łączny czas przerw na zmianę w minutach (0 = brak przerw). */
+  maxBreakMinutes: number;
+  /** Czy praca może być rozbita na kilka odcinków w ciągu zmiany. */
+  splitWorkEnabled: boolean;
+}
+
+/** Stawka godzinowa pracownika (grosze za godzinę). */
+export interface PayRate {
+  id: string;
+  storeId: string;
+  staffId: string;
+  hourlyRate: number;
+  updatedAt: string;
+}
+
+/** Premia albo dodatek do wypłaty pracownika (kwota w groszach). */
+export interface PayBonus {
+  id: string;
+  storeId: string;
+  staffId: string;
+  name: string;
+  amount: number;
+  kind: "bonus" | "allowance";
+  createdAt: string;
+}

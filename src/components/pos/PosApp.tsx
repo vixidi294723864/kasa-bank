@@ -3,6 +3,7 @@
 // Powłoka kasy: pasek górny z zegarem, zakładki zależne od roli, komunikaty.
 import {
   BarChart3,
+  Clock as ClockIcon,
   CreditCard,
   LogOut,
   Package,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   SwitchCamera,
   Ticket,
+  Wallet,
   UserCog,
   Users,
 } from "lucide-react";
@@ -31,7 +33,9 @@ import { PromotionsPanel } from "./panels/PromotionsPanel";
 import { ReportsPanel } from "./panels/ReportsPanel";
 import { ReturnsPanel } from "./panels/ReturnsPanel";
 import { SettingsPanel } from "./panels/SettingsPanel";
+import { PlacePanel } from "./panels/PlacePanel";
 import { StaffPanel } from "./panels/StaffPanel";
+import { ZmianaPanel } from "./panels/ZmianaPanel";
 import { SaleTab } from "./SaleTab";
 
 const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
@@ -44,6 +48,8 @@ const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
   kupony: Ticket,
   klienci: Users,
   pracownicy: UserCog,
+  zmiana: ClockIcon,
+  place: Wallet,
   raporty: BarChart3,
   karty: CreditCard,
   ustawienia: Settings,
@@ -169,6 +175,8 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
             {tab === "kupony" ? <KuponyPanel pos={ctx} /> : null}
             {tab === "klienci" ? <CustomersPanel pos={ctx} /> : null}
             {tab === "pracownicy" ? <StaffPanel pos={ctx} /> : null}
+            {tab === "zmiana" ? <ZmianaPanel pos={ctx} /> : null}
+            {tab === "place" ? <PlacePanel pos={ctx} /> : null}
             {tab === "raporty" ? <ReportsPanel pos={ctx} /> : null}
             {tab === "karty" ? <CardsPanel pos={ctx} /> : null}
             {tab === "ustawienia" ? <SettingsPanel pos={ctx} /> : null}

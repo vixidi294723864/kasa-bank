@@ -50,6 +50,8 @@ export type PosTab =
   | "kupony"
   | "klienci"
   | "pracownicy"
+  | "zmiana"
+  | "place"
   | "raporty"
   | "karty"
   | "ustawienia";
@@ -72,6 +74,8 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
     case "seller":
       return [
         { id: "sprzedaz", label: "Sprzedaż" },
+        { id: "zmiana", label: "Zmiana" },
+        { id: "place", label: "Płace" },
         { id: "historia", label: "Moje paragony" },
       ];
     case "manager":
@@ -83,6 +87,8 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "auto", label: "Auto promocje" },
         { id: "kupony", label: "Kupony" },
         { id: "klienci", label: "Użytkownicy programu" },
+        { id: "zmiana", label: "Zmiana" },
+        { id: "place", label: "Płace" },
         { id: "historia", label: "Paragony" },
       ];
     case "owner":
@@ -95,6 +101,8 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "kupony", label: "Kupony" },
         { id: "klienci", label: "Klienci" },
         { id: "pracownicy", label: "Pracownicy" },
+        { id: "zmiana", label: "Zmiana" },
+        { id: "place", label: "Płace" },
         { id: "raporty", label: "Raporty" },
         { id: "karty", label: "Karty lojalnościowe" },
         { id: "historia", label: "Paragony" },

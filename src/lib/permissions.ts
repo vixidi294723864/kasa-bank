@@ -17,3 +17,84 @@ export function canViewAutomation(staff: Pick<Staff, "role"> | null | undefined)
 export function assertCanManageAutomation(staff: Pick<Staff, "role"> | null | undefined): void {
   if (!canManageAutomation(staff)) throw new Error(OWNER_ONLY_MESSAGE);
 }
+
+/* ------------------------------ zmiana, praca, płace ------------------------------ */
+
+export const WORK_MANAGE_MESSAGE = "Tylko menedżer lub właściciel może otwierać i zamykać zmianę oraz oddawać raport.";
+export const WORK_REVIEW_MESSAGE = "Tylko właściciel może zatwierdzić albo odrzucić raport zmiany.";
+export const WORK_OPERATE_MESSAGE = "Brak uprawnień do pracy na zmianie.";
+export const PAY_EDIT_MESSAGE = "Tylko właściciel może zmieniać stawki, premie i ustawienia pracy.";
+export const PAY_VIEW_MESSAGE = "Nie masz uprawnień do podglądu tej części płac.";
+
+/** Kto może rozpocząć/kończyć pracę i brać przerwy (właściciel, menedżer, sprzedawca). */
+export function canOperateWork(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner" || staff?.role === "manager" || staff?.role === "seller";
+}
+
+/** Kto może otworzyć/zamknąć zmianę i oddać raport (właściciel, menedżer). */
+export function canManageShift(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner" || staff?.role === "manager";
+}
+
+/** Kto zatwierdza/odrzuca raport zmiany (tylko właściciel). */
+export function canReviewShiftReport(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner";
+}
+
+/** Kto widzi zakładkę „Płace” (właściciel, menedżer, sprzedawca – każdy w swoim zakresie). */
+export function canOpenPlace(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return canOperateWork(staff);
+}
+
+/** Stawki, premie i ustawienia pracy zmienia tylko właściciel. */
+export function canEditPay(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner";
+}
+
+/**
+ * Czy dana osoba widzi wiersz płac pracownika `target`:
+ * - właściciel: wszystkich,
+ * - menedżer: pracowników (sprzedawców) oraz swój własny wiersz (płace innych menedżerów i właściciela tylko właściciel),
+ * - sprzedawca: tylko siebie.
+ */
+export function canViewPayRow(
+  actor: Pick<Staff, "id" | "role"> | null | undefined,
+  target: Pick<Staff, "id" | "role"> | null | undefined,
+): boolean {
+  if (!actor || !target) return false;
+  if (actor.role === "owner") return true;
+  if (actor.role === "manager") {
+    if (target.id === actor.id) return true;
+    return target.role === "seller";
+  }
+  if (actor.role === "seller") return target.id === actor.id;
+  return false;
+}
+
+/** Czy dana osoba widzi raporty zmiany (właściciel, menedżer). */
+export function canViewReports(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return canManageShift(staff);
+}
+
+export function assertCanOperateWork(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canOperateWork(staff)) throw new Error(WORK_OPERATE_MESSAGE);
+}
+
+export function assertCanManageShift(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canManageShift(staff)) throw new Error(WORK_MANAGE_MESSAGE);
+}
+
+export function assertCanReviewShiftReport(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canReviewShiftReport(staff)) throw new Error(WORK_REVIEW_MESSAGE);
+}
+
+export function assertCanEditPay(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canEditPay(staff)) throw new Error(PAY_EDIT_MESSAGE);
+}
+
+export function assertCanViewPayRow(
+  actor: Pick<Staff, "id" | "role"> | null | undefined,
+  target: Pick<Staff, "id" | "role"> | null | undefined,
+): void {
+  if (!canViewPayRow(actor, target)) throw new Error(PAY_VIEW_MESSAGE);
+}

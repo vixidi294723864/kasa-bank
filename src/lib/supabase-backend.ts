@@ -12,6 +12,8 @@ import type {
   CouponType,
   Customer,
   Discount,
+  PayBonus,
+  PayRate,
   Product,
   Promotion,
   PromotionDiscountType,
@@ -19,6 +21,7 @@ import type {
   PromotionScope,
   Receipt,
   Refund,
+  Shift,
   Staff,
   Store,
   VatRate,
@@ -252,6 +255,65 @@ const customerToRow = (c: Customer): Row => ({
   number: c.number,
   points: c.points,
   created_at: c.createdAt,
+});
+
+const shiftFromRow = (r: Row): Shift => ({
+  id: r.id,
+  storeId: r.store_id,
+  openedAt: r.opened_at,
+  openedById: r.opened_by_id,
+  openedByName: r.opened_by_name,
+  closedAt: r.closed_at ?? null,
+  closedById: r.closed_by_id ?? null,
+  closedByName: r.closed_by_name ?? null,
+  work: Array.isArray(r.work) ? r.work : [],
+  report: r.report ?? null,
+});
+const shiftToRow = (s: Shift): Row => ({
+  id: s.id,
+  store_id: s.storeId,
+  opened_at: s.openedAt,
+  opened_by_id: s.openedById,
+  opened_by_name: s.openedByName,
+  closed_at: s.closedAt ?? null,
+  closed_by_id: s.closedById ?? null,
+  closed_by_name: s.closedByName ?? null,
+  work: s.work,
+  report: s.report,
+});
+
+const payRateFromRow = (r: Row): PayRate => ({
+  id: r.id,
+  storeId: r.store_id,
+  staffId: r.staff_id,
+  hourlyRate: Number(r.hourly_rate ?? 0),
+  updatedAt: r.updated_at,
+});
+const payRateToRow = (p: PayRate): Row => ({
+  id: p.id,
+  store_id: p.storeId,
+  staff_id: p.staffId,
+  hourly_rate: Math.round(p.hourlyRate),
+  updated_at: p.updatedAt,
+});
+
+const payBonusFromRow = (r: Row): PayBonus => ({
+  id: r.id,
+  storeId: r.store_id,
+  staffId: r.staff_id,
+  name: r.name ?? "",
+  amount: Number(r.amount ?? 0),
+  kind: r.kind === "allowance" ? "allowance" : "bonus",
+  createdAt: r.created_at,
+});
+const payBonusToRow = (b: PayBonus): Row => ({
+  id: b.id,
+  store_id: b.storeId,
+  staff_id: b.staffId,
+  name: b.name,
+  amount: Math.round(b.amount),
+  kind: b.kind,
+  created_at: b.createdAt,
 });
 
 const receiptFromRow = (r: Row): Receipt => ({
@@ -524,6 +586,32 @@ export class SupabaseBackend implements Backend {
       .from("app_settings")
       .upsert({ store_id: storeId, key, value, updated_at: new Date().toISOString() });
     check(res, "app_settings");
+  }
+
+  async listShifts(storeId: string): Promise<Shift[]> {
+    const res = await client().from("shifts").select("*").eq("store_id", storeId).order("opened_at", { ascending: false });
+    return (check(res, "shifts") ?? []).map(shiftFromRow);
+  }
+  async saveShift(shift: Shift): Promise<void> {
+    check(await client().from("shifts").upsert(shiftToRow(shift)), "shifts");
+  }
+
+  async listPayRates(storeId: string): Promise<PayRate[]> {
+    const res = await client().from("pay_rates").select("*").eq("store_id", storeId);
+    return (check(res, "pay_rates") ?? []).map(payRateFromRow);
+  }
+  async savePayRate(rate: PayRate): Promise<void> {
+    check(await client().from("pay_rates").upsert(payRateToRow(rate)), "pay_rates");
+  }
+  async listPayBonuses(storeId: string): Promise<PayBonus[]> {
+    const res = await client().from("pay_bonuses").select("*").eq("store_id", storeId).order("created_at", { ascending: true });
+    return (check(res, "pay_bonuses") ?? []).map(payBonusFromRow);
+  }
+  async savePayBonus(bonus: PayBonus): Promise<void> {
+    check(await client().from("pay_bonuses").upsert(payBonusToRow(bonus)), "pay_bonuses");
+  }
+  async deletePayBonus(id: string): Promise<void> {
+    check(await client().from("pay_bonuses").delete().eq("id", id), "pay_bonuses");
   }
 
   async listReceipts(storeId: string): Promise<Receipt[]> {

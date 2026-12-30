@@ -1,11 +1,21 @@
 // Uruchamianie automatu promocji i kuponów na magazynie danych (Supabase albo tryb lokalny).
 // Wywoływane przy otwarciu kasy (uzupełnia zaległe dni) oraz z harmonogramu /api/cron/automation.
 import type { Backend } from "./backend";
-import { normalizeAutoPromoSettings, normalizeCouponSettings, runAutoPromotions, runCoupons } from "./automation";
+import {
+  normalizeAutoPromoSettings,
+  normalizeCouponSettings,
+  runAutoPromotions,
+  runBackfillAutomation,
+  runCoupons,
+} from "./automation";
 import type { AutoPromoSettings, Coupon, CouponSettings, Promotion } from "./types";
 
 export const AUTO_PROMO_SETTINGS_KEY = "auto_promo_settings";
 export const COUPON_SETTINGS_KEY = "coupon_settings";
+
+/** Sklep i pierwszy dzień jednorazowego backfillu (zaległe promocje systemowe i kupony). */
+export const AUTO_BACKFILL_STORE_ID = "store_demo";
+export const AUTO_BACKFILL_FROM_DAY = "2026-12-30";
 
 export async function loadAutoPromoSettings(backend: Backend, storeId: string): Promise<AutoPromoSettings> {
   return normalizeAutoPromoSettings(await backend.getSetting(storeId, AUTO_PROMO_SETTINGS_KEY));
@@ -33,6 +43,38 @@ export async function runAutomationForStore(backend: Backend, storeId: string, n
     backend.listCustomers(storeId),
     backend.listCoupons(storeId),
   ]);
+
+  // Jednorazowy backfill zaległych dni (od 30.12.2026 do dziś) – sprawdzany po rekordach w bazie,
+  // więc kolejne uruchomienia nie tworzą duplikatów (jeden dzień = jedna porcja).
+  if (storeId === AUTO_BACKFILL_STORE_ID) {
+    const backfill = runBackfillAutomation({
+      now,
+      fromDay: AUTO_BACKFILL_FROM_DAY,
+      storeId,
+      promoSettings: rawPromo,
+      couponSettings: rawCoupon,
+      products,
+      categories,
+      promotions,
+      customers,
+      coupons,
+    });
+    if (backfill.promosBackfilled) {
+      for (const p of backfill.promosCreated) await backend.savePromotion(p);
+      await backend.saveSetting(storeId, AUTO_PROMO_SETTINGS_KEY, backfill.promoSettings);
+    }
+    if (backfill.couponsBackfilled) {
+      if (backfill.couponsCreated.length > 0) await backend.saveCoupons(backfill.couponsCreated);
+      await backend.saveSetting(storeId, COUPON_SETTINGS_KEY, backfill.couponSettings);
+    }
+    return {
+      promosCreated: backfill.promosCreated,
+      couponsCreated: backfill.couponsCreated,
+      promoSettings: backfill.promoSettings,
+      couponSettings: backfill.couponSettings,
+    };
+  }
+
   const promoRun = runAutoPromotions({ now, settings: rawPromo, products, categories, promotions, storeId });
   const couponRun = runCoupons({ now, settings: rawCoupon, products, customers, coupons, storeId });
 

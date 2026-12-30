@@ -5,10 +5,13 @@ import type {
   Coupon,
   Customer,
   Discount,
+  PayBonus,
+  PayRate,
   Product,
   Promotion,
   Receipt,
   Refund,
+  Shift,
   Staff,
   Store,
 } from "./types";
@@ -82,9 +85,20 @@ export interface Backend {
   saveCoupons(list: Coupon[]): Promise<void>;
   deleteCoupon(id: string): Promise<void>;
 
-  // Ustawienia automatu (JSON): klucze „auto_promo_settings”, „coupon_settings”
+  // Ustawienia sklepu (JSON): „auto_promo_settings”, „coupon_settings”, „work_settings”
   getSetting(storeId: string, key: string): Promise<unknown | null>;
   saveSetting(storeId: string, key: string, value: unknown): Promise<void>;
+
+  // Zmiany i praca
+  listShifts(storeId: string): Promise<Shift[]>;
+  saveShift(shift: Shift): Promise<void>;
+
+  // Płace: stawki i premie/dodatki
+  listPayRates(storeId: string): Promise<PayRate[]>;
+  savePayRate(rate: PayRate): Promise<void>;
+  listPayBonuses(storeId: string): Promise<PayBonus[]>;
+  savePayBonus(bonus: PayBonus): Promise<void>;
+  deletePayBonus(id: string): Promise<void>;
 
   // Paragony i zwroty
   listReceipts(storeId: string): Promise<Receipt[]>;

@@ -10,16 +10,19 @@ import type {
   Coupon,
   Customer,
   Discount,
+  PayBonus,
+  PayRate,
   Product,
   Promotion,
   Receipt,
   Refund,
+  Shift,
   Staff,
   Store,
 } from "./types";
 
 const DB_NAME = "kasasklep";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 export const STORES = [
   "admins",
   "stores",
@@ -31,6 +34,9 @@ export const STORES = [
   "customers",
   "coupons",
   "settings",
+  "shifts",
+  "pay_rates",
+  "pay_bonuses",
   "receipts",
   "refunds",
 ] as const;
@@ -254,6 +260,29 @@ export class LocalBackend implements Backend {
   }
   async deleteCustomer(id: string) {
     await remove("customers", id);
+  }
+
+  listShifts(storeId: string) {
+    return byStore<Shift>("shifts", storeId);
+  }
+  async saveShift(shift: Shift) {
+    await put("shifts", shift);
+  }
+
+  listPayRates(storeId: string) {
+    return byStore<PayRate>("pay_rates", storeId);
+  }
+  async savePayRate(rate: PayRate) {
+    await put("pay_rates", rate);
+  }
+  listPayBonuses(storeId: string) {
+    return byStore<PayBonus>("pay_bonuses", storeId);
+  }
+  async savePayBonus(bonus: PayBonus) {
+    await put("pay_bonuses", bonus);
+  }
+  async deletePayBonus(id: string) {
+    await remove("pay_bonuses", id);
   }
 
   listReceipts(storeId: string) {
