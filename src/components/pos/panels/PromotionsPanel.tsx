@@ -1,11 +1,12 @@
 "use client";
 
 // Zakładka „Promocje” (menedżer i właściciel): promocje na artykuł, na zakupy (próg kwotowy), z kartą lojalnościową.
-import { BadgePercent, CreditCard, Pencil, Plus, Search, ShoppingCart, Tag, Trash2, X } from "lucide-react";
+import { BadgePercent, CreditCard, Lock, Pencil, Plus, Search, ShoppingCart, Tag, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Alert, Badge, Btn, Card, EmptyState, Field, Input, Modal, cx } from "@/components/ui";
 import { newId } from "@/lib/ids";
 import { fmtDateTime, fmtPln, parsePln } from "@/lib/money";
+import { OWNER_ONLY_MESSAGE, canManageAutomation } from "@/lib/permissions";
 import { promoDescription, promoExhausted, promoKindShort, promoStatus } from "@/lib/promotions";
 import type { Category, Product, Promotion, PromotionDiscountType, PromotionKind, PromotionScope } from "@/lib/types";
 import type { PosCtx } from "../ctx";
@@ -80,7 +81,9 @@ function emptyForm(kind: PromotionKind, categories: Category[]): PromoForm {
 }
 
 export function PromotionsPanel({ pos }: { pos: PosCtx }) {
-  const { backend, store, promotions, setPromotions, products, categories, toast } = pos;
+  const { backend, store, staff, promotions, setPromotions, products, categories, toast } = pos;
+  // Promocje systemowe („Auto”) może edytować, włączać i usuwać tylko właściciel. Menedżer widzi je tylko do podglądu.
+  const isOwner = canManageAutomation(staff);
   const [filter, setFilter] = useState<KindFilter>("all");
   const [form, setForm] = useState<PromoForm | null>(null);
   const [error, setError] = useState("");
@@ -140,6 +143,13 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
     e.preventDefault();
     if (!form) return;
     setError("");
+    if (form.id) {
+      const prev = promotions.find((x) => x.id === form.id);
+      if (prev?.source === "auto" && !isOwner) {
+        setError(OWNER_ONLY_MESSAGE);
+        return;
+      }
+    }
     const name = form.name.trim();
     if (name.length < 2) {
       setError("Podaj nazwę promocji, np. „Pomidory -50% z kartą”.");
@@ -326,6 +336,10 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
   }
 
   async function toggle(p: Promotion) {
+    if (p.source === "auto" && !isOwner) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     if (!p.active && promoExhausted(p)) {
       toast(`Promocja „${p.name}” wykorzystała limit użyć – zwiększ limit w edycji, aby działała dalej.`);
       return;
@@ -341,6 +355,10 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
   }
 
   async function remove(p: Promotion) {
+    if (p.source === "auto" && !isOwner) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     if (!confirm(`Usunąć promocję „${p.name}”?`)) return;
     try {
       await backend.deletePromotion(p.id);
@@ -435,26 +453,35 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                     {p.source === "auto" && p.autoDay ? <span>Automat: {p.autoDay}</span> : null}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    onClick={() => void toggle(p)}
-                    className={cx(
-                      "relative h-7 w-12 cursor-pointer rounded-full transition",
-                      p.active ? "bg-emerald-500" : "bg-slate-300",
-                    )}
-                    title={p.active ? "Wyłącz promocję" : "Włącz promocję"}
-                    aria-label={p.active ? "Wyłącz promocję" : "Włącz promocję"}
-                    aria-pressed={p.active}
-                  >
-                    <span className={cx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all", p.active ? "left-[22px]" : "left-0.5")} />
-                  </button>
-                  <button onClick={() => openEdit(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-emerald-700" aria-label="Edytuj">
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                  <button onClick={() => void remove(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
+                {p.source === "auto" && !isOwner ? (
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <Badge color="slate">
+                      <Lock className="h-3 w-3" /> Podgląd
+                    </Badge>
+                    <span className="max-w-[120px] text-right text-[10px] leading-tight text-slate-400">promocja systemowa – zmienia tylko właściciel</span>
+                  </div>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      onClick={() => void toggle(p)}
+                      className={cx(
+                        "relative h-7 w-12 cursor-pointer rounded-full transition",
+                        p.active ? "bg-emerald-500" : "bg-slate-300",
+                      )}
+                      title={p.active ? "Wyłącz promocję" : "Włącz promocję"}
+                      aria-label={p.active ? "Wyłącz promocję" : "Włącz promocję"}
+                      aria-pressed={p.active}
+                    >
+                      <span className={cx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all", p.active ? "left-[22px]" : "left-0.5")} />
+                    </button>
+                    <button onClick={() => openEdit(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-emerald-700" aria-label="Edytuj">
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button onClick={() => void remove(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
               </Card>
             );
           })}

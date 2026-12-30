@@ -1,27 +1,27 @@
 "use client";
 
 // Zakładka „Auto promocje” (właściciel): automatyczne promocje systemowe – ustawienia, statystyki, lista.
-import { CalendarClock, Flame, Plus, Power, Search, Sparkles, Trash2, X } from "lucide-react";
+import { CalendarClock, Flame, Lock, Plus, Power, Search, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Badge, Btn, Card, EmptyState, Field, Input, Spinner, cx } from "@/components/ui";
+import { AUTO_PROMO_TYPES, AUTO_PROMO_TYPE_LABEL, defaultAutoPromoSettings, normalizeAutoPromoSettings } from "@/lib/automation";
 import {
-  addDaysKey,
-  AUTO_PROMO_TYPES,
-  AUTO_PROMO_TYPE_LABEL,
-  dayKey,
-  defaultAutoPromoSettings,
-  generateOneAutoPromo,
-  normalizeAutoPromoSettings,
-  runAutoPromotions,
-} from "@/lib/automation";
-import { AUTO_PROMO_SETTINGS_KEY, loadAutoPromoSettings } from "@/lib/automation-run";
+  createAutoPromoForOwner,
+  deleteAutoPromoForOwner,
+  saveAutoPromoSettingsForOwner,
+  setAutoPromoActiveForOwner,
+} from "@/lib/automation-actions";
+import { loadAutoPromoSettings } from "@/lib/automation-run";
 import { fmtDate, fmtDateTime, fmtPln, parsePln } from "@/lib/money";
+import { OWNER_ONLY_MESSAGE, canManageAutomation, canViewAutomation } from "@/lib/permissions";
 import { promoStatus } from "@/lib/promotions";
 import type { AutoPromoType, AutoPromoSettings, Promotion } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
 export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
-  const { backend, store, promotions, setPromotions, products, categories, toast } = pos;
+  const { backend, store, staff, promotions, setPromotions, products, categories, toast } = pos;
+  const canEdit = canManageAutomation(staff);
+  const canView = canViewAutomation(staff);
   const [settings, setSettings] = useState<AutoPromoSettings>(() => defaultAutoPromoSettings());
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -66,11 +66,13 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
   }, [products, productQuery]);
 
   function patch(next: Partial<AutoPromoSettings>) {
+    if (!canEdit) return;
     setSettings((s) => ({ ...s, ...next }));
     setError("");
   }
 
   function toggleType(t: AutoPromoType) {
+    if (!canEdit) return;
     setSettings((s) => {
       const has = s.allowedTypes.includes(t);
       const next = has ? s.allowedTypes.filter((x) => x !== t) : [...s.allowedTypes, t];
@@ -80,6 +82,10 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
 
   async function save(runNow: boolean) {
     setError("");
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     const maxAmount = maxAmountText.trim() === "" ? 0 : parsePln(maxAmountText);
     if (maxAmount === null || maxAmount < 0) {
       setError("Podaj poprawną maksymalną kwotę rabatu w zł, np. 5,00 (albo zostaw puste = bez limitu kwoty).");
@@ -88,24 +94,14 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
     const clean = normalizeAutoPromoSettings({ ...settings, maxAmount });
     setSaving(true);
     try {
-      // Zapis ustawień + od razu uzupełnienie dzisiejszego dnia (gdy automat włączony).
-      // Pierwsze włączenie automatu generuje od razu dzisiejszą porcję promocji.
-      const now = new Date();
-      const wasEnabled = settings.enabled;
-      const runSettings = {
-        ...clean,
-        lastRunDay: !wasEnabled && clean.enabled ? addDaysKey(dayKey(now), -1) : clean.lastRunDay,
-      };
-      const out = runAutoPromotions({
-        now,
-        settings: runSettings,
+      // Zapis ustawień + od razu uzupełnienie dzisiejszego dnia (właściciel; pilnowane w warstwie danych).
+      const out = await saveAutoPromoSettingsForOwner(staff, backend, {
+        storeId: store.id,
+        settings: clean,
         products,
         categories,
         promotions,
-        storeId: store.id,
       });
-      for (const p of out.created) await backend.savePromotion(p);
-      await backend.saveSetting(store.id, AUTO_PROMO_SETTINGS_KEY, out.settings);
       setSettings(out.settings);
       if (out.created.length > 0) setPromotions((l) => [...l, ...out.created]);
       toast(
@@ -124,31 +120,40 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
 
   async function addOne() {
     setError("");
-    const p = generateOneAutoPromo({
-      now: new Date(),
-      settings: normalizeAutoPromoSettings({ ...settings, maxAmount: maxAmountText.trim() === "" ? 0 : parsePln(maxAmountText) ?? settings.maxAmount }),
-      products,
-      categories,
-      promotions,
-      storeId: store.id,
-    });
-    if (!p) {
-      toast("Nie udało się utworzyć promocji – zaznacz więcej rodzajów promocji albo usuń wykluczenia.");
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
       return;
     }
+    const p = normalizeAutoPromoSettings({
+      ...settings,
+      maxAmount: maxAmountText.trim() === "" ? 0 : parsePln(maxAmountText) ?? settings.maxAmount,
+    });
     try {
-      await backend.savePromotion(p);
-      setPromotions((l) => [...l, p]);
-      toast(`Dodano promocję systemową: ${p.name.replace(/^Auto:\s*/, "")}`);
+      const created = await createAutoPromoForOwner(staff, backend, {
+        storeId: store.id,
+        settings: p,
+        products,
+        categories,
+        promotions,
+      });
+      if (!created) {
+        toast("Nie udało się utworzyć promocji – zaznacz więcej rodzajów promocji albo usuń wykluczenia.");
+        return;
+      }
+      setPromotions((l) => [...l, created]);
+      toast(`Dodano promocję systemową: ${created.name.replace(/^Auto:\s*/, "")}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nie udało się zapisać promocji.");
     }
   }
 
   async function togglePromo(p: Promotion) {
-    const next = { ...p, active: !p.active };
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     try {
-      await backend.savePromotion(next);
+      const next = await setAutoPromoActiveForOwner(staff, backend, p, !p.active);
       setPromotions((l) => l.map((x) => (x.id === next.id ? next : x)));
       toast(next.active ? `Promocja „${p.name}” włączona.` : `Promocja „${p.name}” wyłączona.`);
     } catch (err) {
@@ -157,14 +162,30 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
   }
 
   async function removePromo(p: Promotion) {
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     if (!confirm(`Usunąć systemową promocję „${p.name}”?`)) return;
     try {
-      await backend.deletePromotion(p.id);
+      await deleteAutoPromoForOwner(staff, backend, p);
       setPromotions((l) => l.filter((x) => x.id !== p.id));
       toast("Promocja systemowa usunięta.");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Nie udało się usunąć promocji.");
     }
+  }
+
+  if (!canView) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<Lock className="h-10 w-10" />}
+          title="Brak dostępu"
+          text="Auto promocje widzi tylko właściciel i menedżer (menedżer tylko do podglądu)."
+        />
+      </Card>
+    );
   }
 
   if (!loaded) {
@@ -189,15 +210,26 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
             (te same zasady łączenia, kafelki i „Przeceny”).
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Btn variant="secondary" onClick={() => void addOne()} disabled={saving}>
-            <Plus className="h-4 w-4" /> Dodaj promocję systemową
-          </Btn>
-          <Btn onClick={() => void save(true)} disabled={saving}>
-            {saving ? <Spinner /> : <Power className="h-4 w-4" />} Zapisz ustawienia
-          </Btn>
-        </div>
+        {canEdit ? (
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="secondary" onClick={() => void addOne()} disabled={saving}>
+              <Plus className="h-4 w-4" /> Dodaj promocję systemową
+            </Btn>
+            <Btn onClick={() => void save(true)} disabled={saving}>
+              {saving ? <Spinner /> : <Power className="h-4 w-4" />} Zapisz ustawienia
+            </Btn>
+          </div>
+        ) : null}
       </div>
+
+      {!canEdit ? (
+        <div className="flex items-start gap-3 rounded-2xl bg-violet-50 px-4 py-3 text-sm text-violet-900 ring-1 ring-violet-200">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <b>Podgląd – tylko odczyt.</b> {OWNER_ONLY_MESSAGE} Widzisz ustawienia, statystyki, promocje systemowe, licznik użyć i terminy.
+          </div>
+        </div>
+      ) : null}
 
       {error ? <Alert tone="error">{error}</Alert> : null}
 
@@ -217,9 +249,14 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
         </div>
         <button
           type="button"
-          onClick={() => patch({ enabled: !settings.enabled })}
-          className={cx("relative h-9 w-16 shrink-0 cursor-pointer rounded-full transition", settings.enabled ? "bg-sky-500" : "bg-slate-300")}
-          title={settings.enabled ? "Wyłącz automat" : "Włącz automat"}
+          disabled={!canEdit}
+          onClick={() => (canEdit ? patch({ enabled: !settings.enabled }) : toast(OWNER_ONLY_MESSAGE))}
+          className={cx(
+            "relative h-9 w-16 shrink-0 rounded-full transition",
+            canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-60",
+            settings.enabled ? "bg-sky-500" : "bg-slate-300",
+          )}
+          title={canEdit ? (settings.enabled ? "Wyłącz automat" : "Włącz automat") : OWNER_ONLY_MESSAGE}
           aria-pressed={settings.enabled}
         >
           <span className={cx("absolute top-1 h-7 w-7 rounded-full bg-white shadow transition-all", settings.enabled ? "left-8" : "left-1")} />
@@ -228,7 +265,14 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
 
       {!settings.enabled ? (
         <div className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200/70">
-          Automat jest wyłączony – nie tworzy promocji. Włącz przełącznik, ustaw szczegóły i kliknij <b>Zapisz ustawienia</b>.
+          Automat jest wyłączony – nie tworzy promocji.{" "}
+          {canEdit ? (
+            <>
+              Włącz przełącznik, ustaw szczegóły i kliknij <b>Zapisz ustawienia</b>.
+            </>
+          ) : (
+            "Włączyć i zmienić ustawienia może tylko właściciel."
+          )}
         </div>
       ) : null}
 
@@ -269,19 +313,19 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
           <h2 className="text-lg font-extrabold text-slate-900">Ile i jakie promocje tworzy system</h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Nowych promocji dziennie" hint="Liczba od 0 do 20.">
-              <Input inputMode="numeric" value={String(settings.dailyCount)} onChange={(e) => patch({ dailyCount: Number(num(e.target.value).slice(0, 2) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.dailyCount)} onChange={(e) => patch({ dailyCount: Number(num(e.target.value).slice(0, 2) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
             </Field>
             <Field label="Czas trwania (dni)" hint="0 = bez terminu. Po tym czasie promocja sama wygasa.">
-              <Input inputMode="numeric" value={String(settings.durationDays)} onChange={(e) => patch({ durationDays: Number(num(e.target.value).slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.durationDays)} onChange={(e) => patch({ durationDays: Number(num(e.target.value).slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
             </Field>
             <Field label="Maksymalny rabat (%)" hint="System nie da większego procentu.">
-              <Input inputMode="numeric" value={String(settings.maxPercent)} onChange={(e) => patch({ maxPercent: Number(num(e.target.value).slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.maxPercent)} onChange={(e) => patch({ maxPercent: Number(num(e.target.value).slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
             </Field>
             <Field label="Maksymalny rabat (zł)" hint="Puste = bez limitu kwoty. Rabat nigdy nie przekroczy tej kwoty.">
-              <Input inputMode="decimal" value={maxAmountText} onChange={(e) => setMaxAmountText(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="decimal" value={maxAmountText} onChange={(e) => setMaxAmountText(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
             </Field>
             <Field label="Maksymalnie skorzystań" hint="Puste / 0 = bez limitu. Po tylu użyciach promocja sama się wyłącza.">
-              <Input inputMode="numeric" value={settings.maxUses > 0 ? String(settings.maxUses) : ""} onChange={(e) => patch({ maxUses: Number(num(e.target.value).slice(0, 6) || 0) })} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={settings.maxUses > 0 ? String(settings.maxUses) : ""} onChange={(e) => patch({ maxUses: Number(num(e.target.value).slice(0, 6) || 0) })} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
             </Field>
           </div>
 
@@ -293,9 +337,11 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
                   <button
                     key={t}
                     type="button"
+                    disabled={!canEdit}
                     onClick={() => toggleType(t)}
                     className={cx(
-                      "h-9 cursor-pointer rounded-xl border-2 px-3 text-xs font-bold transition",
+                      "h-9 rounded-xl border-2 px-3 text-xs font-bold transition",
+                      canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-70",
                       on ? "border-sky-500 bg-sky-50 text-sky-800" : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50",
                     )}
                   >
@@ -309,13 +355,13 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
           <Field label="Zakres N i M w „kup N + M”" hint="System losuje N (sztuki w pełnej cenie) oraz M (dodatkowe sztuki) z tych zakresów. N jest też progiem ilościowym dla pozostałych promocji.">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-600">
               <span>N od</span>
-              <Input inputMode="numeric" value={String(settings.minQtyMin)} onChange={(e) => patch({ minQtyMin: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.minQtyMin)} onChange={(e) => patch({ minQtyMin: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
               <span>do</span>
-              <Input inputMode="numeric" value={String(settings.minQtyMax)} onChange={(e) => patch({ minQtyMax: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.minQtyMax)} onChange={(e) => patch({ minQtyMax: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
               <span className="ml-2">M od</span>
-              <Input inputMode="numeric" value={String(settings.extraQtyMin)} onChange={(e) => patch({ extraQtyMin: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.extraQtyMin)} onChange={(e) => patch({ extraQtyMin: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
               <span>do</span>
-              <Input inputMode="numeric" value={String(settings.extraQtyMax)} onChange={(e) => patch({ extraQtyMax: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.extraQtyMax)} onChange={(e) => patch({ extraQtyMax: Number(num(e.target.value).slice(0, 2) || 1) })} className="h-10 w-16 text-center font-bold" />
             </div>
           </Field>
         </Card>
@@ -331,13 +377,15 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
                   <button
                     key={c.id}
                     type="button"
+                    disabled={!canEdit}
                     onClick={() =>
                       patch({
                         excludedCategoryIds: on ? settings.excludedCategoryIds.filter((x) => x !== c.id) : [...settings.excludedCategoryIds, c.id],
                       })
                     }
                     className={cx(
-                      "h-9 cursor-pointer rounded-xl border-2 px-3 text-xs font-bold transition",
+                      "h-9 rounded-xl border-2 px-3 text-xs font-bold transition",
+                      canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-70",
                       on ? "border-rose-400 bg-rose-50 text-rose-800" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
                     )}
                   >
@@ -358,24 +406,30 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
                   return (
                     <span key={id} className="inline-flex items-center gap-1 rounded-full bg-rose-50 py-1 pl-2.5 pr-1 text-xs font-bold text-rose-800 ring-1 ring-rose-200">
                       {p?.name ?? id}
-                      <button
-                        type="button"
-                        onClick={() => patch({ excludedProductIds: settings.excludedProductIds.filter((x) => x !== id) })}
-                        className="grid h-5 w-5 cursor-pointer place-items-center rounded-full hover:bg-rose-100"
-                        aria-label="Usuń wykluczenie"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          onClick={() => patch({ excludedProductIds: settings.excludedProductIds.filter((x) => x !== id) })}
+                          className="grid h-5 w-5 cursor-pointer place-items-center rounded-full hover:bg-rose-100"
+                          aria-label="Usuń wykluczenie"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      ) : null}
                     </span>
                   );
                 })}
               </div>
             ) : null}
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <Input value={productQuery} onChange={(e) => setProductQuery(e.target.value)} placeholder="Szukaj produktu do wykluczenia…" className="pl-10" />
-            </div>
-            {productResults.length > 0 ? (
+            {canEdit ? (
+              <>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <Input value={productQuery} onChange={(e) => setProductQuery(e.target.value)} placeholder="Szukaj produktu do wykluczenia…" className="pl-10" />
+                </div>
+              </>
+            ) : null}
+            {canEdit && productResults.length > 0 ? (
               <div className="mt-2 max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-200">
                 {productResults.map((p) => {
                   const already = settings.excludedProductIds.includes(p.id);
@@ -435,19 +489,25 @@ export function AutoPromocjePanel({ pos }: { pos: PosCtx }) {
                       {p.autoDay ? <span>automat: {fmtDate(`${p.autoDay}T12:00:00`)}</span> : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      onClick={() => void togglePromo(p)}
-                      className={cx("relative h-7 w-12 cursor-pointer rounded-full transition", p.active ? "bg-sky-500" : "bg-slate-300")}
-                      title={p.active ? "Wyłącz promocję" : "Włącz promocję"}
-                      aria-pressed={p.active}
-                    >
-                      <span className={cx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all", p.active ? "left-[22px]" : "left-0.5")} />
-                    </button>
-                    <button onClick={() => void removePromo(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+                  {canEdit ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        onClick={() => void togglePromo(p)}
+                        className={cx("relative h-7 w-12 cursor-pointer rounded-full transition", p.active ? "bg-sky-500" : "bg-slate-300")}
+                        title={p.active ? "Wyłącz promocję" : "Włącz promocję"}
+                        aria-pressed={p.active}
+                      >
+                        <span className={cx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all", p.active ? "left-[22px]" : "left-0.5")} />
+                      </button>
+                      <button onClick={() => void removePromo(p)} className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Usuń">
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <Badge color="slate" className="shrink-0">
+                      <Lock className="h-3 w-3" /> Podgląd
+                    </Badge>
+                  )}
                 </Card>
               );
             })}

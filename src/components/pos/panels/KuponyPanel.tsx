@@ -1,7 +1,7 @@
 "use client";
 
 // Zakładka „Kupony” (właściciel): automatyczny przydział kuponów klientom, ustawienia, lista i ręczne dodawanie.
-import { Ban, CalendarClock, Plus, Power, Search, Ticket, Trash2, UserRound, X } from "lucide-react";
+import { Ban, CalendarClock, Lock, Plus, Power, Search, Ticket, Trash2, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Badge, Btn, Card, EmptyState, Field, Input, Modal, Spinner, cx } from "@/components/ui";
 import {
@@ -12,10 +12,12 @@ import {
   couponName,
   couponNeedsProduct,
 } from "@/lib/coupons";
-import { addDaysKey, dayKey, defaultCouponSettings, normalizeCouponSettings, runCoupons } from "@/lib/automation";
-import { COUPON_SETTINGS_KEY, loadCouponSettings } from "@/lib/automation-run";
+import { defaultCouponSettings } from "@/lib/automation";
+import { deleteCouponForOwner, saveCouponForOwner, saveCouponSettingsForOwner } from "@/lib/automation-actions";
+import { loadCouponSettings } from "@/lib/automation-run";
 import { newId } from "@/lib/ids";
 import { fmtDateTime, fmtPln, parsePln } from "@/lib/money";
+import { OWNER_ONLY_MESSAGE, canManageAutomation, canViewAutomation } from "@/lib/permissions";
 import type { Coupon, CouponEffectiveStatus, CouponSettings, CouponType, Customer, Product } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
@@ -50,7 +52,9 @@ function emptyManual(validityDays: number | null): ManualForm {
 }
 
 export function KuponyPanel({ pos }: { pos: PosCtx }) {
-  const { backend, store, customers, products, coupons, setCoupons, toast } = pos;
+  const { backend, store, staff, customers, products, coupons, setCoupons, toast } = pos;
+  const canEdit = canManageAutomation(staff);
+  const canView = canViewAutomation(staff);
   const [settings, setSettings] = useState<CouponSettings>(() => defaultCouponSettings());
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -105,11 +109,13 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
   const productById = (id: string | null): Product | undefined => (id ? products.find((p) => p.id === id) : undefined);
 
   function patch(next: Partial<CouponSettings>) {
+    if (!canEdit) return;
     setSettings((s) => ({ ...s, ...next }));
     setError("");
   }
 
   function toggleType(t: CouponType) {
+    if (!canEdit) return;
     setSettings((s) => {
       const has = s.allowedTypes.includes(t);
       const next = has ? s.allowedTypes.filter((x) => x !== t) : [...s.allowedTypes, t];
@@ -119,6 +125,10 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
 
   async function save() {
     setError("");
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     const maxAmount = maxAmountText.trim() === "" ? 0 : parsePln(maxAmountText);
     if (maxAmount === null || maxAmount < 0) {
       setError("Podaj poprawną maksymalną kwotę rabatu w zł, np. 10,00 (albo zostaw puste = bez limitu kwoty).");
@@ -133,33 +143,23 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
       }
       validityDays = d;
     }
-    const clean = normalizeCouponSettings({ ...settings, maxAmount, validityDays });
     setSaving(true);
     try {
-      // Pierwsze włączenie automatu przydziela od razu dzisiejszą porcję kuponów.
-      const now = new Date();
-      const wasEnabled = settings.enabled;
-      const runSettings = {
-        ...clean,
-        lastRunDay: !wasEnabled && clean.enabled ? addDaysKey(dayKey(now), -1) : clean.lastRunDay,
-      };
-      const out = runCoupons({
-        now,
-        settings: runSettings,
+      // Zapis ustawień + ewentualny dzisiejszy przydział (właściciel; pilnowane w warstwie danych).
+      const out = await saveCouponSettingsForOwner(staff, backend, {
+        storeId: store.id,
+        settings: { ...settings, maxAmount, validityDays },
         products,
         customers,
         coupons,
-        storeId: store.id,
       });
-      if (out.created.length > 0) await backend.saveCoupons(out.created);
-      await backend.saveSetting(store.id, COUPON_SETTINGS_KEY, out.settings);
       setSettings(out.settings);
       setValidityText(out.settings.validityDays == null ? "" : String(out.settings.validityDays));
       if (out.created.length > 0) setCoupons((l) => [...out.created, ...l]);
       toast(
         out.created.length > 0
           ? `Zapisano ustawienia i przydzielono od razu ${out.created.length} kuponów.`
-          : clean.enabled
+          : out.settings.enabled
             ? "Zapisano ustawienia kuponów. Na dziś nie ma nowych kuponów (już przydzielone)."
             : "Zapisano ustawienia kuponów (automat wyłączony).",
       );
@@ -171,9 +171,12 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
   }
 
   async function setCouponStatus(c: Coupon, status: Coupon["status"]) {
-    const next = { ...c, status };
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     try {
-      await backend.saveCoupon(next);
+      const next = await saveCouponForOwner(staff, backend, { ...c, status });
       setCoupons((l) => l.map((x) => (x.id === next.id ? next : x)));
       toast(status === "cancelled" ? "Kupon anulowany." : "Kupon przywrócony.");
     } catch (err) {
@@ -182,9 +185,13 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
   }
 
   async function removeCoupon(c: Coupon) {
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     if (!confirm(`Usunąć kupon „${c.name}”?`)) return;
     try {
-      await backend.deleteCoupon(c.id);
+      await deleteCouponForOwner(staff, backend, c.id);
       setCoupons((l) => l.filter((x) => x.id !== c.id));
       toast("Kupon usunięty.");
     } catch (err) {
@@ -209,6 +216,10 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
   }, [products, productQuery]);
 
   function openManual() {
+    if (!canEdit) {
+      toast(OWNER_ONLY_MESSAGE);
+      return;
+    }
     setManualError("");
     setCustomerQuery("");
     setProductQuery("");
@@ -219,6 +230,10 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
     e.preventDefault();
     if (!manual) return;
     setManualError("");
+    if (!canEdit) {
+      setManualError(OWNER_ONLY_MESSAGE);
+      return;
+    }
     if (!manual.customerId) {
       setManualError("Wybierz klienta programu lojalnościowego.");
       return;
@@ -309,15 +324,27 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
     };
     setManualSaving(true);
     try {
-      await backend.saveCoupon(coupon);
-      setCoupons((l) => [coupon, ...l]);
-      toast(`Dodano kupon dla klienta: ${coupon.name}`);
+      const saved = await saveCouponForOwner(staff, backend, coupon);
+      setCoupons((l) => [saved, ...l]);
+      toast(`Dodano kupon dla klienta: ${saved.name}`);
       setManual(null);
     } catch (err) {
       setManualError(err instanceof Error ? err.message : "Nie udało się zapisać kuponu.");
     } finally {
       setManualSaving(false);
     }
+  }
+
+  if (!canView) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<Lock className="h-10 w-10" />}
+          title="Brak dostępu"
+          text="Kupony widzi tylko właściciel i menedżer (menedżer tylko do podglądu)."
+        />
+      </Card>
+    );
   }
 
   if (!loaded) {
@@ -342,15 +369,26 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
             kasjer widzi okno z kuponami. Kupon działa tylko na jeden paragon i tylko raz – po zapłacie oznacza się jako użyty.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Btn variant="secondary" onClick={openManual} disabled={saving}>
-            <Plus className="h-4 w-4" /> Dodaj kupon ręcznie
-          </Btn>
-          <Btn onClick={() => void save()} disabled={saving}>
-            {saving ? <Spinner /> : <Power className="h-4 w-4" />} Zapisz ustawienia
-          </Btn>
-        </div>
+        {canEdit ? (
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="secondary" onClick={openManual} disabled={saving}>
+              <Plus className="h-4 w-4" /> Dodaj kupon ręcznie
+            </Btn>
+            <Btn onClick={() => void save()} disabled={saving}>
+              {saving ? <Spinner /> : <Power className="h-4 w-4" />} Zapisz ustawienia
+            </Btn>
+          </div>
+        ) : null}
       </div>
+
+      {!canEdit ? (
+        <div className="flex items-start gap-3 rounded-2xl bg-violet-50 px-4 py-3 text-sm text-violet-900 ring-1 ring-violet-200">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <b>Podgląd – tylko odczyt.</b> {OWNER_ONLY_MESSAGE} Widzisz ustawienia, statystyki, listę kuponów, terminy i statusy.
+          </div>
+        </div>
+      ) : null}
 
       {error ? <Alert tone="error">{error}</Alert> : null}
 
@@ -370,9 +408,14 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
         </div>
         <button
           type="button"
-          onClick={() => patch({ enabled: !settings.enabled })}
-          className={cx("relative h-9 w-16 shrink-0 cursor-pointer rounded-full transition", settings.enabled ? "bg-amber-400" : "bg-slate-300")}
-          title={settings.enabled ? "Wyłącz automat" : "Włącz automat"}
+          disabled={!canEdit}
+          onClick={() => (canEdit ? patch({ enabled: !settings.enabled }) : toast(OWNER_ONLY_MESSAGE))}
+          className={cx(
+            "relative h-9 w-16 shrink-0 rounded-full transition",
+            canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-60",
+            settings.enabled ? "bg-amber-400" : "bg-slate-300",
+          )}
+          title={canEdit ? (settings.enabled ? "Wyłącz automat" : "Włącz automat") : OWNER_ONLY_MESSAGE}
           aria-pressed={settings.enabled}
         >
           <span className={cx("absolute top-1 h-7 w-7 rounded-full bg-white shadow transition-all", settings.enabled ? "left-8" : "left-1")} />
@@ -414,24 +457,26 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
           <h2 className="text-lg font-extrabold text-slate-900">Kto i ile kuponów dostaje</h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Kuponów dziennie" hint="Losowo wybranym klientom z kartą (0-50).">
-              <Input inputMode="numeric" value={String(settings.dailyCount)} onChange={(e) => patch({ dailyCount: Number(e.target.value.replace(/\D/g, "").slice(0, 2) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.dailyCount)} onChange={(e) => patch({ dailyCount: Number(e.target.value.replace(/\D/g, "").slice(0, 2) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
             </Field>
             <Field label="Maksymalny rabat (%)" hint="Dotyczy kuponów procentowych.">
-              <Input inputMode="numeric" value={String(settings.maxPercent)} onChange={(e) => patch({ maxPercent: Number(e.target.value.replace(/\D/g, "").slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="numeric" value={String(settings.maxPercent)} onChange={(e) => patch({ maxPercent: Number(e.target.value.replace(/\D/g, "").slice(0, 3) || 0) })} className="max-w-[140px] text-center text-lg font-bold" />
             </Field>
             <Field label="Maksymalny rabat (zł)" hint="Puste = bez limitu kwoty.">
-              <Input inputMode="decimal" value={maxAmountText} onChange={(e) => setMaxAmountText(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
+              <Input disabled={!canEdit} inputMode="decimal" value={maxAmountText} onChange={(e) => setMaxAmountText(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="bez limitu" className="max-w-[160px] text-center text-lg font-bold" />
             </Field>
             <Field label="Ważność kuponu (dni)" hint="Puste = bez terminu. Np. 1 = dzień, 2 = dwa dni.">
               <div className="flex flex-wrap items-center gap-1.5">
-                <Input inputMode="numeric" value={validityText} onChange={(e) => setValidityText(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="bez terminu" className="h-11 w-28 text-center font-bold" />
+                <Input disabled={!canEdit} inputMode="numeric" value={validityText} onChange={(e) => setValidityText(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="bez terminu" className="h-11 w-28 text-center font-bold" />
                 {([1, 2, 7, 30] as const).map((d) => (
                   <button
                     key={d}
                     type="button"
+                    disabled={!canEdit}
                     onClick={() => setValidityText(String(d))}
                     className={cx(
-                      "h-9 cursor-pointer rounded-lg border-2 px-2.5 text-xs font-bold transition",
+                      "h-9 rounded-lg border-2 px-2.5 text-xs font-bold transition",
+                      canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-70",
                       validityText === String(d) ? "border-amber-400 bg-amber-50 text-amber-900" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
                     )}
                   >
@@ -440,9 +485,11 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
                 ))}
                 <button
                   type="button"
+                  disabled={!canEdit}
                   onClick={() => setValidityText("")}
                   className={cx(
-                    "h-9 cursor-pointer rounded-lg border-2 px-2.5 text-xs font-bold transition",
+                    "h-9 rounded-lg border-2 px-2.5 text-xs font-bold transition",
+                    canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-70",
                     validityText === "" ? "border-amber-400 bg-amber-50 text-amber-900" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
                   )}
                 >
@@ -459,9 +506,11 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
                   <button
                     key={t}
                     type="button"
+                    disabled={!canEdit}
                     onClick={() => toggleType(t)}
                     className={cx(
-                      "h-9 cursor-pointer rounded-xl border-2 px-3 text-xs font-bold transition",
+                      "h-9 rounded-xl border-2 px-3 text-xs font-bold transition",
+                      canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-70",
                       on ? "border-amber-400 bg-amber-50 text-amber-900" : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50",
                     )}
                   >
@@ -550,36 +599,42 @@ export function KuponyPanel({ pos }: { pos: PosCtx }) {
                       {c.usedAt ? <span>użyto {fmtDateTime(c.usedAt)}</span> : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {c.status === "active" ? (
+                  {canEdit ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {c.status === "active" ? (
+                        <button
+                          onClick={() => void setCouponStatus(c, "cancelled")}
+                          className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-amber-50 hover:text-amber-700"
+                          title="Anuluj kupon"
+                          aria-label="Anuluj kupon"
+                        >
+                          <Ban className="h-4 w-4" />
+                        </button>
+                      ) : null}
+                      {c.status === "cancelled" ? (
+                        <button
+                          onClick={() => void setCouponStatus(c, "active")}
+                          className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-emerald-50 hover:text-emerald-700"
+                          title="Przywróć kupon"
+                          aria-label="Przywróć kupon"
+                        >
+                          <CalendarClock className="h-4 w-4" />
+                        </button>
+                      ) : null}
                       <button
-                        onClick={() => void setCouponStatus(c, "cancelled")}
-                        className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-amber-50 hover:text-amber-700"
-                        title="Anuluj kupon"
-                        aria-label="Anuluj kupon"
+                        onClick={() => void removeCoupon(c)}
+                        className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        title="Usuń kupon"
+                        aria-label="Usuń kupon"
                       >
-                        <Ban className="h-4 w-4" />
+                        <Trash2 className="h-4 w-4" />
                       </button>
-                    ) : null}
-                    {c.status === "cancelled" ? (
-                      <button
-                        onClick={() => void setCouponStatus(c, "active")}
-                        className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-500 hover:bg-emerald-50 hover:text-emerald-700"
-                        title="Przywróć kupon"
-                        aria-label="Przywróć kupon"
-                      >
-                        <CalendarClock className="h-4 w-4" />
-                      </button>
-                    ) : null}
-                    <button
-                      onClick={() => void removeCoupon(c)}
-                      className="grid h-10 w-10 cursor-pointer place-items-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      title="Usuń kupon"
-                      aria-label="Usuń kupon"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+                    </div>
+                  ) : (
+                    <Badge color="slate" className="shrink-0">
+                      <Lock className="h-3 w-3" /> Podgląd
+                    </Badge>
+                  )}
                 </Card>
               );
             })}

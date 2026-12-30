@@ -80,6 +80,8 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "zwroty", label: "Zwroty" },
         { id: "produkty", label: "Produkty" },
         { id: "promocje", label: "Promocje" },
+        { id: "auto", label: "Auto promocje" },
+        { id: "kupony", label: "Kupony" },
         { id: "klienci", label: "Użytkownicy programu" },
         { id: "historia", label: "Paragony" },
       ];
