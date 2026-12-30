@@ -11,7 +11,7 @@ import type {
   VatSummaryRow,
 } from "./types";
 import { round2 } from "./money";
-import { productPromoDiscount } from "./promotions";
+import { isPromoUsable, productPromoDiscount } from "./promotions";
 
 export interface CartLine {
   productId: string;
@@ -171,6 +171,7 @@ export function computeTotals(
   discounts: AppliedDiscount[] = [],
   promos: Promotion[] = [],
   hasCustomer = false,
+  now: number = Date.now(),
 ): CartTotals {
   const raw = lines.map((line, index) => ({ line, index, total: lineTotal(line) }));
   const subtotal = raw.reduce((s, r) => s + r.total, 0);
@@ -183,7 +184,7 @@ export function computeTotals(
     else promoAmounts.set(p.id, { promo: p, amount });
   };
 
-  const active = promos.filter((p) => p.active);
+  const active = promos.filter((p) => isPromoUsable(p, now));
 
   /* 1) Promocje artykułowe – jedna (największa) na pozycję. */
   const productPromos = active.filter((p) => p.kind === "product" && p.productId);

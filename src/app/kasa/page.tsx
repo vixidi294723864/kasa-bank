@@ -10,9 +10,10 @@ import { PinLogin } from "@/components/PinLogin";
 import { PosApp } from "@/components/pos/PosApp";
 import type { PosCtx, PosTab } from "@/components/pos/ctx";
 import { Btn, Spinner } from "@/components/ui";
+import { runAutomationForStore } from "@/lib/automation-run";
 import { getBackend, type Backend } from "@/lib/backend";
 import { staffSession, storeSession } from "@/lib/session";
-import type { Category, Customer, Discount, Product, Promotion, Receipt, Refund, Staff, Store } from "@/lib/types";
+import type { Category, Coupon, Customer, Discount, Product, Promotion, Receipt, Refund, Staff, Store } from "@/lib/types";
 
 interface Bundle {
   store: Store;
@@ -22,11 +23,12 @@ interface Bundle {
   discounts: Discount[];
   promotions: Promotion[];
   customers: Customer[];
+  coupons: Coupon[];
   receipts: Receipt[];
   refunds: Refund[];
 }
 
-const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "klienci", "pracownicy", "raporty", "karty", "ustawienia"];
+const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "auto", "kupony", "klienci", "pracownicy", "raporty", "karty", "ustawienia"];
 
 export default function KasaPage() {
   const router = useRouter();
@@ -38,17 +40,18 @@ export default function KasaPage() {
   const [fatal, setFatal] = useState("");
 
   const loadAll = useCallback(async (b: Backend, store: Store): Promise<Bundle> => {
-    const [staffList, categories, products, discounts, promotions, customers, receipts, refunds] = await Promise.all([
+    const [staffList, categories, products, discounts, promotions, customers, coupons, receipts, refunds] = await Promise.all([
       b.listStaff(store.id),
       b.listCategories(store.id),
       b.listProducts(store.id),
       b.listDiscounts(store.id),
       b.listPromotions(store.id),
       b.listCustomers(store.id),
+      b.listCoupons(store.id),
       b.listReceipts(store.id),
       b.listRefunds(store.id),
     ]);
-    return { store, staffList, categories, products, discounts, promotions, customers, receipts, refunds };
+    return { store, staffList, categories, products, discounts, promotions, customers, coupons, receipts, refunds };
   }, []);
 
   useEffect(() => {
@@ -72,6 +75,12 @@ export default function KasaPage() {
         }
         const tab = new URLSearchParams(window.location.search).get("tab") as PosTab | null;
         if (tab && VALID_TABS.includes(tab)) setInitialTab(tab);
+        // Automat promocji i kuponów: uzupełnia zaległe dni (cichy błąd nie blokuje kasy).
+        try {
+          await runAutomationForStore(b, store.id);
+        } catch {
+          // automat spróbuje ponownie przy następnym otwarciu kasy albo z harmonogramu
+        }
         const data = await loadAll(b, store);
         if (cancelled) return;
         setBundle(data);
@@ -168,6 +177,8 @@ export default function KasaPage() {
     setPromotions: (u) => setBundle((b) => (b ? { ...b, promotions: typeof u === "function" ? u(b.promotions) : u } : b)),
     customers: bundle.customers,
     setCustomers: (u) => setBundle((b) => (b ? { ...b, customers: typeof u === "function" ? u(b.customers) : u } : b)),
+    coupons: bundle.coupons,
+    setCoupons: (u) => setBundle((b) => (b ? { ...b, coupons: typeof u === "function" ? u(b.coupons) : u } : b)),
     receipts: bundle.receipts,
     setReceipts: (u) => setBundle((b) => (b ? { ...b, receipts: typeof u === "function" ? u(b.receipts) : u } : b)),
     refunds: bundle.refunds,

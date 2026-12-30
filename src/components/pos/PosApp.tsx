@@ -11,7 +11,9 @@ import {
   RotateCcw,
   Settings,
   ShoppingCart,
+  Sparkles,
   SwitchCamera,
+  Ticket,
   UserCog,
   Users,
 } from "lucide-react";
@@ -19,9 +21,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, cx } from "@/components/ui";
 import { ROLE_LABEL } from "@/lib/types";
 import { tabsForRole, type PosCtx, type PosTab } from "./ctx";
+import { AutoPromocjePanel } from "./panels/AutoPromocjePanel";
 import { CardsPanel } from "./panels/CardsPanel";
 import { CustomersPanel } from "./panels/CustomersPanel";
 import { HistoryPanel } from "./panels/HistoryPanel";
+import { KuponyPanel } from "./panels/KuponyPanel";
 import { ProductsPanel } from "./panels/ProductsPanel";
 import { PromotionsPanel } from "./panels/PromotionsPanel";
 import { ReportsPanel } from "./panels/ReportsPanel";
@@ -36,6 +40,8 @@ const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
   zwroty: RotateCcw,
   produkty: Package,
   promocje: Percent,
+  auto: Sparkles,
+  kupony: Ticket,
   klienci: Users,
   pracownicy: UserCog,
   raporty: BarChart3,
@@ -159,6 +165,8 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
             {tab === "zwroty" ? <ReturnsPanel pos={ctx} /> : null}
             {tab === "produkty" ? <ProductsPanel pos={ctx} /> : null}
             {tab === "promocje" ? <PromotionsPanel pos={ctx} /> : null}
+            {tab === "auto" ? <AutoPromocjePanel pos={ctx} /> : null}
+            {tab === "kupony" ? <KuponyPanel pos={ctx} /> : null}
             {tab === "klienci" ? <CustomersPanel pos={ctx} /> : null}
             {tab === "pracownicy" ? <StaffPanel pos={ctx} /> : null}
             {tab === "raporty" ? <ReportsPanel pos={ctx} /> : null}

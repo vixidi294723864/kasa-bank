@@ -20,7 +20,8 @@ To **zabawka edukacyjna**. Nie spełnia prawdziwych wymogów fiskalnych i nie ł
 - **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, w tym „kup N + M” np. 2+1 gratis, 3+3 gratis, 2+2 za 1 grosz, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą, podnoszenie uprawnień kartą menedżera/właściciela na jeden paragon. Na iPadzie w poziomie produkty są po lewej (większa część), a paragon po prawej (ok. 1/3 szerokości); na telefonie w pionie produkty są na górze, a paragon na dole ma stałą wysokość z przewijaną listą pozycji. Podsumowanie paragonu (promocje, rabaty, suma, przyciski) jest kompaktowe – promocje i rabaty są w rozwijanej sekcji „Promocje i rabaty”, żeby lista pozycji zawsze miała miejsce i była przewijana.
 - **Paragon** jak z drukarki termicznej 58 mm lub 80 mm, z przyciskiem „Drukuj paragon” (okno drukowania przeglądarki, można zapisać jako PDF).
 - **Baza produktów:** 1489 produktów w 16 kategoriach, każde ze zdjęciem, ceną i stawką VAT (23%, 8%, 5%, 0%, zw.). 1052 produkty mają poprawny kod kreskowy EAN-13. 255 produktów jest „na wagę”.
-- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł – także „kup N + M” z dowolnym M, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł – także „kup N + M” z dowolnym M, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie, termin wygaśnięcia i limit użyć), **Auto promocje** (automatyczne promocje systemowe), **Kupony** (kupony lojalnościowe z automatycznym przydziałem), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Wygasanie i limit użyć promocji:** każda promocja (ręczna i systemowa) może mieć termin wygaśnięcia (bez terminu / po X dniach od teraz / konkretna data i godzina) oraz limit użyć (po X razach na zapłaconym paragonie). Po terminie albo po wyczerpaniu limitu promocja sama przestaje działać (kasa, kafelki, Przeceny). Stare promocje bez tych pól działają bez terminu i bez limitu.
 - **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie). Parowanie jest zapamiętane: po zamknięciu okna „Skaner” i odświeżeniu strony skaner działa dalej, dopóki nie dotkniesz „Odłącz”.
 - **Karty do Worda** (.docx): karty lojalnościowe klientów (arkusz lub pojedyncza karta) oraz osobne karty menedżerów i właścicieli z kodami kreskowymi do podnoszenia uprawnień przy kasie.
 
@@ -212,6 +213,20 @@ Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi
 4. Rabaty ręczne (kategoria „Rabaty”, rabat niestandardowy) schodzą na końcu, po kolei.
 5. Rabat na pozycji nigdy nie przekracza jej wartości.
 
+## Automatyczne promocje (zakładka „Auto promocje”, właściciel)
+
+- Przełącznik włącz/wyłącz. Ustawienia: ile nowych promocji system tworzy dziennie, maksymalny rabat procentowy i maksymalna kwota rabatu, rodzaje promocji do losowania (kup N + M gratis / za 1 grosz / procent taniej / stała cena / kwota taniej, procent od ilości, kwota taniej na sztuce, N sztuk za stałą cenę), zakres N i M, czas trwania w dniach (0 = bez terminu), maksymalna liczba skorzystań, wykluczone kategorie i produkty.
+- System losuje produkty z bazy sklepu i tworzy promocje oznaczone w bazie jako systemowe (`promotions.source = 'auto'`, z dniem `auto_day`). Działają one w kasie tak samo jak ręczne (te same zasady łączenia, kafelki, „Przeceny”, można je wyłączyć lub usunąć).
+- Automat uzupełnia zaległe dni (do 14) przy otwarciu kasy oraz raz dziennie z harmonogramu Vercel (`/api/cron/automation`, 4:00). Nie powtarza produktów z ostatnich 7 dni. Panel pokazuje statystyki: liczbę promocji systemowych, łączną liczbę użyć, użycia każdej promocji oraz przycisk ręcznego dodania promocji systemowej.
+- Promocje systemowe są domyślnie wyłączone – po włączeniu i zapisaniu ustawień automat od razu tworzy dzisiejszą porcję.
+
+## Kupony (zakładka „Kupony”, właściciel)
+
+- Kupon to karta dla konkretnego klienta programu lojalnościowego. Rodzaje: procent taniej, kwota taniej, stała cena za N sztuk, kup N + M gratis, produkt za darmo / za 1 grosz / za 1 zł (na wskazany produkt; przy automatycznym przydziale system losuje produkt).
+- Ustawienia: włącz/wyłącz automatyczne przydzielanie, ile kuponów dziennie (losowym klientom z kartą), rodzaje kuponów, maksymalny rabat procentowy i kwotowy, ważność w dniach (1 dzień, 2 dni, dowolna liczba dni albo bez terminu). Właściciel widzi listę kuponów (aktywne, użyte, wygasłe, anulowane), może dodać kupon ręcznie wybranemu klientowi, anulować, przywrócić lub usunąć kupon.
+- W kasie: po zeskanowaniu karty klienta (albo dodaniu go przez wyszukiwanie) z aktywnymi kuponami otwiera się okno z kuponami tego klienta. Wybór kuponu dodaje produkt objęty kuponem (jeśli trzeba) i nalicza rabat wspólną logiką promocji (te same zasady łączenia, rabat nie przekracza wartości pozycji). Przycisk „Kupony” w paragonie z liczbą dostępnych pozwala otworzyć okno ponownie. Okno można zamknąć bez użycia. Kupon działa tylko na ten paragon i tylko raz – po zapłacie oznacza się jako użyty; po terminie jest wygasły. Zwroty z rabatami działają tak jak dotąd.
+- Kupony i automat są domyślnie wyłączone; po włączeniu i zapisaniu ustawień automat od razu przydziela dzisiejszą porcję. Zaległe dni uzupełnia przy otwarciu kasy oraz z harmonogramu Vercel.
+
 **Jak działa kod kreskowy (prosto):** kod kreskowy to zapis ciągu cyfr w postaci czarnych kresek różnej szerokości. Na kartach lojalnościowych używamy formatu **Code 128**: każda cyfra numeru to inny układ kresek, a na końcu jest znak „stop”. Skaner (kamera + biblioteka ZXing) zamienia kreski z powrotem na ciąg cyfr i wysyła go do kasy. Kasa szuka produktu z takim kodem, a jeśli go nie ma – klienta z takim numerem.
 
 **Karty menedżerów i właścicieli (podnoszenie uprawnień):** każdy menedżer i właściciel ma osobną kartę z kodem kreskowym (9 cyfr, zaczyna się od 8; osobny wygląd – fioletowa dla menedżera, złota dla właściciela). Karty drukuje się w zakładce **Karty lojalnościowe** w sekcji „Karty menedżerów i właścicieli” (pojedynczo albo arkuszem). Kasjer (sprzedawca) może zeskanować taką kartę skanerem telefonu, kamerą urządzenia albo wpisać kod ręcznie:
@@ -256,7 +271,7 @@ Filtry: **Dziś**, **Tydzień** (od poniedziałku), **Miesiąc**, **Wszystko**, 
 ## Testy
 
 ```bash
-npm test           # 29 testów jednostkowych (vitest): koszyk, rabaty, VAT, punkty, zwroty, Code 128, EAN-13, SHA-256, raporty, katalog produktów
+npm test           # 86 testów jednostkowych (vitest): koszyk, rabaty, VAT, punkty, zwroty, promocje (także N+M), automat promocji i kuponów, kupon w koszyku, Code 128, EAN-13, SHA-256, raporty
 npm run typecheck  # TypeScript
 ```
 

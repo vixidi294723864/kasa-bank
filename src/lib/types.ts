@@ -126,6 +126,103 @@ export interface Promotion {
   discountType: PromotionDiscountType;
   /** Procent (0-100) albo kwota w groszach (w zależności od discountType). */
   value: number;
+  /** Ręczna (właściciel/menedżer) albo systemowa (automat). */
+  source?: "manual" | "auto";
+  /** Data i godzina wygaszenia (ISO). Brak/null = bez terminu. */
+  expiresAt?: string | null;
+  /** Maksymalna liczba użyć (paragonów, które skorzystały). Brak/null = bez limitu. */
+  usageLimit?: number | null;
+  /** Ile razy promocja została użyta na zapłaconym paragonie. */
+  usageCount?: number;
+  /** Dzień wygenerowania promocji systemowej (YYYY-MM-DD). */
+  autoDay?: string | null;
+  /** Tylko w pamięci (kupon „produkt za darmo / 1 grosz / 1 zł”): rabat obejmuje jedną sztukę, nie całą pozycję. */
+  firstUnitOnly?: boolean;
+}
+
+export type AutoPromoType =
+  | "next_free"
+  | "next_penny"
+  | "next_percent"
+  | "next_price"
+  | "next_amount"
+  | "percent"
+  | "amount_per_unit"
+  | "bundle_price";
+
+/** Ustawienia automatu promocji (właściciel, zakładka „Auto promocje”). */
+export interface AutoPromoSettings {
+  enabled: boolean;
+  /** Ile nowych promocji system tworzy każdego dnia. */
+  dailyCount: number;
+  /** Maksymalny rabat procentowy (1-100). */
+  maxPercent: number;
+  /** Maksymalna kwota rabatu w groszach (0 = bez limitu kwoty). */
+  maxAmount: number;
+  /** Rodzaje promocji, które system może losować. */
+  allowedTypes: AutoPromoType[];
+  /** Zakres N (sztuki w pełnej cenie w „kup N + M” albo próg ilościowy). */
+  minQtyMin: number;
+  minQtyMax: number;
+  /** Zakres M (dodatkowe sztuki w „kup N + M”). */
+  extraQtyMin: number;
+  extraQtyMax: number;
+  /** Jak długo trwa promocja systemowa (dni; 0 = bez terminu). */
+  durationDays: number;
+  /** Maksymalna liczba skorzystań (0 = bez limitu). */
+  maxUses: number;
+  excludedCategoryIds: string[];
+  excludedProductIds: string[];
+  /** Ostatni dzień, za który automat uzupełnił promocje (YYYY-MM-DD). */
+  lastRunDay: string | null;
+}
+
+export type CouponType =
+  | "percent"
+  | "amount"
+  | "bundle_price"
+  | "next_free"
+  | "free_product"
+  | "penny_product"
+  | "zloty_product";
+
+export type CouponStatus = "active" | "used" | "cancelled";
+export type CouponEffectiveStatus = "active" | "used" | "expired" | "cancelled";
+
+/** Kupon lojalnościowy dla konkretnego klienta. */
+export interface Coupon {
+  id: string;
+  storeId: string;
+  customerId: string;
+  name: string;
+  type: CouponType;
+  /** Dla percent: procent (0-100). Dla amount: grosze. Dla bundle_price: cena zestawu w groszach. */
+  value: number;
+  /** Produkt objęty kuponem (dla percent/amount opcjonalny – brak = cały koszyk). */
+  productId: string | null;
+  minQty?: number;
+  extraQty?: number;
+  status: CouponStatus;
+  createdAt: string;
+  expiresAt: string | null;
+  usedAt: string | null;
+  usedReceiptId?: string | null;
+  source: "manual" | "auto";
+  autoDay?: string | null;
+}
+
+/** Ustawienia automatycznego przydziału kuponów (właściciel, zakładka „Kupony”). */
+export interface CouponSettings {
+  enabled: boolean;
+  /** Ile kuponów dziennie system przydziela losowym klientom. */
+  dailyCount: number;
+  allowedTypes: CouponType[];
+  maxPercent: number;
+  /** Maksymalna kwota rabatu w groszach (0 = bez limitu kwoty). */
+  maxAmount: number;
+  /** Ważność kuponu w dniach (null = bez terminu). */
+  validityDays: number | null;
+  lastRunDay: string | null;
 }
 
 export const PROMO_KIND_LABEL: Record<PromotionKind, string> = {

@@ -2,6 +2,7 @@
 import type {
   AdminAccount,
   Category,
+  Coupon,
   Customer,
   Discount,
   Product,
@@ -74,6 +75,16 @@ export interface Backend {
   saveCustomer(customer: Customer): Promise<void>;
   saveCustomers(list: Customer[]): Promise<void>;
   deleteCustomer(id: string): Promise<void>;
+
+  // Kupony lojalnościowe
+  listCoupons(storeId: string): Promise<Coupon[]>;
+  saveCoupon(coupon: Coupon): Promise<void>;
+  saveCoupons(list: Coupon[]): Promise<void>;
+  deleteCoupon(id: string): Promise<void>;
+
+  // Ustawienia automatu (JSON): klucze „auto_promo_settings”, „coupon_settings”
+  getSetting(storeId: string, key: string): Promise<unknown | null>;
+  saveSetting(storeId: string, key: string, value: unknown): Promise<void>;
 
   // Paragony i zwroty
   listReceipts(storeId: string): Promise<Receipt[]>;

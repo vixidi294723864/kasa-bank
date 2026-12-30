@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import type { Backend } from "@/lib/backend";
 import type {
   Category,
+  Coupon,
   Customer,
   Discount,
   Product,
@@ -30,6 +31,8 @@ export interface PosCtx {
   setPromotions: Dispatch<SetStateAction<Promotion[]>>;
   customers: Customer[];
   setCustomers: Dispatch<SetStateAction<Customer[]>>;
+  coupons: Coupon[];
+  setCoupons: Dispatch<SetStateAction<Coupon[]>>;
   receipts: Receipt[];
   setReceipts: Dispatch<SetStateAction<Receipt[]>>;
   refunds: Refund[];
@@ -43,6 +46,8 @@ export type PosTab =
   | "zwroty"
   | "produkty"
   | "promocje"
+  | "auto"
+  | "kupony"
   | "klienci"
   | "pracownicy"
   | "raporty"
@@ -84,6 +89,8 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "zwroty", label: "Zwroty" },
         { id: "produkty", label: "Produkty" },
         { id: "promocje", label: "Promocje" },
+        { id: "auto", label: "Auto promocje" },
+        { id: "kupony", label: "Kupony" },
         { id: "klienci", label: "Klienci" },
         { id: "pracownicy", label: "Pracownicy" },
         { id: "raporty", label: "Raporty" },

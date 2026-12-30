@@ -7,6 +7,9 @@ import { hashSecret } from "./hash";
 import type {
   AdminAccount,
   Category,
+  Coupon,
+  CouponStatus,
+  CouponType,
   Customer,
   Discount,
   Product,
@@ -157,6 +160,11 @@ const promotionFromRow = (r: Row): Promotion => ({
   categoryId: r.category_id ?? null,
   discountType: promoDiscountFromDb(r.discount_type),
   value: Number(r.value ?? 0),
+  source: r.source === "auto" ? "auto" : "manual",
+  expiresAt: r.expires_at ?? null,
+  usageLimit: r.usage_limit == null ? null : Number(r.usage_limit),
+  usageCount: Number(r.usage_count ?? 0),
+  autoDay: r.auto_day ?? null,
 });
 const promotionToRow = (p: Promotion): Row => ({
   id: p.id,
@@ -173,6 +181,58 @@ const promotionToRow = (p: Promotion): Row => ({
   category_id: p.categoryId ?? null,
   discount_type: p.discountType,
   value: p.value,
+  source: p.source ?? "manual",
+  expires_at: p.expiresAt ?? null,
+  usage_limit: p.usageLimit ?? null,
+  usage_count: p.usageCount ?? 0,
+  auto_day: p.autoDay ?? null,
+});
+
+const couponTypeFromDb = (v: unknown): CouponType =>
+  v === "amount" ||
+  v === "bundle_price" ||
+  v === "next_free" ||
+  v === "free_product" ||
+  v === "penny_product" ||
+  v === "zloty_product"
+    ? v
+    : "percent";
+const couponStatusFromDb = (v: unknown): CouponStatus => (v === "used" || v === "cancelled" ? v : "active");
+const couponFromRow = (r: Row): Coupon => ({
+  id: r.id,
+  storeId: r.store_id,
+  customerId: r.customer_id,
+  name: r.name ?? "",
+  type: couponTypeFromDb(r.type),
+  value: Number(r.value ?? 0),
+  productId: r.product_id ?? null,
+  minQty: Number(r.min_qty ?? 1),
+  extraQty: Number(r.extra_qty ?? 1),
+  status: couponStatusFromDb(r.status),
+  createdAt: r.created_at,
+  expiresAt: r.expires_at ?? null,
+  usedAt: r.used_at ?? null,
+  usedReceiptId: r.used_receipt_id ?? null,
+  source: r.source === "auto" ? "auto" : "manual",
+  autoDay: r.auto_day ?? null,
+});
+const couponToRow = (c: Coupon): Row => ({
+  id: c.id,
+  store_id: c.storeId,
+  customer_id: c.customerId,
+  name: c.name,
+  type: c.type,
+  value: c.value,
+  product_id: c.productId ?? null,
+  min_qty: c.minQty ?? 1,
+  extra_qty: c.extraQty ?? 1,
+  status: c.status,
+  created_at: c.createdAt,
+  expires_at: c.expiresAt ?? null,
+  used_at: c.usedAt ?? null,
+  used_receipt_id: c.usedReceiptId ?? null,
+  source: c.source,
+  auto_day: c.autoDay ?? null,
 });
 
 const customerFromRow = (r: Row): Customer => ({
@@ -438,6 +498,32 @@ export class SupabaseBackend implements Backend {
   }
   async deleteCustomer(id: string): Promise<void> {
     check(await client().from("customers").delete().eq("id", id), "customers");
+  }
+
+  async listCoupons(storeId: string): Promise<Coupon[]> {
+    const res = await client().from("coupons").select("*").eq("store_id", storeId).order("created_at", { ascending: false });
+    return (check(res, "coupons") ?? []).map(couponFromRow);
+  }
+  async saveCoupon(coupon: Coupon): Promise<void> {
+    check(await client().from("coupons").upsert(couponToRow(coupon)), "coupons");
+  }
+  async saveCoupons(list: Coupon[]): Promise<void> {
+    await chunkedUpsert("coupons", list.map(couponToRow));
+  }
+  async deleteCoupon(id: string): Promise<void> {
+    check(await client().from("coupons").delete().eq("id", id), "coupons");
+  }
+
+  async getSetting(storeId: string, key: string): Promise<unknown | null> {
+    const res = await client().from("app_settings").select("value").eq("store_id", storeId).eq("key", key).maybeSingle();
+    const row = check(res, "app_settings");
+    return row ? row.value : null;
+  }
+  async saveSetting(storeId: string, key: string, value: unknown): Promise<void> {
+    const res = await client()
+      .from("app_settings")
+      .upsert({ store_id: storeId, key, value, updated_at: new Date().toISOString() });
+    check(res, "app_settings");
   }
 
   async listReceipts(storeId: string): Promise<Receipt[]> {

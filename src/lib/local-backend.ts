@@ -7,6 +7,7 @@ import { newId } from "./ids";
 import type {
   AdminAccount,
   Category,
+  Coupon,
   Customer,
   Discount,
   Product,
@@ -18,7 +19,7 @@ import type {
 } from "./types";
 
 const DB_NAME = "kasasklep";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 export const STORES = [
   "admins",
   "stores",
@@ -28,6 +29,8 @@ export const STORES = [
   "discounts",
   "promotions",
   "customers",
+  "coupons",
+  "settings",
   "receipts",
   "refunds",
 ] as const;
@@ -217,6 +220,27 @@ export class LocalBackend implements Backend {
   }
   async deletePromotion(id: string) {
     await remove("promotions", id);
+  }
+
+  listCoupons(storeId: string) {
+    return byStore<Coupon>("coupons", storeId);
+  }
+  async saveCoupon(coupon: Coupon) {
+    await put("coupons", coupon);
+  }
+  async saveCoupons(list: Coupon[]) {
+    await putMany("coupons", list);
+  }
+  async deleteCoupon(id: string) {
+    await remove("coupons", id);
+  }
+
+  async getSetting(storeId: string, key: string) {
+    const row = await getOne<{ id: string; storeId: string; key: string; value: unknown }>("settings", `${storeId}:${key}`);
+    return row ? row.value : null;
+  }
+  async saveSetting(storeId: string, key: string, value: unknown) {
+    await put("settings", { id: `${storeId}:${key}`, storeId, key, value });
   }
 
   listCustomers(storeId: string) {

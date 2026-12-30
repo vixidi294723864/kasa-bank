@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   Tag,
+  Ticket,
   Trash2,
   UserRound,
   X,
@@ -41,10 +42,23 @@ import { fmtPln, fmtPoints, round2 } from "@/lib/money";
 import { normalizeScanned } from "@/lib/barcode";
 import { openScanLink, type ScanLink } from "@/lib/scan-link";
 import { scannerPairing } from "@/lib/scan-session";
-import { productsWithPromo, tilePromo } from "@/lib/promotions";
+import { activeCouponsFor, couponIsActive, couponToPromotion } from "@/lib/coupons";
+import { isPromoUsable, productsWithPromo, tilePromo } from "@/lib/promotions";
 import { isManagerRole, managerCardCode } from "@/lib/staff-card";
-import { ROLE_LABEL, type AppliedDiscount, type Customer, type Product, type Receipt, type Refund, type RefundItem, type Staff } from "@/lib/types";
+import {
+  ROLE_LABEL,
+  type AppliedDiscount,
+  type Coupon,
+  type Customer,
+  type Product,
+  type Promotion,
+  type Receipt,
+  type Refund,
+  type RefundItem,
+  type Staff,
+} from "@/lib/types";
 import { canManageProducts, type PosCtx } from "./ctx";
+import { CouponModal } from "./CouponModal";
 import { CustomerModal, DiscountModal, WeightModal } from "./SaleModals";
 import { PaymentModal, ReceiptModal, ScannerModal, type PaymentResult, type ScanAck } from "./SaleModals2";
 import { ManagerLoginModal, PointsModal, ReceiptActionsPanel } from "./SaleManager";
@@ -52,13 +66,18 @@ import { ManagerLoginModal, PointsModal, ReceiptActionsPanel } from "./SaleManag
 const QTY_OPTIONS = [1, 2, 3, 6, 12];
 
 export function SaleTab({ pos }: { pos: PosCtx }) {
-  const { backend, store, setStore, staff, staffList, products, categories, discounts, promotions, customers, setCustomers, setReceipts, setRefunds, toast } = pos;
+  const { backend, store, setStore, staff, staffList, products, categories, discounts, promotions, customers, setCustomers, coupons, setCoupons, setPromotions, setReceipts, setRefunds, toast } = pos;
   const isManagerial = canManageProducts(staff);
   const needsElevation = staff.role === "seller";
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [applied, setApplied] = useState<AppliedDiscount[]>([]);
   const [customerId, setCustomerId] = useState<string | null>(null);
+  // Kupon wybrany na ten paragon (jeden kupon na paragon).
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [showCoupons, setShowCoupons] = useState(false);
+  // Zegar do wygasania promocji i kuponów w trakcie pracy kasy.
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [qty, setQty] = useState(1);
   const [tab, setTab] = useState<string>("popularne");
   const [search, setSearch] = useState("");
@@ -92,6 +111,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const qtyRef = useRef(qty);
   const productsRef = useRef(products);
   const customersRef = useRef(customers);
+  const couponsRef = useRef(coupons);
+  const appliedCouponRef = useRef(appliedCoupon);
   const doneReceiptRef = useRef(doneReceipt);
   const staffListRef = useRef(staffList);
   const staffRef = useRef(staff);
@@ -101,6 +122,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   qtyRef.current = qty;
   productsRef.current = products;
   customersRef.current = customers;
+  couponsRef.current = coupons;
+  appliedCouponRef.current = appliedCoupon;
   doneReceiptRef.current = doneReceipt;
   staffListRef.current = staffList;
   staffRef.current = staff;
@@ -112,13 +135,32 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const phoneSeenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const customer = customers.find((c) => c.id === customerId) ?? null;
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 20000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Promocje działające teraz (włączone, nie wygasłe, z niewyczerpanym limitem) + kupon na ten paragon.
+  const usablePromos = useMemo(
+    () => promotions.filter((p) => isPromoUsable(p, nowMs) && !promoOff.has(p.id)),
+    [promotions, promoOff, nowMs],
+  );
+  const couponPromo = useMemo(
+    () => (appliedCoupon && couponIsActive(appliedCoupon, nowMs) ? couponToPromotion(appliedCoupon, products) : null),
+    [appliedCoupon, products, nowMs],
+  );
   const effectivePromos = useMemo(
-    () => (promoOff.size === 0 ? promotions : promotions.filter((p) => !promoOff.has(p.id))),
-    [promotions, promoOff],
+    () => (couponPromo ? [...usablePromos, couponPromo] : usablePromos),
+    [usablePromos, couponPromo],
   );
   const totals = useMemo(
-    () => computeTotals(lines, applied, effectivePromos, Boolean(customerId)),
-    [lines, applied, effectivePromos, customerId],
+    () => computeTotals(lines, applied, effectivePromos, Boolean(customerId), nowMs),
+    [lines, applied, effectivePromos, customerId, nowMs],
+  );
+  const customerCoupons = useMemo(
+    () => (customerId ? activeCouponsFor(coupons, customerId, nowMs) : []),
+    [coupons, customerId, nowMs],
   );
 
   const sortedCategories = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
@@ -165,6 +207,40 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     linesRef.current = next;
     setLines(next);
   }, []);
+
+  // Wybór klienta: jeśli ma aktywne kupony, od razu pokazujemy okno kuponów (bez kuponów – nic nie wyskakuje).
+  const selectCustomer = useCallback((c: Customer | null) => {
+    setCustomerId(c?.id ?? null);
+    setAppliedCoupon((cur) => (cur && cur.customerId !== c?.id ? null : cur));
+    if (!c) {
+      setAppliedCoupon(null);
+      setShowCoupons(false);
+      return;
+    }
+    const available = activeCouponsFor(couponsRef.current, c.id);
+    setShowCoupons(available.length > 0);
+  }, []);
+
+  function applyCoupon(c: Coupon) {
+    const prod = c.productId ? products.find((p) => p.id === c.productId) ?? null : null;
+    const needsProduct = c.type !== "percent" && c.type !== "amount";
+    if (needsProduct && !prod) {
+      showFlash(false, "Produkt z tego kuponu nie istnieje już w sklepie.");
+      return;
+    }
+    if (prod) {
+      const count =
+        c.type === "bundle_price"
+          ? Math.max(1, Math.floor(Number(c.minQty ?? 2) || 2))
+          : c.type === "next_free"
+            ? Math.max(1, Math.floor(Number(c.minQty ?? 2) || 2)) + Math.max(1, Math.floor(Number(c.extraQty ?? 1) || 1))
+            : 1;
+      addProduct(prod, count);
+    }
+    setAppliedCoupon(c);
+    setShowCoupons(false);
+    showFlash(true, `Kupon naliczony: ${c.name}`);
+  }
 
   function tapProduct(p: Product) {
     if (p.byWeight) {
@@ -262,7 +338,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       }
       const cust = customersRef.current.find((c) => c.number === code) ?? null;
       if (cust) {
-        setCustomerId(cust.id);
+        selectCustomer(cust);
         const text = `Klient: ${cust.firstName} ${cust.lastName} (${cust.points.toFixed(2).replace(".", ",")} pkt)`;
         pushAck({ ok: true, kind: "customer", text });
         showFlash(true, text);
@@ -272,7 +348,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       pushAck({ ok: false, kind: "unknown", text });
       showFlash(false, text);
     },
-    [addProduct, pushAck, showFlash, finishManagerLogin],
+    [addProduct, pushAck, showFlash, finishManagerLogin, selectCustomer],
   );
 
   const handleScanRef = useRef(handleScan);
@@ -501,6 +577,33 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     await backend.updateStore(storeAfter);
     if (customerAfter) await backend.saveCustomer(customerAfter);
 
+    // Liczniki użyć promocji: każdy zapłacony paragon z naliczoną promocją zwiększa licznik.
+    // Po osiągnięciu limitu użyć promocja sama się wyłącza.
+    const usedPromoIds = new Set(totals.appliedPromotions.map((a) => a.id));
+    const promoUpdates: Promotion[] = [];
+    for (const p of promotions) {
+      if (!usedPromoIds.has(p.id)) continue;
+      const usageCount = Math.max(0, p.usageCount ?? 0) + 1;
+      const limit = p.usageLimit && p.usageLimit > 0 ? p.usageLimit : 0;
+      const nextPromo: Promotion = { ...p, usageCount, active: limit > 0 && usageCount >= limit ? false : p.active };
+      promoUpdates.push(nextPromo);
+      await backend.savePromotion(nextPromo);
+    }
+    if (promoUpdates.length > 0) {
+      setPromotions((l) => l.map((x) => promoUpdates.find((u) => u.id === x.id) ?? x));
+    }
+
+    // Kupon z paragonu: oznacz jako użyty dopiero po zapłacie (i tylko gdy faktycznie coś dał).
+    const coupon = appliedCouponRef.current;
+    if (coupon) {
+      const used = totals.appliedPromotions.some((a) => a.id === coupon.id && a.amount > 0);
+      if (used) {
+        const nextCoupon: Coupon = { ...coupon, status: "used", usedAt: now.toISOString(), usedReceiptId: receipt.id };
+        await backend.saveCoupon(nextCoupon);
+        setCoupons((l) => l.map((c) => (c.id === nextCoupon.id ? nextCoupon : c)));
+      }
+    }
+
     setStore(storeAfter);
     if (customerAfter) setCustomers((cs) => cs.map((c) => (c.id === customerAfter.id ? customerAfter : c)));
     setReceipts((rs) => [receipt, ...rs]);
@@ -510,6 +613,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     setApplied([]);
     setPromoOff(new Set());
     setCustomerId(null);
+    setAppliedCoupon(null);
+    setShowCoupons(false);
     setShowPayment(false);
     setDoneReceipt(receipt);
     toast(`Zapisano paragon ${receipt.number}`);
@@ -517,6 +622,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   const totalQty = lines.reduce((s, l) => s + (l.byWeight ? 0 : l.qty), 0);
   const legacyDiscount = totals.discountTotal - totals.promotionDiscount;
+  const couponApplied = Boolean(appliedCoupon && totals.appliedPromotions.some((a) => a.id === appliedCoupon.id));
   const pointsCustomer = pointsFor ? customers.find((c) => c.id === pointsFor.id) ?? pointsFor : null;
   const doneReceiptCustomer = doneReceipt?.customerId ? customers.find((c) => c.id === doneReceipt.customerId) ?? null : null;
 
@@ -767,13 +873,13 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               </button>
             </div>
           ) : null}
-          {totals.appliedPromotions.length > 0 || applied.length > 0 ? (
+          {totals.appliedPromotions.length > 0 || applied.length > 0 || appliedCoupon ? (
             <details className="group mb-2 rounded-xl bg-amber-50/80 ring-1 ring-amber-200/70">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-1.5 text-xs font-bold text-amber-900 [&::-webkit-details-marker]:hidden">
                 <span>
                   Promocje i rabaty
                   <span className="ml-1.5 tabular-nums text-amber-700">−{fmtPln(totals.discountTotal)}</span>
-                  <span className="ml-1 font-semibold text-amber-700/80">({totals.appliedPromotions.length + applied.length})</span>
+                  <span className="ml-1 font-semibold text-amber-700/80">({totals.appliedPromotions.length + applied.length + (appliedCoupon && !couponApplied ? 1 : 0)})</span>
                 </span>
                 <ChevronDown className="h-4 w-4 shrink-0 transition group-open:rotate-180" />
               </summary>
@@ -798,6 +904,22 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                         </button>
                       </span>
                     ))}
+                  </div>
+                ) : null}
+                {appliedCoupon ? (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className={cx("inline-flex items-center gap-1 rounded-full py-0.5 pl-2 pr-0.5 text-[11px] font-bold", couponPromo && totals.appliedPromotions.some((a) => a.id === appliedCoupon.id) ? "bg-amber-200 text-amber-950" : "bg-slate-200 text-slate-600")}>
+                      <Ticket className="h-3 w-3" />
+                      {appliedCoupon.name}
+                      {!totals.appliedPromotions.some((a) => a.id === appliedCoupon.id) ? <span className="font-medium">(dodaj produkt z kuponu)</span> : null}
+                      <button
+                        onClick={() => setAppliedCoupon(null)}
+                        className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-white/60"
+                        aria-label="Usuń kupon"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
                   </div>
                 ) : null}
                 {totals.appliedPromotions.length > 0 ? (
@@ -829,12 +951,24 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             <span className="text-2xl font-extrabold tabular-nums tracking-tight text-slate-900 sm:text-3xl">{fmtPln(totals.total)}</span>
           </div>
 
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <Btn variant="secondary" size="sm" onClick={() => setShowDiscount(true)}>
+          <div className="mt-2 grid grid-cols-3 gap-1.5">
+            <Btn variant="secondary" size="sm" className="px-2" onClick={() => setShowDiscount(true)}>
               <BadgePercent className="h-4 w-4" /> Rabaty
             </Btn>
-            <Btn variant="secondary" size="sm" onClick={() => setShowCustomer(true)}>
+            <Btn variant="secondary" size="sm" className="px-2" onClick={() => setShowCustomer(true)}>
               <UserRound className="h-4 w-4" /> Klient
+            </Btn>
+            <Btn
+              variant={customerCoupons.length > 0 ? "amber" : "secondary"}
+              size="sm"
+              className="relative px-2"
+              onClick={() => (customer ? setShowCoupons(true) : setShowCustomer(true))}
+              title={customer ? (customerCoupons.length > 0 ? `Kupony klienta: ${customerCoupons.length}` : "Klient nie ma aktywnych kuponów") : "Dodaj klienta, aby sprawdzić kupony"}
+            >
+              <Ticket className="h-4 w-4" /> Kupony
+              {customerCoupons.length > 0 ? (
+                <span className="ml-0.5 rounded-full bg-slate-900 px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-white">{customerCoupons.length}</span>
+              ) : null}
             </Btn>
           </div>
           {needsElevation && !elevated ? (
@@ -869,12 +1003,12 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           current={customer}
           canBrowse={canBrowse}
           onSelect={(c) => {
-            setCustomerId(c.id);
+            selectCustomer(c);
             setShowCustomer(false);
             showFlash(true, `Dodano klienta: ${c.firstName} ${c.lastName}`);
           }}
           onClear={() => {
-            setCustomerId(null);
+            selectCustomer(null);
             setShowCustomer(false);
           }}
           onClose={() => setShowCustomer(false)}
@@ -887,7 +1021,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           applied={applied}
           subtotal={subtotalNow}
           canCustom={canCustom}
-          promotions={promotions.filter((p) => p.active)}
+          promotions={usablePromos}
           disabledPromos={promoOff}
           onTogglePromo={togglePromoForReceipt}
           onApply={applyDiscount}
@@ -927,6 +1061,21 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             }}
           />
         </ReceiptModal>
+      ) : null}
+
+      {showCoupons && customer ? (
+        <CouponModal
+          customer={customer}
+          coupons={customerCoupons}
+          products={products}
+          appliedId={appliedCoupon?.id ?? null}
+          onPick={applyCoupon}
+          onClear={() => {
+            setAppliedCoupon(null);
+            showFlash(true, "Kupon usunięty z paragonu.");
+          }}
+          onClose={() => setShowCoupons(false)}
+        />
       ) : null}
 
       {managerLogin ? (

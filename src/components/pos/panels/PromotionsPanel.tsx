@@ -5,8 +5,8 @@ import { BadgePercent, CreditCard, Pencil, Plus, Search, ShoppingCart, Tag, Tras
 import { useMemo, useState } from "react";
 import { Alert, Badge, Btn, Card, EmptyState, Field, Input, Modal, cx } from "@/components/ui";
 import { newId } from "@/lib/ids";
-import { fmtPln, parsePln } from "@/lib/money";
-import { promoDescription, promoKindShort } from "@/lib/promotions";
+import { fmtDateTime, fmtPln, parsePln } from "@/lib/money";
+import { promoDescription, promoExhausted, promoKindShort, promoStatus } from "@/lib/promotions";
 import type { Category, Product, Promotion, PromotionDiscountType, PromotionKind, PromotionScope } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
@@ -26,6 +26,24 @@ interface PromoForm {
   categoryId: string;
   discountType: PromotionDiscountType;
   value: string;
+  expiryMode: "none" | "days" | "date";
+  expiryDays: string;
+  expiryDate: string;
+  usageLimit: string;
+}
+
+function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function usesText(count: number, limit: number | null): string {
+  const n = Math.max(0, Math.floor(count || 0));
+  const used = n === 1 ? "użyto 1 raz" : `użyto ${n} razy`;
+  return limit && limit > 0 ? `${used} / limit ${limit}` : used;
 }
 
 const KIND_ICON: Record<PromotionKind, typeof Tag> = {
@@ -54,6 +72,10 @@ function emptyForm(kind: PromotionKind, categories: Category[]): PromoForm {
     categoryId: categories[0]?.id ?? "",
     discountType: "percent",
     value: "",
+    expiryMode: "none",
+    expiryDays: "7",
+    expiryDate: "",
+    usageLimit: "",
   };
 }
 
@@ -91,6 +113,10 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       categoryId: p.categoryId ?? sortedCats[0]?.id ?? "",
       discountType: p.discountType,
       value: p.discountType === "percent" || p.discountType === "next_percent" ? String(p.value) : p.discountType === "next_free" || p.discountType === "next_penny" ? "" : fmtPln(p.value).replace(" zł", ""),
+      expiryMode: p.expiresAt ? "date" : "none",
+      expiryDays: "7",
+      expiryDate: toLocalInput(p.expiresAt),
+      usageLimit: p.usageLimit && p.usageLimit > 0 ? String(p.usageLimit) : "",
     });
   }
 
@@ -153,6 +179,33 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       value = gr;
     }
 
+    let expiresAt: string | null = null;
+    if (form.expiryMode === "days") {
+      const days = Math.floor(Number(form.expiryDays.replace(",", ".")));
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
+        setError("Liczba dni ważności promocji musi być liczbą całkowitą od 1 do 3650.");
+        return;
+      }
+      expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+    } else if (form.expiryMode === "date") {
+      const t = Date.parse(form.expiryDate);
+      if (!form.expiryDate || !Number.isFinite(t)) {
+        setError("Podaj poprawną datę i godzinę wygaśnięcia promocji.");
+        return;
+      }
+      expiresAt = new Date(t).toISOString();
+    }
+    let usageLimit: number | null = null;
+    if (form.usageLimit.trim() !== "") {
+      const lim = Math.floor(Number(form.usageLimit.replace(/\D/g, "")));
+      if (!Number.isFinite(lim) || lim < 1 || lim > 1_000_000) {
+        setError("Limit użyć musi być liczbą całkowitą od 1 w górę (albo puste pole = bez limitu).");
+        return;
+      }
+      usageLimit = lim;
+    }
+    const existing = form.id ? promotions.find((x) => x.id === form.id) : null;
+
     const next: Promotion = {
       id: form.id ?? newId("prm"),
       storeId: store.id,
@@ -162,6 +215,11 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       discountType,
       value,
       extraQty: 1,
+      source: existing?.source ?? "manual",
+      expiresAt,
+      usageLimit,
+      usageCount: existing?.usageCount ?? 0,
+      autoDay: existing?.autoDay ?? null,
     };
 
     if (form.kind === "product") {
@@ -268,6 +326,10 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
   }
 
   async function toggle(p: Promotion) {
+    if (!p.active && promoExhausted(p)) {
+      toast(`Promocja „${p.name}” wykorzystała limit użyć – zwiększ limit w edycji, aby działała dalej.`);
+      return;
+    }
     const next = { ...p, active: !p.active };
     try {
       await backend.savePromotion(next);
@@ -344,18 +406,34 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
         <div className="grid gap-2.5 md:grid-cols-2">
           {list.map((p) => {
             const Icon = KIND_ICON[p.kind];
+            const st = promoStatus(p);
+            const usable = st === "active";
+            const limit = p.usageLimit && p.usageLimit > 0 ? p.usageLimit : null;
             return (
-              <Card key={p.id} className={cx("flex items-start gap-3 p-4 transition", !p.active && "opacity-60")}>
-                <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-slate-100 text-slate-700">
+              <Card key={p.id} className={cx("flex items-start gap-3 p-4 transition", !usable && "opacity-60")}>
+                <span className={cx("grid h-12 w-12 shrink-0 place-items-center rounded-2xl", p.source === "auto" ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-700")}>
                   <Icon className="h-5 w-5" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="truncate font-bold text-slate-900">{p.name}</div>
                     <Badge color={KIND_COLOR[p.kind]}>{promoKindShort(p.kind)}</Badge>
-                    <Badge color={p.active ? "emerald" : "slate"}>{p.active ? "Włączona" : "Wyłączona"}</Badge>
+                    {p.source === "auto" ? <Badge color="blue">Auto</Badge> : null}
+                    {st === "active" ? <Badge color="emerald">Włączona</Badge> : null}
+                    {st === "off" ? <Badge color="slate">Wyłączona</Badge> : null}
+                    {st === "expired" ? <Badge color="rose">Wygasła</Badge> : null}
+                    {st === "exhausted" ? <Badge color="amber">Limit użyć</Badge> : null}
                   </div>
                   <div className="mt-0.5 text-sm text-slate-500">{promoDescription(p, products, sortedCats)}</div>
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                    <span className={cx((st === "exhausted" || (limit !== null && (p.usageCount ?? 0) >= limit)) && "font-semibold text-amber-700")}>
+                      {usesText(p.usageCount ?? 0, limit)}
+                    </span>
+                    <span className={cx(st === "expired" && "font-semibold text-rose-600")}>
+                      {p.expiresAt ? `Wygasa: ${fmtDateTime(p.expiresAt)}` : "Bez terminu"}
+                    </span>
+                    {p.source === "auto" && p.autoDay ? <span>Automat: {p.autoDay}</span> : null}
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
@@ -779,6 +857,80 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                 </div>
               </>
             ) : null}
+
+            {/* Czas wygasania i limit użyć */}
+            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 sm:grid-cols-2">
+              <div>
+                <div className="mb-1.5 text-sm font-semibold text-slate-700">Wygasa</div>
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1">
+                  {(
+                    [
+                      { id: "none", label: "Bez terminu" },
+                      { id: "days", label: "Po X dniach" },
+                      { id: "date", label: "Data i godzina" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setForm({ ...form, expiryMode: t.id, expiryDate: t.id === "date" && !form.expiryDate ? toLocalInput(new Date(Date.now() + 7 * 86_400_000).toISOString()) : form.expiryDate })}
+                      className={cx(
+                        "h-9 cursor-pointer rounded-lg px-1.5 text-xs font-bold transition",
+                        form.expiryMode === t.id ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600 hover:bg-white/60",
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                {form.expiryMode === "days" ? (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-sm text-slate-600">za</span>
+                    <Input
+                      inputMode="numeric"
+                      value={form.expiryDays}
+                      onChange={(e) => setForm({ ...form, expiryDays: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                      placeholder="np. 2"
+                      className="h-10 w-24 text-center font-bold"
+                    />
+                    <span className="text-sm text-slate-600">dni od teraz</span>
+                  </div>
+                ) : null}
+                {form.expiryMode === "date" ? (
+                  <Input
+                    type="datetime-local"
+                    value={form.expiryDate}
+                    onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+                    className="mt-2 h-10 font-semibold"
+                  />
+                ) : null}
+                <p className="mt-1.5 text-xs text-slate-500">
+                  {form.expiryMode === "none"
+                    ? "Promocja działa bez terminu, dopóki jej nie wyłączysz."
+                    : form.expiryMode === "days"
+                      ? "Liczba dni liczona od teraz. Po tym czasie promocja sama przestaje działać."
+                      : "Po tej dacie i godzinie promocja sama przestaje działać (możesz też ustawić od razu)."}
+                </p>
+              </div>
+              <div>
+                <div className="mb-1.5 text-sm font-semibold text-slate-700">Limit użyć</div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-slate-600">po</span>
+                  <Input
+                    inputMode="numeric"
+                    value={form.usageLimit}
+                    onChange={(e) => setForm({ ...form, usageLimit: e.target.value.replace(/\D/g, "").slice(0, 7) })}
+                    placeholder="bez limitu"
+                    className="h-10 w-32 text-center font-bold"
+                  />
+                  <span className="text-sm text-slate-600">razach</span>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Użycie = zapłacony paragon, na którym promocja naliczyła rabat. Puste pole = bez limitu.
+                  {form.id ? ` Dotąd użyto ${promotions.find((x) => x.id === form.id)?.usageCount ?? 0} razy.` : ""}
+                </p>
+              </div>
+            </div>
 
             <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-700">
               <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="h-4 w-4 accent-emerald-600" />

@@ -3,6 +3,35 @@
 import { fmtPln } from "./money";
 import type { Category, Product, Promotion } from "./types";
 
+/** Czy promocja wygasła (minął termin). Brak terminu = nigdy nie wygasa. */
+export function promoExpired(p: Pick<Promotion, "expiresAt">, now: number = Date.now()): boolean {
+  if (!p.expiresAt) return false;
+  const t = Date.parse(p.expiresAt);
+  return Number.isFinite(t) && t <= now;
+}
+
+/** Czy promocja wykorzystała limit użyć. Brak limitu = bez limitu. */
+export function promoExhausted(p: Pick<Promotion, "usageLimit" | "usageCount">): boolean {
+  const limit = Math.max(0, Math.floor(Number(p.usageLimit ?? 0) || 0));
+  if (limit <= 0) return false;
+  return Math.max(0, Number(p.usageCount ?? 0) || 0) >= limit;
+}
+
+/** Czy promocja działa teraz: włączona, nie wygasła i nie wyczerpała limitu użyć. */
+export function isPromoUsable(p: Promotion, now: number = Date.now()): boolean {
+  return p.active && !promoExpired(p, now) && !promoExhausted(p);
+}
+
+export type PromoStatus = "active" | "off" | "expired" | "exhausted";
+
+/** Stan promocji do panelu (z uwzględnieniem terminu i limitu użyć). */
+export function promoStatus(p: Promotion, now: number = Date.now()): PromoStatus {
+  if (promoExpired(p, now)) return "expired";
+  if (promoExhausted(p)) return "exhausted";
+  if (!p.active) return "off";
+  return "active";
+}
+
 /**
  * Liczby promocji „kup N + M”: N = sztuki w pełnej cenie, M = dodatkowe sztuki objęte promocją.
  * Stare promocje 2+1 nie mają extraQty, więc M = 1.
@@ -41,6 +70,13 @@ export function productPromoDiscount(
   const minQty = Math.max(1, Number(p.minQty ?? 1) || 1);
   if (p.mode === "quantity" && line.qty + 1e-9 < minQty) return 0;
   const v = Math.max(0, Number(p.value) || 0);
+  // Kupon na jedną sztukę (produkt za darmo / 1 grosz / 1 zł): rabat liczy się tylko od jednej sztuki.
+  if (p.firstUnitOnly) {
+    const unitBase = Math.min(base, line.unitPrice);
+    if (p.discountType === "percent") return Math.min(base, Math.round((unitBase * Math.min(100, v)) / 100));
+    if (p.discountType === "amount_per_unit") return Math.min(base, unitBase, Math.max(0, Math.round(v)));
+    return 0;
+  }
   if (p.discountType === "percent") {
     return Math.min(base, Math.round((base * Math.min(100, v)) / 100));
   }
@@ -111,7 +147,7 @@ export function tilePromo(
   promotions: Promotion[],
   qty: number,
 ): { badge: string; oldPrice?: number; newPrice?: number } | null {
-  const active = promotions.filter((p) => p.active);
+  const active = promotions.filter((p) => isPromoUsable(p));
   const own = active.filter((p) => p.kind === "product" && p.productId === product.id);
   let best: { badge: string; newPrice?: number } | null = null;
 
@@ -201,7 +237,7 @@ export function loyaltyCovers(p: Promotion, product: Pick<Product, "id" | "categ
 /** Zbiór identyfikatorów produktów aktualnie przecenionych (kategoria „Przeceny”). */
 export function productsWithPromo(products: Product[], promotions: Promotion[]): Set<string> {
   const ids = new Set<string>();
-  const active = promotions.filter((p) => p.active);
+  const active = promotions.filter((p) => isPromoUsable(p));
   const ownProductIds = new Set(active.filter((p) => p.kind === "product" && p.productId).map((p) => p.productId as string));
   for (const id of ownProductIds) ids.add(id);
   for (const p of active) {

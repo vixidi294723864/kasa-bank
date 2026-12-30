@@ -86,6 +86,8 @@ create index if not exists discounts_store_idx on discounts (store_id);
 -- discount_type: percent | amount | amount_per_unit | bundle_price | next_free | next_penny | next_percent | next_price | next_amount
 -- (next_* to promocja „kup N + M”: min_qty = N (sztuki w pełnej cenie), extra_qty = M (dodatkowe sztuki w promocji),
 --  pełna grupa ma N+M sztuk; stare promocje 2+1 mają extra_qty = 1)
+-- source: manual (właściciel/menedżer) albo auto (automat systemowy)
+-- expires_at: koniec terminu (null = bez terminu), usage_limit: limit użyć (null = bez limitu), usage_count: ile razy użyto
 create table if not exists promotions (
   id text primary key,
   store_id text not null references stores (id) on delete cascade,
@@ -101,11 +103,53 @@ create table if not exists promotions (
   category_id text,
   discount_type text not null default 'percent',
   value numeric(12, 2) not null default 0,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  source text not null default 'manual',
+  expires_at timestamptz,
+  usage_limit int,
+  usage_count int not null default 0,
+  auto_day text
 );
 create index if not exists promotions_store_idx on promotions (store_id);
 -- Liczba dodatkowych sztuk M w promocji „kup N + M” (dla istniejących baz; domyślnie 1 = 2+1):
 alter table promotions add column if not exists extra_qty numeric(10, 3) not null default 1;
+-- Automatyczne promocje, wygasanie i limit użyć (dla istniejących baz):
+alter table promotions add column if not exists source text not null default 'manual';
+alter table promotions add column if not exists expires_at timestamptz;
+alter table promotions add column if not exists usage_limit int;
+alter table promotions add column if not exists usage_count int not null default 0;
+alter table promotions add column if not exists auto_day text;
+
+-- Kupony lojalnościowe (karta dla konkretnego klienta; type: percent | amount | bundle_price | next_free | free_product | penny_product | zloty_product)
+-- status: active | used | cancelled (kupon po terminie jest wygasły – liczony z expires_at)
+create table if not exists coupons (
+  id text primary key,
+  store_id text not null references stores (id) on delete cascade,
+  customer_id text not null,
+  name text not null default '',
+  type text not null default 'percent',
+  value numeric(12, 2) not null default 0,
+  product_id text,
+  min_qty numeric(10, 3) not null default 1,
+  extra_qty numeric(10, 3) not null default 1,
+  status text not null default 'active',
+  source text not null default 'manual',
+  auto_day text,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz,
+  used_at timestamptz,
+  used_receipt_id text
+);
+create index if not exists coupons_store_idx on coupons (store_id, created_at desc);
+
+-- Ustawienia sklepu w formacie JSON (automat promocji: auto_promo_settings, kupony: coupon_settings)
+create table if not exists app_settings (
+  store_id text not null references stores (id) on delete cascade,
+  key text not null,
+  value jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (store_id, key)
+);
 
 -- Klienci programu lojalnościowego
 create table if not exists customers (
@@ -174,7 +218,7 @@ declare
 begin
   foreach t in array array[
     'admins', 'stores', 'staff', 'categories', 'products',
-    'discounts', 'promotions', 'customers', 'receipts', 'refunds'
+    'discounts', 'promotions', 'customers', 'coupons', 'app_settings', 'receipts', 'refunds'
   ] loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on table %I to anon, authenticated', t);
