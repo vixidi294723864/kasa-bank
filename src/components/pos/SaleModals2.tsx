@@ -2,7 +2,7 @@
 
 // Płatności (karta/gotówka), paragon po zakupie, okno kodu skanera.
 import { Banknote, CheckCircle2, CreditCard, Printer, ScanBarcode, Smartphone, Unlink, XCircle } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
 import { pointsToGrosze } from "@/lib/money";
@@ -292,6 +292,7 @@ export function ReceiptModal({
   closeLabel = "Gotowe",
   title = "Paragon",
   subtitle,
+  children,
 }: {
   receipt: Receipt;
   store: Store;
@@ -299,6 +300,8 @@ export function ReceiptModal({
   closeLabel?: string;
   title?: string;
   subtitle?: string;
+  /** Dodatkowa treść pod paragonem (np. zwrot po zapłacie, zmiana punktów). */
+  children?: ReactNode;
 }) {
   const width = store.paperWidth === 80 ? "80mm" : "58mm";
   return (
@@ -318,6 +321,7 @@ export function ReceiptModal({
         <div className="w-full overflow-x-auto rounded-2xl bg-slate-100 p-4">
           <ReceiptPreview receipt={receipt} store={store} paperWidth={store.paperWidth} />
         </div>
+        {children}
         <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-between">
           <Btn variant="secondary" size="lg" onClick={() => window.print()} className="sm:hidden">
             <Printer className="h-5 w-5" /> Drukuj paragon
@@ -344,7 +348,7 @@ export function ReceiptModal({
 
 export interface ScanAck {
   ok: boolean;
-  kind: "product" | "customer" | "unknown";
+  kind: "product" | "customer" | "manager" | "unknown";
   text: string;
   at: number;
 }

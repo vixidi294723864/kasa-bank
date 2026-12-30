@@ -156,6 +156,8 @@ function scopeCovers(p: Promotion, line: CartLine): boolean {
  *
  * Zasady łączenia promocji:
  *  1. Na pozycji działa najwyżej JEDNA promocja artykułowa – wygrywa największa.
+ *     Promocja „kup N, kolejna taniej” (np. 2+1 gratis) liczy pełne grupy po N+1 sztuk:
+ *     przy 5 szt. w 2+1 gratis są dwie grupy (2+1 i 2+1), a jedna sztuka zostaje w normalnej cenie.
  *  2. Potem (gdy klient ma kartę) promocje z kartą: procenty się sumują (maks. 100%)
  *     i liczą od wartości po promocji artykułowej, potem kwoty (kwotowe) są odejmowane.
  *  3. Na końcu promocje na zakupy (próg kwotowy): procenty się sumują (maks. 100%),

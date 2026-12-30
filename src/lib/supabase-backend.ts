@@ -58,6 +58,7 @@ const staffFromRow = (r: Row): Staff => ({
   role: r.role,
   pinHash: r.pin_hash,
   createdAt: r.created_at,
+  cardCode: r.card_code ? String(r.card_code) : null,
 });
 const staffToRow = (s: Staff): Row => ({
   id: s.id,
@@ -66,6 +67,7 @@ const staffToRow = (s: Staff): Row => ({
   role: s.role,
   pin_hash: s.pinHash,
   created_at: s.createdAt,
+  card_code: s.cardCode ?? null,
 });
 
 const categoryFromRow = (r: Row): Category => ({
@@ -129,7 +131,16 @@ const promoKindFromDb = (v: unknown): PromotionKind => (v === "cart" ? "cart" : 
 const promoScopeFromDb = (v: unknown): PromotionScope =>
   v === "product" || v === "category" || v === "category_except" ? v : "all";
 const promoDiscountFromDb = (v: unknown): PromotionDiscountType =>
-  v === "amount" || v === "amount_per_unit" || v === "bundle_price" ? v : "percent";
+  v === "amount" ||
+  v === "amount_per_unit" ||
+  v === "bundle_price" ||
+  v === "next_free" ||
+  v === "next_penny" ||
+  v === "next_percent" ||
+  v === "next_price" ||
+  v === "next_amount"
+    ? v
+    : "percent";
 
 const promotionFromRow = (r: Row): Promotion => ({
   id: r.id,
@@ -138,7 +149,7 @@ const promotionFromRow = (r: Row): Promotion => ({
   kind: promoKindFromDb(r.kind),
   active: r.active !== false,
   productId: r.product_id ?? null,
-  mode: r.mode === "quantity" ? "quantity" : "always",
+  mode: r.mode === "quantity" || String(r.discount_type ?? "").startsWith("next_") ? "quantity" : "always",
   minQty: Number(r.min_qty ?? 1),
   threshold: Number(r.threshold ?? 0),
   scope: promoScopeFromDb(r.scope),

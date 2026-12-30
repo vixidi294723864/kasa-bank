@@ -17,12 +17,12 @@ To **zabawka edukacyjna**. Nie spełnia prawdziwych wymogów fiskalnych i nie ł
 
 - **Trzy poziomy logowania:** administrator systemu → sklep (login i hasło) → pracownik kasy (PIN 4-cyfrowy na klawiaturze 0–9).
 - **Cztery role:** właściciel, menedżer, sprzedawca i „Podgląd raportów” (czwarty poziom – widzi tylko raporty).
-- **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą. Na iPadzie w poziomie paragon jest po lewej (ok. 1/3), produkty po prawej; na telefonie w pionie układ jak dotąd.
+- **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, w tym „kup N, kolejna taniej” np. 2+1 gratis, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą, podnoszenie uprawnień kartą menedżera/właściciela na jeden paragon. Na iPadzie w poziomie produkty są po lewej (większa część), a paragon po prawej (ok. 1/3 szerokości); na telefonie w pionie produkty są na górze, a paragon na dole ma stałą wysokość z przewijaną listą pozycji.
 - **Paragon** jak z drukarki termicznej 58 mm lub 80 mm, z przyciskiem „Drukuj paragon” (okno drukowania przeglądarki, można zapisać jako PDF).
 - **Baza produktów:** 1489 produktów w 16 kategoriach, każde ze zdjęciem, ceną i stawką VAT (23%, 8%, 5%, 0%, zw.). 1052 produkty mają poprawny kod kreskowy EAN-13. 255 produktów jest „na wagę”.
-- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł – także „kup N, kolejna taniej”, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
 - **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie). Parowanie jest zapamiętane: po zamknięciu okna „Skaner” i odświeżeniu strony skaner działa dalej, dopóki nie dotkniesz „Odłącz”.
-- **Karty lojalnościowe do Worda** (.docx): arkusz wszystkich klientów lub pojedyncza karta.
+- **Karty do Worda** (.docx): karty lojalnościowe klientów (arkusz lub pojedyncza karta) oraz osobne karty menedżerów i właścicieli z kodami kreskowymi do podnoszenia uprawnień przy kasie.
 
 ## Konta demo
 
@@ -131,6 +131,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
 | Podgląd wszystkich paragonów sklepu | – | ✔ | ✔ | – |
 | Dodawanie klienta do paragonu po numerze (widzi tylko saldo) | ✔ | ✔ | ✔ | – |
 | Rabat niestandardowy (dowolny procent lub kwota) | – | ✔ | ✔ | – |
+| Podniesienie uprawnień kartą menedżera/właściciela na jeden paragon (zwrot po zapłacie, zmiana punktów, rabat niestandardowy, zmiana promocji dla paragonu) | ✔ (z kartą menedżera) | ✔ | ✔ | – |
 | Zwroty (paragon, karta, punkty lub gotówka) | – | ✔ | ✔ | – |
 | Produkty i kategorie (dodawanie, edycja, usuwanie) | – | ✔ | ✔ | – |
 | Rabaty sklepu (kategoria „Rabaty”) | – | ✔ | ✔ | – |
@@ -139,7 +140,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
 | Zmiana salda punktów i zasad programu | – | – | ✔ | – |
 | Pracownicy kasy (dodawanie, PIN, rola, usuwanie) | – | – | ✔ | – |
 | Raporty sprzedaży, VAT, gotówki, zwrotów | – | – | ✔ | ✔ |
-| Karty lojalnościowe (.docx) | – | – | ✔ | – |
+| Karty lojalnościowe klientów oraz karty menedżerów/właścicieli (.docx) | – | – | ✔ | – |
 | Ustawienia sklepu (papier 58/80 mm, % punktów, nazwa, adres) | – | – | ✔ | – |
 
 **Czwarty poziom uprawnień** to rola **„Podgląd raportów”**. Taka osoba (np. księgowa, drugi właściciel, który tylko patrzy na wyniki) loguje się PIN-em jak wszyscy, ale widzi wyłącznie zakładkę „Raporty”. Nie ma dostępu do kasy.
@@ -152,8 +153,10 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
    - **Ile sztuk:** wybierz ×2, ×3, ×6 lub ×12, a każde dotknięcie kafelka doda tyle sztuk. Kliknij ×1, żeby wrócić do pojedynczych sztuk.
    - **Na wagę:** produkty z żółtą plakietką „na wagę” mają cenę za kilogram. Po dotknięciu wpisz wagę (np. `0,35`) albo wybierz gotową porcję.
    - **Rabaty:** zakładka „Rabaty” pokazuje rabaty sklepu (lista ustawiona przez menedżera/właściciela). Sprzedawca może dodać tylko rabat z listy. Menedżer i właściciel mogą dodatkowo wpisać rabat niestandardowy (procent lub kwota).
-   - **Klient:** przycisk „Dodaj klienta” w koszyku lub „Klient” na dole. Wpisz numer karty (ciąg cyfr). Sprzedawca widzi tylko saldo punktów klienta i nie może go zmieniać. Menedżer i właściciel widzą też listę klientów do wyszukania.
+   - **Klient:** przycisk „Dodaj klienta” w koszyku lub „Klient” na dole. Wpisz numer karty (ciąg cyfr). Sprzedawca widzi tylko saldo punktów klienta i nie może go zmieniać. Menedżer i właściciel widzą też listę klientów do wyszukania. Po podniesieniu uprawnień (albo jako menedżer/właściciel) przy saldzie pojawia się przycisk „punkty” – można poprawić saldo przed zapłatą.
+   - **Logowanie menedżera:** sprzedawca może przyciskiem „Logowanie menedżera” (albo skanując kartę menedżera/właściciela) podnieść uprawnienia na jeden paragon: wtedy może zmienić punkty klienta, dać rabat niestandardowy i wyłączyć/włączyć promocje tylko dla tego paragonu. Uprawnienia kończą się po zapłacie i zamknięciu paragonu.
    - **Płatność:** „Do płatności” → karta (symulacja terminala) lub gotówka (wpisz kwotę otrzymaną, zobacz resztę) → „Zapłacone”.
+   - **Po zapłacie (ekran paragonu):** sprzedawca bez podniesionych uprawnień widzi przycisk „Logowanie menedżera”. Po zeskanowaniu karty (skanerem telefonu, kamerą urządzenia albo po wpisaniu 9-cyfrowego kodu) może od razu, zanim zamknie ekran paragonu: zrobić zwrot pozycji lub całego paragonu (w punktach albo gotówce) oraz zmienić punkty klienta. Po zamknięciu paragonu uprawnienia wygasają.
    - **Punkty:** klient dostaje procent od zapłaconej kwoty (domyślnie 5%, ustawia właściciel w „Ustawieniach”). 1 punkt = 1 zł rabatu. Przy płatności można wpisać, ile punktów klient chce użyć (maksymalnie do salda i wartości rachunku).
    - Po zapłacie pokazuje się paragon. **„Drukuj paragon”** otwiera okno drukowania przeglądarki – wybierz drukarkę termiczną 58 mm (albo 80 mm, jeśli tak ustawiono w „Ustawieniach”) lub „Zapisz jako PDF”. W oknie drukowania ustaw marginesy na „brak”/„domyślne” i skalę 100%.
 3. **Zwroty** (menedżer, właściciel):
@@ -180,6 +183,7 @@ Co robi zeskanowany kod:
 - **Kod produktu z bazy** → produkt trafia do koszyka kasy. Dwa skany to dwie sztuki.
 - **Wiele sztuk:** wybierz liczbę na telefonie (×2, ×3, ×6, ×12 – działa raz, na następny skan) albo ustaw „Ile sztuk” w kasie (działa dla każdego skanu, dopóki nie wrócisz do ×1). Pierwszy zeskanowany produkt doda tyle sztuk.
 - **Kod karty klienta** (numer identyfikatora) → klient zostaje dodany do rachunku.
+- **Kod karty menedżera/właściciela** (9 cyfr, zaczyna się od 8) → gdy przy kasie pracuje sprzedawca, uprawnienia menedżera są podnoszone na ten paragon (przed zapłatą i po zapłacie, dopóki paragon nie zostanie zamknięty).
 - Nieznany kod → telefon i kasa pokazują „Nieznany kod”.
 
 Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (w kasie w oknie „Skaner” albo na telefonie). Zamknięcie okna „Skaner” w kasie nie rozłącza skanera.
@@ -195,13 +199,14 @@ Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (w kasie w ok
 
 Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi). Promocje naliczają się automatycznie w koszyku i na paragonie, a produkty nimi objęte trafiają do kategorii **Przeceny** (druga kategoria na liście, zaraz po „Popularne”).
 
-- **Na artykuł:** procent, kwota od sztuki albo cena za N sztuk (np. „2 szt. za 5 zł”); zawsze albo od ilości sztuk (np. „przy 3 sztukach każda 20% taniej”).
+- **Na artykuł:** procent, kwota od sztuki, cena za N sztuk (np. „2 szt. za 5 zł”) albo **„kup N, kolejna taniej”** (np. 2+1 gratis, 2+1 za 1 grosz, 2+1 −50%, 2+1 za stałą cenę, 2+1 kwota taniej); procent i kwota od sztuki działają zawsze albo od ilości sztuk (np. „przy 3 sztukach każda 20% taniej”).
+  - W „kup N, kolejna taniej” rabat dotyczy dodatkowej (najtańszej) sztuki, a liczą się pełne grupy po N+1 sztuk: 2+1 gratis przy 5 sztukach to dwie grupy (2+1 i 2+1) i jedna sztuka w normalnej cenie. Promocja nie działa dla produktów na wagę.
 - **Na zakupy (próg kwotowy):** od kwoty koszyka rabat procentowy albo kwotowy; zakres: wszystkie artykuły, tylko wybrana kategoria albo wszystkie oprócz wybranej kategorii.
 - **Z kartą lojalnościową:** działa zawsze, gdy karta jest zeskanowana; rabat procentowy albo kwotowy na cały koszyk, wybrany produkt albo kategorię.
 
 **Zasady łączenia promocji:**
 
-1. Na pozycji działa najwyżej jedna promocja artykułowa – wygrywa największa.
+1. Na pozycji działa najwyżej jedna promocja artykułowa – wygrywa największa. Promocja „kup N, kolejna taniej” liczy pełne grupy po N+1 sztuk i jest jedną z promocji artykułowych.
 2. Potem (gdy karta jest zeskanowana) promocje z kartą: procenty się sumują (maks. 100%), potem odliczane są kwoty.
 3. Na końcu promocje na zakupy (próg): procenty się sumują (maks. 100%), kwoty schodzą po nich. Próg liczy się od wartości artykułów objętych promocją po wcześniejszych promocjach.
 4. Rabaty ręczne (kategoria „Rabaty”, rabat niestandardowy) schodzą na końcu, po kolei.
@@ -209,7 +214,11 @@ Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi
 
 **Jak działa kod kreskowy (prosto):** kod kreskowy to zapis ciągu cyfr w postaci czarnych kresek różnej szerokości. Na kartach lojalnościowych używamy formatu **Code 128**: każda cyfra numeru to inny układ kresek, a na końcu jest znak „stop”. Skaner (kamera + biblioteka ZXing) zamienia kreski z powrotem na ciąg cyfr i wysyła go do kasy. Kasa szuka produktu z takim kodem, a jeśli go nie ma – klienta z takim numerem.
 
-**Karty pracowników:** świadomie ich nie dodaliśmy. Wyższy poziom uprawnień uzyskuje się, logując się na stronie skanera PIN-em (właściciel `0000` lub menedżer `1111`). PIN w kasie też można zmienić przyciskiem „Zmień kasjera”. Dzięki temu nie trzeba drukować i pilnować dodatkowych kart.
+**Karty menedżerów i właścicieli (podnoszenie uprawnień):** każdy menedżer i właściciel ma osobną kartę z kodem kreskowym (9 cyfr, zaczyna się od 8; osobny wygląd – fioletowa dla menedżera, złota dla właściciela). Karty drukuje się w zakładce **Karty lojalnościowe** w sekcji „Karty menedżerów i właścicieli” (pojedynczo albo arkuszem). Kasjer (sprzedawca) może zeskanować taką kartę skanerem telefonu, kamerą urządzenia albo wpisać kod ręcznie:
+
+- **Przy kasie (przed zapłatą):** przycisk „Logowanie menedżera”. Uprawnienia działają tylko na ten koszyk/paragon: zmiana punktów klienta, rabat niestandardowy, włączanie/wyłączanie promocji tylko dla tego paragonu (zmiany nie zapisują się w ustawieniach sklepu).
+- **Po zapłacie (ekran paragonu):** zwrot pozycji lub całego paragonu od razu, zanim zamknie się ekran paragonu, oraz zmiana punktów klienta. Okno logowania ma obok wpisania kodu opcje „Skanuj kamerą urządzenia” i „Podłącz skaner (jednorazowo)” – skaner połączony jednorazowo odłącza się po zakończeniu tej czynności, a przy następnym kasowaniu kasjer podłącza go znowu. Jeśli skaner jest już połączony (zielona kropka), można nim skanować karty także po zakupach.
+- **Koniec uprawnień:** po zapłacie i zamknięciu paragonu (albo przyciskiem „Zakończ”).
 
 ## Karty lojalnościowe do wydruku (Word)
 
@@ -218,6 +227,7 @@ Zakładka **Karty lojalnościowe** (właściciel):
 - **Arkusz wszystkich klientów** – pobiera plik `.docx` z kartami wszystkich klientów (siatka 2 kolumny, na stronie A4 mieści się 8 kart z odstępami do wycięcia).
 - **Pojedyncza karta** – przycisk przy wybranym kliencie pobiera plik `.docx` z jedną kartą.
 - Karta to zaokrąglony prostokąt: u góry nazwa sklepu, w środku kod kreskowy (Code 128 z numeru konta), pod nim numer, imię i nazwisko oraz „1 punkt = 1 zł rabatu”.
+- **Karty menedżerów i właścicieli** są niżej na tej samej stronie: osobne karty z 9-cyfrowym kodem (fioletowa dla menedżera, złota dla właściciela), do pobrania pojedynczo albo arkuszem.
 - Plik otwórz w Wordzie lub LibreOffice Writer i wydrukuj na A4 (skala 100%).
 
 Karty są obrazkami wstawionymi do dokumentu, więc wyglądają tak samo w każdym programie.

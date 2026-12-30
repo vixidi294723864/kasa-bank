@@ -1,15 +1,18 @@
 "use client";
 
 // Główny ekran sprzedaży: kafelki produktów, kategorie (Popularne, Przeceny, …), koszyk i płatność.
-// Na iPadzie w poziomie (lg): paragon po lewej (ok. 1/3), produkty po prawej. Na telefonie w pionie: jak dotąd.
+// Na iPadzie w poziomie (lg): produkty po lewej (większa część), paragon po prawej (ok. 1/3).
+// Na telefonie w pionie: produkty na górze, paragon na dole o stałej wysokości z przewijaną listą pozycji.
 import {
   ArrowRight,
   BadgePercent,
+  KeyRound,
   Minus,
   Plus,
   Scale,
   ScanBarcode,
   Search,
+  ShieldCheck,
   ShoppingCart,
   Tag,
   Trash2,
@@ -17,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CameraModal } from "@/components/CameraModal";
 import { Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
 import {
   addToCart,
@@ -24,28 +28,32 @@ import {
   computeTotals,
   discountLabel,
   pointsForAmount,
+  refundLineValue,
   removeLine,
   setLineQty,
   toReceiptItems,
   type CartLine,
 } from "@/lib/cart";
 import { newId, sixDigitCode } from "@/lib/ids";
-import { fmtPln, round2 } from "@/lib/money";
+import { fmtPln, fmtPoints, round2 } from "@/lib/money";
 import { normalizeScanned } from "@/lib/barcode";
 import { openScanLink, type ScanLink } from "@/lib/scan-link";
 import { scannerPairing } from "@/lib/scan-session";
 import { productsWithPromo, tilePromo } from "@/lib/promotions";
-import type { AppliedDiscount, Customer, Product, Receipt } from "@/lib/types";
+import { isManagerRole, managerCardCode } from "@/lib/staff-card";
+import { ROLE_LABEL, type AppliedDiscount, type Customer, type Product, type Receipt, type Refund, type RefundItem, type Staff } from "@/lib/types";
 import { canManageProducts, type PosCtx } from "./ctx";
 import { CustomerModal, DiscountModal, WeightModal } from "./SaleModals";
 import { PaymentModal, ReceiptModal, ScannerModal, type PaymentResult, type ScanAck } from "./SaleModals2";
+import { ManagerLoginModal, PointsModal, ReceiptActionsPanel } from "./SaleManager";
 
 const QTY_OPTIONS = [1, 2, 3, 6, 12];
 
 export function SaleTab({ pos }: { pos: PosCtx }) {
-  const { backend, store, setStore, staff, products, categories, discounts, promotions, customers, setCustomers, setReceipts, toast } = pos;
-  const canCustom = canManageProducts(staff);
-  const canBrowse = canManageProducts(staff);
+  const { backend, store, setStore, staff, staffList, products, categories, discounts, promotions, customers, setCustomers, setReceipts, setRefunds, toast } = pos;
+  const isManagerial = canManageProducts(staff);
+  const needsElevation = staff.role === "seller";
+  const canBrowse = isManagerial;
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [applied, setApplied] = useState<AppliedDiscount[]>([]);
@@ -65,25 +73,49 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const [scannerConnected, setScannerConnected] = useState(false);
   const [scannerAcks, setScannerAcks] = useState<ScanAck[]>([]);
   const [flash, setFlash] = useState<{ ok: boolean; text: string; id: number } | null>(null);
+  // Uprawnienia menedżera/właściciela podniesione kartą – tylko na jeden paragon.
+  const [elevated, setElevated] = useState<Staff | null>(null);
+  // Promocje wyłączone tylko na ten paragon (nie zmieniają ustawień sklepu).
+  const [promoOff, setPromoOff] = useState<Set<string>>(() => new Set());
+  const [managerLogin, setManagerLogin] = useState<"cart" | "receipt" | null>(null);
+  const [managerCamera, setManagerCamera] = useState(false);
+  const [oneTimeScanner, setOneTimeScanner] = useState(false);
+  const [pointsFor, setPointsFor] = useState<Customer | null>(null);
+
+  const canCustom = isManagerial || Boolean(elevated);
 
   // Referencje dla funkcji wołanych z zewnątrz (skaner) – zawsze aktualne dane.
   const linesRef = useRef(lines);
   const qtyRef = useRef(qty);
   const productsRef = useRef(products);
   const customersRef = useRef(customers);
+  const doneReceiptRef = useRef(doneReceipt);
+  const staffListRef = useRef(staffList);
+  const staffRef = useRef(staff);
+  const managerLoginRef = useRef(managerLogin);
+  const oneTimeScannerRef = useRef(oneTimeScanner);
   linesRef.current = lines;
   qtyRef.current = qty;
   productsRef.current = products;
   customersRef.current = customers;
+  doneReceiptRef.current = doneReceipt;
+  staffListRef.current = staffList;
+  staffRef.current = staff;
+  managerLoginRef.current = managerLogin;
+  oneTimeScannerRef.current = oneTimeScanner;
 
   const linkRef = useRef<ScanLink | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const phoneSeenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const customer = customers.find((c) => c.id === customerId) ?? null;
+  const effectivePromos = useMemo(
+    () => (promoOff.size === 0 ? promotions : promotions.filter((p) => !promoOff.has(p.id))),
+    [promotions, promoOff],
+  );
   const totals = useMemo(
-    () => computeTotals(lines, applied, promotions, Boolean(customerId)),
-    [lines, applied, promotions, customerId],
+    () => computeTotals(lines, applied, effectivePromos, Boolean(customerId)),
+    [lines, applied, effectivePromos, customerId],
   );
 
   const sortedCategories = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
@@ -99,9 +131,9 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   // Kategoria „Przeceny”: produkty z aktywną promocją na artykuł albo z promocją z kartą.
   const discounted = useMemo(() => {
-    const ids = productsWithPromo(products, promotions);
+    const ids = productsWithPromo(products, effectivePromos);
     return products.filter((p) => ids.has(p.id));
-  }, [products, promotions]);
+  }, [products, effectivePromos]);
 
   const visibleProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -163,6 +195,40 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     linkRef.current?.send({ type: "ack", from: "pos", ok: ack.ok, kind: ack.kind, text: ack.text });
   }, []);
 
+  const unpairScanner = useCallback(
+    (notify = false) => {
+      try {
+        linkRef.current?.send({ type: "bye", from: "pos" });
+      } catch {
+        // ignorujemy
+      }
+      scannerPairing.clearPos(store.id);
+      if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
+      setScannerConnected(false);
+      setScannerAcks([]);
+      setScannerCode("");
+      setShowScanner(false);
+      setOneTimeScanner(false);
+      if (notify) showFlash(true, "Skaner odłączony.");
+    },
+    [showFlash, store.id],
+  );
+
+  // Podniesienie uprawnień kartą menedżera/właściciela (tylko na jeden paragon).
+  const finishManagerLogin = useCallback(
+    (member: Staff) => {
+      const mode = managerLoginRef.current;
+      const usedOneTime = oneTimeScannerRef.current;
+      setElevated(member);
+      showFlash(true, `Uprawnienia: ${member.name} (${ROLE_LABEL[member.role]}) – tylko ten paragon`);
+      setManagerLogin(null);
+      setManagerCamera(false);
+      setOneTimeScanner(false);
+      if (mode === "receipt" && usedOneTime) unpairScanner();
+    },
+    [showFlash, unpairScanner],
+  );
+
   const handleScan = useCallback(
     (raw: string, phoneQty: number) => {
       const code = normalizeScanned(raw);
@@ -177,6 +243,20 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         showFlash(true, text);
         return;
       }
+      // Karta menedżera/właściciela: kasjer (sprzedawca) podnosi uprawnienia na ten paragon.
+      const manager =
+        staffRef.current.role === "seller"
+          ? staffListRef.current.find((s) => isManagerRole(s.role) && managerCardCode(s) === code) ?? null
+          : null;
+      if (manager) {
+        pushAck({
+          ok: true,
+          kind: "manager",
+          text: `Uprawnienia: ${manager.name} (${ROLE_LABEL[manager.role]}) – tylko ten paragon`,
+        });
+        finishManagerLogin(manager);
+        return;
+      }
       const cust = customersRef.current.find((c) => c.number === code) ?? null;
       if (cust) {
         setCustomerId(cust.id);
@@ -189,7 +269,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       pushAck({ ok: false, kind: "unknown", text });
       showFlash(false, text);
     },
-    [addProduct, pushAck, showFlash],
+    [addProduct, pushAck, showFlash, finishManagerLogin],
   );
 
   const handleScanRef = useRef(handleScan);
@@ -262,19 +342,125 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     setShowScanner(false);
   }
 
-  function unpairScanner() {
-    try {
-      linkRef.current?.send({ type: "bye", from: "pos" });
-    } catch {
-      // ignorujemy
+  /* ------------------------------ logowanie menedżera, punkty, zwrot po zapłacie ------------------------------ */
+
+  function submitManagerCode(raw: string): boolean {
+    const code = normalizeScanned(raw).replace(/\D/g, "");
+    if (!code) return false;
+    const found = staffList.find((s) => isManagerRole(s.role) && managerCardCode(s) === code) ?? null;
+    if (!found) return false;
+    finishManagerLogin(found);
+    return true;
+  }
+
+  function openManagerLogin(mode: "cart" | "receipt") {
+    setManagerCamera(false);
+    setManagerLogin(mode);
+  }
+
+  function closeManagerLogin() {
+    const usedOneTime = oneTimeScannerRef.current;
+    setManagerLogin(null);
+    setManagerCamera(false);
+    setOneTimeScanner(false);
+    if (usedOneTime) unpairScanner();
+  }
+
+  function startOneTimeScanner() {
+    if (!scannerCode) {
+      const code = sixDigitCode();
+      scannerPairing.setPos(store.id, code);
+      setScannerAcks([]);
+      setScannerCode(code);
     }
-    scannerPairing.clearPos(store.id);
-    if (phoneSeenTimer.current) clearTimeout(phoneSeenTimer.current);
-    setScannerConnected(false);
-    setScannerAcks([]);
-    setScannerCode("");
-    setShowScanner(false);
-    showFlash(true, "Skaner odłączony.");
+    setOneTimeScanner(true);
+  }
+
+  function endElevation() {
+    setElevated(null);
+    setPromoOff(new Set());
+    setOneTimeScanner(false);
+  }
+
+  function togglePromoForReceipt(id: string) {
+    if (!canCustom) return;
+    setPromoOff((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function saveCustomerPoints(c: Customer, newPoints: number) {
+    const next = { ...c, points: round2(newPoints) };
+    await backend.saveCustomer(next);
+    setCustomers((l) => l.map((x) => (x.id === next.id ? next : x)));
+    toast(`Punkty klienta: ${fmtPoints(next.points)}.`);
+  }
+
+  function closeReceipt() {
+    if (oneTimeScannerRef.current) unpairScanner();
+    setDoneReceipt(null);
+    setElevated(null);
+    setPromoOff(new Set());
+    setOneTimeScanner(false);
+    setManagerLogin((m) => (m === "receipt" ? null : m));
+    setManagerCamera(false);
+  }
+
+  async function refundFromReceipt(picks: Record<number, number>, method: "points" | "cash"): Promise<void> {
+    const receipt = doneReceiptRef.current;
+    if (!receipt) return;
+    const selected = Object.entries(picks)
+      .map(([k, qty]) => {
+        const index = Number(k);
+        const item = receipt.items[index];
+        if (!item || qty <= 0) return null;
+        return { index, qty, amount: refundLineValue(item, item.refundedQty || 0, qty), item };
+      })
+      .filter((x): x is { index: number; qty: number; amount: number; item: Receipt["items"][number] } => x !== null)
+      .filter((x) => x.qty <= Math.max(0, x.item.qty - (x.item.refundedQty || 0) - 1e-9));
+    if (selected.length === 0) return;
+    const refundAmount = selected.reduce((s, x) => s + x.amount, 0);
+    const cust = receipt.customerId ? customersRef.current.find((c) => c.id === receipt.customerId) ?? null : null;
+    const items: RefundItem[] = selected.map((x) => ({
+      productId: x.item.productId,
+      name: x.item.name,
+      qty: x.qty,
+      byWeight: x.item.byWeight,
+      amount: x.amount,
+    }));
+    const refund: Refund = {
+      id: newId("ref"),
+      storeId: store.id,
+      receiptId: receipt.id,
+      receiptNumber: receipt.number,
+      createdAt: new Date().toISOString(),
+      staffId: staff.id,
+      staffName: staff.name,
+      customerId: receipt.customerId,
+      customerName: receipt.customerName,
+      items,
+      amount: refundAmount,
+      method,
+    };
+    const itemsAfter = receipt.items.map((it, i) =>
+      picks[i] ? { ...it, refundedQty: round2((it.refundedQty || 0) + picks[i]) } : it,
+    );
+    const receiptAfter: Receipt = { ...receipt, items: itemsAfter, refundedTotal: receipt.refundedTotal + refundAmount };
+    const customerAfter: Customer | null =
+      method === "points" && cust ? { ...cust, points: round2(cust.points + refundAmount / 100) } : null;
+
+    await backend.saveRefund(refund);
+    await backend.saveReceipt(receiptAfter);
+    if (customerAfter) await backend.saveCustomer(customerAfter);
+
+    setRefunds((l) => [refund, ...l]);
+    setReceipts((l) => l.map((r) => (r.id === receiptAfter.id ? receiptAfter : r)));
+    if (customerAfter) setCustomers((l) => l.map((c) => (c.id === customerAfter.id ? customerAfter : c)));
+    setDoneReceipt(receiptAfter);
+    toast(`Zwrot ${fmtPln(refundAmount)} zapisany.`);
   }
 
   /* ------------------------------ płatność ------------------------------ */
@@ -324,6 +510,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     linesRef.current = [];
     setLines([]);
     setApplied([]);
+    setPromoOff(new Set());
     setCustomerId(null);
     setShowPayment(false);
     setDoneReceipt(receipt);
@@ -332,12 +519,14 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   const totalQty = lines.reduce((s, l) => s + (l.byWeight ? 0 : l.qty), 0);
   const legacyDiscount = totals.discountTotal - totals.promotionDiscount;
+  const pointsCustomer = pointsFor ? customers.find((c) => c.id === pointsFor.id) ?? pointsFor : null;
+  const doneReceiptCustomer = doneReceipt?.customerId ? customers.find((c) => c.id === doneReceipt.customerId) ?? null : null;
 
   /* ------------------------------ widok ------------------------------ */
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row-reverse">
-      {/* PRAWA (na iPadzie w poziomie): produkty, kategorie, ilości, wyszukiwanie, skaner */}
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+      {/* LEWA (na iPadzie w poziomie, większa część): produkty, kategorie, ilości, wyszukiwanie, skaner */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {/* pasek narzędzi */}
         <div className="flex flex-wrap items-center gap-2">
@@ -487,7 +676,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               ) : null}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
                 {visibleProducts.slice(0, limit).map((p) => (
-                  <ProductTile key={p.id} product={p} qty={qty} promo={tilePromo(p, promotions, qty)} onTap={() => tapProduct(p)} />
+                  <ProductTile key={p.id} product={p} qty={qty} promo={tilePromo(p, effectivePromos, qty)} onTap={() => tapProduct(p)} />
                 ))}
               </div>
               {visibleProducts.length > limit ? (
@@ -502,8 +691,9 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         </div>
       </section>
 
-      {/* LEWA (na iPadzie w poziomie, ok. 1/3 szerokości): paragon / koszyk */}
-      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:max-h-full lg:w-[33%] lg:min-w-[300px] lg:max-w-[440px]">
+      {/* PRAWA (na iPadzie w poziomie, ok. 1/3 szerokości): paragon / koszyk.
+          W pionie (telefon): stała wysokość, lista pozycji przewija się w środku – produkty są zawsze widoczne. */}
+      <aside className="flex h-[52%] w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:h-auto lg:max-h-full lg:w-[33%] lg:min-w-[300px] lg:max-w-[440px]">
         <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
           <div className="flex items-center gap-2">
             <ShoppingCart className="h-5 w-5 text-emerald-600" />
@@ -524,16 +714,23 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
         {customer ? (
           <div className="flex items-center justify-between gap-2 bg-emerald-50/70 px-5 py-2 text-sm text-emerald-900">
-            <span>
+            <span className="min-w-0 truncate">
               Karta <b className="font-mono">{customer.number}</b> · saldo <b>{customer.points.toFixed(2).replace(".", ",")} pkt</b>
             </span>
-            <button onClick={() => setShowCustomer(true)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
-              zmień
-            </button>
+            <span className="flex shrink-0 items-center gap-3">
+              {canCustom ? (
+                <button onClick={() => setPointsFor(customer)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
+                  punkty
+                </button>
+              ) : null}
+              <button onClick={() => setShowCustomer(true)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
+                zmień
+              </button>
+            </span>
           </div>
         ) : null}
 
-        <div className="min-h-[140px] flex-1 overflow-y-auto px-3 py-2 lg:min-h-0">
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
           {lines.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-10 text-center text-slate-400">
               <ShoppingCart className="h-10 w-10 text-slate-300" />
@@ -559,6 +756,17 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         </div>
 
         <div className="border-t border-slate-100 px-5 py-4">
+          {elevated ? (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-violet-50 px-3 py-2.5 text-sm text-violet-900 ring-1 ring-violet-200">
+              <span className="flex min-w-0 items-center gap-2 font-semibold">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span className="truncate">Menedżer: {elevated.name}</span>
+              </span>
+              <button onClick={endElevation} className="shrink-0 cursor-pointer text-xs font-bold text-violet-700 hover:underline">
+                Zakończ
+              </button>
+            </div>
+          ) : null}
           {totals.appliedPromotions.length > 0 ? (
             <div className="mb-3 rounded-2xl bg-amber-50/80 px-3 py-2.5 ring-1 ring-amber-200/70">
               <div className="mb-1.5 flex flex-wrap gap-1.5">
@@ -570,7 +778,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                 ))}
               </div>
               <div className="text-[11px] leading-snug text-amber-900/80">
-                Łączenie: 1 promocja na artykuł (największa), procenty z karty i progu się sumują (maks. 100%), kwoty schodzą na końcu.
+                Łączenie: 1 promocja na artykuł (największa; „kup N, kolejna taniej” liczy pełne grupy N+1 szt.), procenty z karty i progu się sumują (maks. 100%), kwoty schodzą na końcu, na końcu rabaty ręczne.
               </div>
             </div>
           ) : null}
@@ -618,6 +826,11 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               <UserRound className="h-4 w-4" /> Klient
             </Btn>
           </div>
+          {needsElevation && !elevated ? (
+            <Btn variant="dark" className="mt-2 w-full" onClick={() => openManagerLogin("cart")}>
+              <KeyRound className="h-4 w-4" /> Logowanie menedżera
+            </Btn>
+          ) : null}
           <Btn size="xl" className="mt-2 w-full" disabled={lines.length === 0} onClick={() => setShowPayment(true)}>
             Do płatności <ArrowRight className="h-5 w-5" />
           </Btn>
@@ -663,6 +876,9 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           applied={applied}
           subtotal={subtotalNow}
           canCustom={canCustom}
+          promotions={promotions.filter((p) => p.active)}
+          disabledPromos={promoOff}
+          onTogglePromo={togglePromoForReceipt}
           onApply={applyDiscount}
           onRemove={(key) => setApplied((p) => p.filter((a) => a.key !== key))}
           onAddCustom={addCustomDiscount}
@@ -686,7 +902,55 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           store={store}
           title="Zapłacono! Paragon gotowy"
           subtitle={`Reszta: ${fmtPln(doneReceipt.change)}${doneReceipt.customerId ? ` · punkty +${doneReceipt.pointsEarned.toFixed(2).replace(".", ",")}` : ""}`}
-          onClose={() => setDoneReceipt(null)}
+          onClose={closeReceipt}
+        >
+          <ReceiptActionsPanel
+            receipt={doneReceipt}
+            customer={doneReceiptCustomer}
+            canAct={canCustom}
+            elevatedName={elevated?.name ?? null}
+            onManagerLogin={() => openManagerLogin("receipt")}
+            onRefund={refundFromReceipt}
+            onEditPoints={() => {
+              if (doneReceiptCustomer) setPointsFor(doneReceiptCustomer);
+            }}
+          />
+        </ReceiptModal>
+      ) : null}
+
+      {managerLogin ? (
+        <ManagerLoginModal
+          mode={managerLogin}
+          scannerConnected={scannerConnected}
+          scannerCode={scannerCode}
+          oneTimeScanner={oneTimeScanner}
+          onStartOneTimeScanner={startOneTimeScanner}
+          onOpenScanner={openScanner}
+          onCamera={() => setManagerCamera(true)}
+          onSubmit={submitManagerCode}
+          onClose={closeManagerLogin}
+        />
+      ) : null}
+
+      {managerCamera ? (
+        <CameraModal
+          open
+          onClose={() => setManagerCamera(false)}
+          title="Skanuj kartę menedżera"
+          subtitle="Skieruj kamerę na kod kreskowy karty menedżera lub właściciela."
+          onDetected={(code) => {
+            setManagerCamera(false);
+            if (!submitManagerCode(code)) showFlash(false, "To nie jest karta menedżera ani właściciela.");
+          }}
+        />
+      ) : null}
+
+      {pointsCustomer ? (
+        <PointsModal
+          key={pointsCustomer.id}
+          customer={pointsCustomer}
+          onSave={(pts) => saveCustomerPoints(pointsCustomer, pts)}
+          onClose={() => setPointsFor(null)}
         />
       ) : null}
 
@@ -697,7 +961,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           connected={scannerConnected}
           acks={scannerAcks}
           onClose={closeScanner}
-          onUnpair={unpairScanner}
+          onUnpair={() => unpairScanner(true)}
         />
       ) : null}
     </div>

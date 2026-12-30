@@ -6,7 +6,8 @@ import { useMemo, useState } from "react";
 import { Alert, Badge, Btn, Field, Input, Modal, cx } from "@/components/ui";
 import { appliedFromDiscount } from "@/lib/cart";
 import { fmtPln, fmtPlnPlain, fmtPoints, parsePln, parseWeight } from "@/lib/money";
-import type { AppliedDiscount, Customer, Discount, Product } from "@/lib/types";
+import { promoKindShort } from "@/lib/promotions";
+import type { AppliedDiscount, Customer, Discount, Product, Promotion } from "@/lib/types";
 
 /* ------------------------------ WAGA ------------------------------ */
 
@@ -208,6 +209,9 @@ export function DiscountModal({
   applied,
   subtotal,
   canCustom,
+  promotions = [],
+  disabledPromos,
+  onTogglePromo,
   onApply,
   onRemove,
   onAddCustom,
@@ -217,6 +221,10 @@ export function DiscountModal({
   applied: AppliedDiscount[];
   subtotal: number;
   canCustom: boolean;
+  /** Aktywne promocje sklepu – można je wyłączyć tylko na ten paragon (menedżer, właściciel, podniesione uprawnienia). */
+  promotions?: Promotion[];
+  disabledPromos?: Set<string>;
+  onTogglePromo?: (id: string) => void;
   onApply: (d: Discount) => void;
   onRemove: (key: string) => void;
   onAddCustom: (name: string, type: "percent" | "amount", value: number) => void;
@@ -248,8 +256,47 @@ export function DiscountModal({
   }
 
   return (
-    <Modal open onClose={onClose} title="Rabaty" subtitle={`Wartość koszyka przed rabatami: ${fmtPln(subtotal)}`}>
+    <Modal open onClose={onClose} title="Rabaty i promocje" subtitle={`Wartość koszyka przed rabatami: ${fmtPln(subtotal)}`}>
       <div className="flex flex-col gap-5">
+        {canCustom && promotions.length > 0 && onTogglePromo ? (
+          <div>
+            <div className="mb-2 text-sm font-semibold text-slate-700">Promocje sklepu – tylko ten paragon</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {promotions.map((p) => {
+                const off = disabledPromos?.has(p.id) ?? false;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onTogglePromo(p.id)}
+                    className={cx(
+                      "flex cursor-pointer items-center justify-between gap-3 rounded-2xl border-2 p-3 text-left transition active:scale-[0.98]",
+                      off ? "border-slate-200 bg-slate-50" : "border-violet-400 bg-violet-50",
+                    )}
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-bold text-slate-900">{p.name}</span>
+                      <span className="text-xs font-medium text-slate-500">
+                        {promoKindShort(p.kind)} · {off ? "wyłączona dla tego paragonu" : "nalicza się"}
+                      </span>
+                    </span>
+                    <span
+                      className={cx(
+                        "grid h-8 w-8 shrink-0 place-items-center rounded-full text-white",
+                        off ? "bg-slate-300" : "bg-violet-600",
+                      )}
+                    >
+                      {off ? <Plus className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              Zmiana działa tylko na ten paragon – promocje w sklepie zostają bez zmian.
+            </p>
+          </div>
+        ) : null}
         {applied.length > 0 ? (
           <div>
             <div className="mb-2 text-sm font-semibold text-slate-700">Naliczone rabaty</div>
@@ -311,7 +358,7 @@ export function DiscountModal({
 
         {canCustom ? (
           <form onSubmit={addCustom} className="rounded-2xl border border-dashed border-slate-300 p-4">
-            <div className="mb-3 text-sm font-semibold text-slate-700">Rabat niestandardowy (menedżer i właściciel)</div>
+            <div className="mb-3 text-sm font-semibold text-slate-700">Rabat niestandardowy (menedżer, właściciel albo podniesione uprawnienia – tylko ten paragon)</div>
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex rounded-xl bg-slate-100 p-1">
                 {(["percent", "amount"] as const).map((t) => (
@@ -345,7 +392,7 @@ export function DiscountModal({
             {error ? <div className="mt-2"><Alert tone="error">{error}</Alert></div> : null}
           </form>
         ) : (
-          <p className="text-xs text-slate-500">Rabat niestandardowy (dowolny procent lub kwota) może dodać tylko menedżer lub właściciel.</p>
+          <p className="text-xs text-slate-500">Rabat niestandardowy (dowolny procent lub kwota) może dodać menedżer, właściciel albo kasjer po podniesieniu uprawnień kartą menedżera. Działa tylko na ten paragon.</p>
         )}
       </div>
     </Modal>

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Alert, Badge, Btn, Card, Field, Input, Modal, cx } from "@/components/ui";
 import { hashSecret } from "@/lib/hash";
 import { newId } from "@/lib/ids";
+import { isManagerRole, makeManagerCardCode, managerCardCode, staffWithCards } from "@/lib/staff-card";
 import { ROLE_DESCRIPTION, ROLE_LABEL, type Role, type Staff } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
@@ -67,7 +68,9 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
         setError("W sklepie musi zostać przynajmniej jeden właściciel.");
         return;
       }
-      const next: Staff = { ...prev, name, role: form.role, pinHash: form.pin ? hashSecret(form.pin) : prev.pinHash };
+      let cardCode = prev.cardCode ?? null;
+      if (isManagerRole(form.role)) cardCode = prev.cardCode || managerCardCode(prev);
+      const next: Staff = { ...prev, name, role: form.role, pinHash: form.pin ? hashSecret(form.pin) : prev.pinHash, cardCode };
       setSaving(true);
       try {
         await backend.saveStaff(next);
@@ -89,6 +92,9 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
       setError("Ten PIN jest już używany przez inną osobę. Wybierz inny.");
       return;
     }
+    const cardCode = isManagerRole(form.role)
+      ? makeManagerCardCode(staffWithCards(staffList).map((x) => x.code))
+      : null;
     const created: Staff = {
       id: newId("stf"),
       storeId: store.id,
@@ -96,6 +102,7 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
       role: form.role,
       pinHash: hashSecret(form.pin),
       createdAt: new Date().toISOString(),
+      cardCode,
     };
     setSaving(true);
     try {
@@ -157,6 +164,11 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
                 </div>
                 <Badge color={ROLE_BADGE[s.role]} className="mt-1">{ROLE_LABEL[s.role]}</Badge>
                 <p className="mt-1.5 text-xs leading-snug text-slate-500">{ROLE_DESCRIPTION[s.role]}</p>
+                {isManagerRole(s.role) ? (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Kod karty uprawnień: <b className="font-mono text-slate-700">{managerCardCode(s)}</b> (wydruk w zakładce Karty)
+                  </p>
+                ) : null}
               </div>
             </div>
             <div className="flex shrink-0 flex-col gap-1.5">

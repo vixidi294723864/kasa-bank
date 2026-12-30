@@ -1,13 +1,14 @@
 "use client";
 
-// Karty lojalnościowe do wydruku (Word .docx): arkusz wszystkich klientów albo pojedyncza karta.
-import { CreditCard, Download, FileText, Search, Users } from "lucide-react";
+// Karty do wydruku (Word .docx): lojalnościowe klientów oraz karty menedżerów i właścicieli (podnoszenie uprawnień).
+import { CreditCard, Download, FileText, Search, ShieldCheck, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Badge, Btn, Card, EmptyState, Input, Spinner } from "@/components/ui";
 import { code128Bars } from "@/lib/barcode";
-import { downloadBlob, generateCardsDocx, safeFileName } from "@/lib/cards";
+import { downloadBlob, generateCardsDocx, generateStaffCardsDocx, safeFileName } from "@/lib/cards";
 import { fmtPoints } from "@/lib/money";
-import type { Customer } from "@/lib/types";
+import { managerCardCode } from "@/lib/staff-card";
+import { ROLE_LABEL, type Customer, type Staff } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
 /** Podgląd kodu kreskowego Code 128 (SVG). */
@@ -23,7 +24,7 @@ function BarcodeSvg({ value, height = 56 }: { value: string; height?: number }) 
 }
 
 export function CardsPanel({ pos }: { pos: PosCtx }) {
-  const { store, customers, toast } = pos;
+  const { store, customers, staffList, toast } = pos;
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -35,6 +36,16 @@ export function CardsPanel({ pos }: { pos: PosCtx }) {
       .filter((c) => !q || c.number.includes(q) || `${c.firstName} ${c.lastName}`.toLowerCase().includes(q))
       .sort((a, b) => a.lastName.localeCompare(b.lastName, "pl"));
   }, [customers, query]);
+
+  // Karty menedżerów i właścicieli (osobne od kart klientów).
+  const staffCards = useMemo(
+    () =>
+      [...staffList]
+        .filter((s) => s.role === "owner" || s.role === "manager")
+        .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name, "pl") : a.role === "owner" ? -1 : 1))
+        .map((s) => ({ staff: s, code: managerCardCode(s) })),
+    [staffList],
+  );
 
   const preview: Customer | null = list[0] ?? null;
 
@@ -73,6 +84,35 @@ export function CardsPanel({ pos }: { pos: PosCtx }) {
       const blob = await generateCardsDocx([c], store.name, true);
       downloadBlob(blob, `karta-${safeFileName(c.lastName)}-${c.number}.docx`);
       toast(`Wygenerowano kartę dla: ${c.firstName} ${c.lastName}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Nie udało się wygenerować pliku Word.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function generateAllStaff() {
+    if (staffCards.length === 0) return;
+    setBusy("staff-all");
+    setError("");
+    try {
+      const blob = await generateStaffCardsDocx(staffCards.map((x) => x.staff), store.name, false);
+      downloadBlob(blob, `karty-menedzerow-${safeFileName(store.name)}.docx`);
+      toast(`Wygenerowano arkusz z ${staffCards.length} kartami menedżerów.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Nie udało się wygenerować pliku Word.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function generateOneStaff(s: Staff) {
+    setBusy(`staff-${s.id}`);
+    setError("");
+    try {
+      const blob = await generateStaffCardsDocx([s], store.name, true);
+      downloadBlob(blob, `karta-menedzera-${safeFileName(s.name)}-${managerCardCode(s)}.docx`);
+      toast(`Wygenerowano kartę menedżera dla: ${s.name}.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Nie udało się wygenerować pliku Word.");
     } finally {
@@ -158,9 +198,54 @@ export function CardsPanel({ pos }: { pos: PosCtx }) {
               <li>Kliknij „Arkusz wszystkich klientów” albo „Pojedyncza karta”.</li>
               <li>Otwórz pobrany plik .docx w Wordzie lub LibreOffice Writer.</li>
               <li>Wydrukuj na papierze A4 (bez skalowania) i wytnij karty po odstępach.</li>
+              <li>Karty menedżerów i właścicieli drukuje się tak samo – przyciskami w sekcji poniżej.</li>
             </ol>
           </Card>
         </div>
+      </div>
+
+      {/* Karty menedżerów i właścicieli – podnoszenie uprawnień na jeden paragon */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-xl font-extrabold text-slate-900">
+              <ShieldCheck className="h-5 w-5 text-violet-600" /> Karty menedżerów i właścicieli
+            </h2>
+            <p className="text-sm text-slate-500">
+              Osobne karty z kodem kreskowym (9 cyfr, zaczyna się od 8). Kasjer skanuje taką kartę przy kasie (albo wpisuje kod ręcznie), aby na jeden paragon zrobić zwrot po zapłacie, zmienić punkty klienta albo dać rabat niestandardowy.
+            </p>
+          </div>
+          <Btn onClick={generateAllStaff} disabled={busy !== null || staffCards.length === 0}>
+            {busy === "staff-all" ? <Spinner /> : <FileText className="h-5 w-5" />} Arkusz kart menedżerów ({staffCards.length})
+          </Btn>
+        </div>
+        {staffCards.length === 0 ? (
+          <Card>
+            <EmptyState icon={<ShieldCheck className="h-10 w-10" />} title="Brak menedżerów" text="Właściciel dodaje pracowników w zakładce Pracownicy." />
+          </Card>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {staffCards.map(({ staff: s, code }) => (
+              <Card key={s.id} className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate font-bold text-slate-900">{s.name}</div>
+                    <Badge color={s.role === "owner" ? "amber" : "violet"} className="mt-1">
+                      {ROLE_LABEL[s.role]}
+                    </Badge>
+                  </div>
+                  <Btn size="sm" variant="secondary" onClick={() => void generateOneStaff(s)} disabled={busy !== null}>
+                    {busy === `staff-${s.id}` ? <Spinner className="h-4 w-4" /> : <Download className="h-4 w-4" />} Pobierz kartę
+                  </Btn>
+                </div>
+                <div className="rounded-2xl bg-slate-50 p-3">
+                  <BarcodeSvg value={code} height={44} />
+                  <div className="mt-1 text-center font-mono text-sm font-bold tracking-wider text-slate-800">{code}</div>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

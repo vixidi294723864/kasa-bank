@@ -9,7 +9,7 @@ export type ScanMessage =
   | { type: "hello"; from: "phone" }
   | { type: "state"; from: "pos"; storeName: string; staffName: string; qty: number }
   | { type: "scan"; from: "phone"; code: string; qty: number }
-  | { type: "ack"; from: "pos"; ok: boolean; kind: "product" | "customer" | "unknown"; text: string; qty?: number }
+  | { type: "ack"; from: "pos"; ok: boolean; kind: "product" | "customer" | "manager" | "unknown"; text: string; qty?: number }
   | { type: "bye"; from: "phone" | "pos" };
 
 export interface ScanLink {

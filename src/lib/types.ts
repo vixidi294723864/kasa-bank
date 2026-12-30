@@ -49,6 +49,8 @@ export interface Staff {
   role: Role;
   pinHash: string;
   createdAt: string;
+  /** Kod kreskowy karty menedżera/właściciela (9 cyfr, zaczyna się od 8). Ma go tylko właściciel i menedżer. */
+  cardCode?: string | null;
 }
 
 export interface Category {
@@ -85,11 +87,22 @@ export interface Discount {
 
 export type PromotionKind = "product" | "cart" | "loyalty";
 export type PromotionScope = "all" | "product" | "category" | "category_except";
-export type PromotionDiscountType = "percent" | "amount" | "amount_per_unit" | "bundle_price";
+export type PromotionDiscountType =
+  | "percent"
+  | "amount"
+  | "amount_per_unit"
+  | "bundle_price"
+  /** Promocja „kup N, kolejna taniej” – dodatkowa (N+1) sztuka: gratis, za 1 grosz, procent taniej, za stałą cenę albo kwota taniej. */
+  | "next_free"
+  | "next_penny"
+  | "next_percent"
+  | "next_price"
+  | "next_amount";
 
 /**
  * Promocja sklepu (zakładka „Promocje” dla menedżera i właściciela).
- * - product: na artykuł (percent / amount_per_unit / bundle_price),
+ * - product: na artykuł (percent / amount_per_unit / bundle_price) albo „kup N, kolejna taniej”
+ *   (next_free / next_penny / next_percent / next_price / next_amount; minQty = N, pełna grupa ma N+1 szt.),
  * - cart: próg kwotowy koszyka (percent / amount), zakres: wszystkie / kategoria / wszystkie oprócz kategorii,
  * - loyalty: z kartą lojalnościową (percent / amount), zakres: cały koszyk / produkt / kategoria.
  */

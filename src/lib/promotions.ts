@@ -11,6 +11,23 @@ export function productPromoDiscount(
 ): number {
   if (!p.active || p.kind !== "product") return 0;
   if (base <= 0 || line.qty <= 0) return 0;
+  // „Kup N, kolejna taniej”: pełne grupy po N+1 sztuk, rabat na dodatkowej (najtańszej) sztuce.
+  if (p.discountType.startsWith("next_")) {
+    if (line.byWeight) return 0;
+    const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
+    const groups = Math.floor((line.qty + 1e-9) / (n + 1));
+    if (groups < 1) return 0;
+    const unit = line.unitPrice;
+    const v = Math.max(0, Number(p.value) || 0);
+    let saving = 0;
+    if (p.discountType === "next_free") saving = unit;
+    else if (p.discountType === "next_penny") saving = Math.max(0, unit - 1);
+    else if (p.discountType === "next_percent") saving = Math.round((unit * Math.min(100, v)) / 100);
+    else if (p.discountType === "next_price") saving = Math.max(0, unit - Math.round(v));
+    else saving = Math.min(unit, Math.round(v));
+    if (saving <= 0) return 0;
+    return Math.min(base, Math.round(saving * groups));
+  }
   const minQty = Math.max(1, Number(p.minQty ?? 1) || 1);
   if (p.mode === "quantity" && line.qty + 1e-9 < minQty) return 0;
   const v = Math.max(0, Number(p.value) || 0);
@@ -53,6 +70,20 @@ export function promoDescription(p: Promotion, products: Product[], categories: 
   })();
 
   if (p.kind === "product") {
+    if (p.discountType.startsWith("next_")) {
+      const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
+      const extra =
+        p.discountType === "next_free"
+          ? "gratis"
+          : p.discountType === "next_penny"
+            ? "za 1 grosz"
+            : p.discountType === "next_percent"
+              ? `taniej o ${Math.min(100, Math.max(0, p.value))}%`
+              : p.discountType === "next_price"
+                ? `za ${fmtPln(Math.max(0, p.value))}`
+                : `taniej o ${fmtPln(Math.max(0, p.value))}`;
+      return `${productName(p.productId)}: kup ${n}, kolejna ${extra}`;
+    }
     const when = p.mode === "quantity" ? `od ${Math.max(1, p.minQty ?? 1)} szt.` : "zawsze";
     return `${productName(p.productId)}: ${when}, ${valueText}`;
   }
@@ -73,21 +104,52 @@ export function tilePromo(
   let best: { badge: string; newPrice?: number } | null = null;
 
   for (const p of own) {
-    const short = (() => {
-      if (p.discountType === "percent") return `−${Math.max(0, Math.min(100, p.value))}%`;
-      if (p.discountType === "amount_per_unit") return `−${fmtPln(p.value)}/szt.`;
-      return `${Math.max(1, p.minQty ?? 1)} za ${fmtPln(p.value)}`;
-    })();
-    const when = p.mode === "quantity" && p.discountType !== "bundle_price" ? ` od ${Math.max(1, p.minQty ?? 1)} szt.` : "";
-    const applicable = !(p.mode === "quantity") || qty + 1e-9 >= Math.max(1, p.minQty ?? 1);
+    let short: string;
+    let when = "";
+    let applicable = true;
     let newPrice: number | undefined;
-    if (applicable) {
-      if (p.discountType === "percent") newPrice = Math.round((product.price * (100 - Math.min(100, Math.max(0, p.value)))) / 100);
-      else if (p.discountType === "amount_per_unit") newPrice = Math.max(0, product.price - Math.max(0, Math.round(p.value)));
-      else if (p.discountType === "bundle_price" && !product.byWeight) {
-        const n = Math.max(1, p.minQty ?? 1);
-        const perUnit = p.value / n;
-        if (perUnit < product.price) newPrice = Math.round(perUnit);
+    if (p.discountType.startsWith("next_")) {
+      const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
+      const group = n + 1;
+      const v = Math.max(0, Number(p.value) || 0);
+      const extra =
+        p.discountType === "next_free"
+          ? 0
+          : p.discountType === "next_penny"
+            ? 1
+            : p.discountType === "next_percent"
+              ? Math.round((product.price * (100 - Math.min(100, v))) / 100)
+              : p.discountType === "next_price"
+                ? Math.round(v)
+                : Math.max(0, product.price - Math.round(v));
+      short =
+        p.discountType === "next_free"
+          ? `${n}+1 gratis`
+          : p.discountType === "next_penny"
+            ? `${n}+1 za 1 gr`
+            : p.discountType === "next_percent"
+              ? `${n}+1 −${Math.min(100, v)}%`
+              : p.discountType === "next_price"
+                ? `${n}+1 za ${fmtPln(v)}`
+                : `${n}+1 −${fmtPln(v)}`;
+      applicable = !product.byWeight && qty + 1e-9 >= group;
+      if (applicable && extra < product.price) newPrice = Math.round((n * product.price + extra) / group);
+    } else {
+      short = (() => {
+        if (p.discountType === "percent") return `−${Math.max(0, Math.min(100, p.value))}%`;
+        if (p.discountType === "amount_per_unit") return `−${fmtPln(p.value)}/szt.`;
+        return `${Math.max(1, p.minQty ?? 1)} za ${fmtPln(p.value)}`;
+      })();
+      when = p.mode === "quantity" && p.discountType !== "bundle_price" ? ` od ${Math.max(1, p.minQty ?? 1)} szt.` : "";
+      applicable = !(p.mode === "quantity") || qty + 1e-9 >= Math.max(1, p.minQty ?? 1);
+      if (applicable) {
+        if (p.discountType === "percent") newPrice = Math.round((product.price * (100 - Math.min(100, Math.max(0, p.value)))) / 100);
+        else if (p.discountType === "amount_per_unit") newPrice = Math.max(0, product.price - Math.max(0, Math.round(p.value)));
+        else if (p.discountType === "bundle_price" && !product.byWeight) {
+          const n = Math.max(1, p.minQty ?? 1);
+          const perUnit = p.value / n;
+          if (perUnit < product.price) newPrice = Math.round(perUnit);
+        }
       }
     }
     const candidate = { badge: `${short}${when}`, newPrice };

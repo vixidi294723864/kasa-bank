@@ -3,6 +3,7 @@ import type { Backend } from "./backend";
 import { DEMO_CUSTOMERS, DEMO_DISCOUNTS, DEMO_STAFF, type SeedCategory, type SeedProduct } from "./seed";
 import { hashSecret } from "./hash";
 import { newId } from "./ids";
+import { isManagerRole, makeManagerCardCode } from "./staff-card";
 import seedCatalog from "@/data/seed-catalog.json";
 import type { Category, Customer, Discount, Product, Staff, Store, VatRate } from "./types";
 
@@ -84,14 +85,20 @@ export async function seedStoreContent(backend: Backend, storeId: string, fullCa
   }
   const discounts: Discount[] = DEMO_DISCOUNTS.map((d) => ({ id: newId("dsc"), storeId, ...d }));
   await backend.saveDiscounts(discounts);
-  const staff: Staff[] = DEMO_STAFF.map((s) => ({
-    id: newId("stf"),
-    storeId,
-    name: s.name,
-    role: s.role,
-    pinHash: hashSecret(s.pin),
-    createdAt: new Date().toISOString(),
-  }));
+  const usedCodes: string[] = [];
+  const staff: Staff[] = DEMO_STAFF.map((s) => {
+    const cardCode = isManagerRole(s.role) ? makeManagerCardCode(usedCodes) : null;
+    if (cardCode) usedCodes.push(cardCode);
+    return {
+      id: newId("stf"),
+      storeId,
+      name: s.name,
+      role: s.role,
+      pinHash: hashSecret(s.pin),
+      createdAt: new Date().toISOString(),
+      cardCode,
+    };
+  });
   await backend.saveStaffBatch?.(staff);
   if (!backend.saveStaffBatch) for (const s of staff) await backend.saveStaff(s);
   const customers: Customer[] = DEMO_CUSTOMERS.map((c) => ({

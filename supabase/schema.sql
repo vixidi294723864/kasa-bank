@@ -37,8 +37,11 @@ create table if not exists staff (
   name text not null,
   role text not null check (role in ('owner', 'manager', 'seller', 'viewer')),
   pin_hash text not null,
+  card_code text,
   created_at timestamptz not null default now()
 );
+-- Kod karty menedżera/właściciela (9 cyfr, zaczyna się od 8). Dla istniejących baz:
+alter table staff add column if not exists card_code text;
 create index if not exists staff_store_idx on staff (store_id);
 
 -- Kategorie produktów
@@ -80,6 +83,8 @@ create table if not exists discounts (
 create index if not exists discounts_store_idx on discounts (store_id);
 
 -- Promocje sklepu (zakładka „Promocje”: na artykuł, na zakupy, z kartą lojalnościową)
+-- discount_type: percent | amount | amount_per_unit | bundle_price | next_free | next_penny | next_percent | next_price | next_amount
+-- (next_* to promocja „kup N, kolejna taniej”; min_qty = N, pełna grupa ma N+1 szt.)
 create table if not exists promotions (
   id text primary key,
   store_id text not null references stores (id) on delete cascade,
@@ -202,11 +207,11 @@ values (
 on conflict (id) do nothing;
 
 -- Sklep demo – pracownicy (właściciel 0000, menedżer 1111, sprzedawca 2222, podgląd raportów 3333)
-insert into staff (id, store_id, name, role, pin_hash) values
-  ('staff_owner',   'store_demo', 'Anna Kowalska',     'owner',   '553a0111279787b87d96c74f63a27980e97f3136d536e37bd804bef27d90a472'),
-  ('staff_manager', 'store_demo', 'Marek Nowak',       'manager', '5d4552c891021a0f412734a1e7e0e37e471b824004d68e6e0112216044a9f87d'),
-  ('staff_seller',  'store_demo', 'Kasia Wiśniewska',  'seller',  '637c2cb42eca9b8e880f3498d4fd3c9910e1c8f11d5d1268f174adafd0d79adb'),
-  ('staff_viewer',  'store_demo', 'Piotr Zieliński',   'viewer',  '9e5e0a231ab8fa5e93d047f2e39a86d4fe9eae82876d69e491bd748a6e5092a8')
+insert into staff (id, store_id, name, role, pin_hash, card_code) values
+  ('staff_owner',   'store_demo', 'Anna Kowalska',     'owner',   '553a0111279787b87d96c74f63a27980e97f3136d536e37bd804bef27d90a472', null),
+  ('staff_manager', 'store_demo', 'Marek Nowak',       'manager', '5d4552c891021a0f412734a1e7e0e37e471b824004d68e6e0112216044a9f87d', null),
+  ('staff_seller',  'store_demo', 'Kasia Wiśniewska',  'seller',  '637c2cb42eca9b8e880f3498d4fd3c9910e1c8f11d5d1268f174adafd0d79adb', null),
+  ('staff_viewer',  'store_demo', 'Piotr Zieliński',   'viewer',  '9e5e0a231ab8fa5e93d047f2e39a86d4fe9eae82876d69e491bd748a6e5092a8', null)
 on conflict (id) do nothing;
 
 -- Sklep demo – rabaty

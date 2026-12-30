@@ -151,7 +151,7 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
         </nav>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 sm:p-4 lg:overflow-hidden">
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4">
         {tab === "sprzedaz" ? <SaleTab pos={ctx} /> : null}
         {tab !== "sprzedaz" ? (
           <div className="mx-auto min-h-0 w-full max-w-6xl flex-1 overflow-y-auto pb-6">
