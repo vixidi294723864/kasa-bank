@@ -16,7 +16,7 @@ import {
 import { useMemo, useState } from "react";
 import { CameraModal } from "@/components/CameraModal";
 import { Alert, Badge, Btn, Card, EmptyState, Input, cx } from "@/components/ui";
-import { canRefundReceipt, refundableQty, refundLineValue } from "@/lib/cart";
+import { canRefundReceipt, computeReceiptRefund, refundableQty, roundQty } from "@/lib/cart";
 import { newId } from "@/lib/ids";
 import { fmtDateTime, fmtPln, fmtPoints, fmtQty, round2 } from "@/lib/money";
 import type { Customer, Receipt, Refund, RefundItem } from "@/lib/types";
@@ -131,20 +131,13 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
     setPick(all);
   }
 
-  const selected = useMemo(() => {
-    if (!receipt) return [] as { index: number; qty: number; amount: number; item: Receipt["items"][number] }[];
-    return Object.entries(pick)
-      .map(([k, qty]) => {
-        const index = Number(k);
-        const item = receipt.items[index];
-        if (!item || qty <= 0) return null;
-        const already = item.refundedQty || 0;
-        return { index, qty, amount: refundLineValue(item, already, qty), item };
-      })
-      .filter((x): x is { index: number; qty: number; amount: number; item: Receipt["items"][number] } => x !== null);
-  }, [pick, receipt]);
-
-  const refundAmount = selected.reduce((s, x) => s + x.amount, 0);
+  const refundCalc = useMemo(
+    () => (receipt ? computeReceiptRefund(receipt, pick) : { lines: [], total: 0, wholeReceipt: false }),
+    [pick, receipt],
+  );
+  const selected = refundCalc.lines;
+  const refundAmount = refundCalc.total;
+  const valueByIndex = useMemo(() => new Map(selected.map((s) => [s.index, s.amount])), [selected]);
   const pointsAfter = customer && method === "points" ? round2(customer.points + refundAmount / 100) : null;
 
   async function doRefund() {
@@ -178,9 +171,11 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
         amount: refundAmount,
         method,
       };
-      const itemsAfter = receipt.items.map((it, i) =>
-        pick[i] ? { ...it, refundedQty: round2((it.refundedQty || 0) + pick[i]) } : it,
-      );
+      const pickedByIndex = new Map(selected.map((s) => [s.index, s.qty]));
+      const itemsAfter = receipt.items.map((it, i) => {
+        const q = pickedByIndex.get(i);
+        return q ? { ...it, refundedQty: roundQty((it.refundedQty || 0) + q) } : it;
+      });
       const receiptAfter: Receipt = { ...receipt, items: itemsAfter, refundedTotal: receipt.refundedTotal + refundAmount };
       const customerAfter: Customer | null =
         method === "points" && customer ? { ...customer, points: round2(customer.points + refundAmount / 100) } : null;
@@ -344,6 +339,7 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-lg font-extrabold text-slate-900">Paragon nr {receipt.number}</span>
                   {receipt.refundedTotal > 0 ? <Badge color="rose">zwrócono już {fmtPln(receipt.refundedTotal)}</Badge> : null}
+                  {receipt.discountTotal > 0 ? <Badge color="amber">rabat {fmtPln(receipt.discountTotal)}</Badge> : null}
                 </div>
                 <div className="text-sm text-slate-500">
                   {fmtDateTime(receipt.createdAt)} · kasjer {receipt.staffName} · {receipt.payment === "cash" ? "gotówka" : "karta"} ·{" "}
@@ -371,19 +367,26 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
               </div>
             </div>
 
+            {receipt.discountTotal > 0 ? (
+              <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-900 ring-1 ring-amber-200/70">
+                Ten paragon ma rabat <b>{fmtPln(receipt.discountTotal)}</b>. Kwota zwrotu liczona jest od kwoty zapłaconej po rabatach (promocje artykułowe, karta, próg kwotowy,
+                rabaty ręczne). Zwrot całego paragonu oddaje dokładnie sumę zapłaconą.
+              </div>
+            ) : null}
+
             <ul className="mt-4 divide-y divide-slate-100">
               {receipt.items.map((it, i) => {
                 const max = refundableQty(it);
                 const qty = pick[i] ?? 0;
                 const disabled = max <= 0;
-                const value = qty > 0 ? refundLineValue(it, it.refundedQty || 0, qty) : 0;
+                const value = qty > 0 ? valueByIndex.get(i) ?? 0 : 0;
                 return (
                   <li key={i} className={cx("flex flex-wrap items-center gap-3 py-3", disabled && "opacity-45")}>
                     <div className="min-w-0 flex-1 basis-52">
                       <div className="font-semibold text-slate-900">{it.name}</div>
                       <div className="text-xs text-slate-500">
                         kupiono {fmtQty(it.qty, it.byWeight)} po {fmtPln(it.unitPrice)}
-                        {it.byWeight ? " / kg" : ""} · zapłacono {fmtPln(it.paidTotal)}
+                        {it.byWeight ? " / kg" : ""} · zapłacono po rabatach {fmtPln(it.paidTotal)}
                         {it.refundedQty > 0 ? ` · zwrócono ${fmtQty(it.refundedQty, it.byWeight)}` : ""}
                       </div>
                     </div>
@@ -476,8 +479,10 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                   <span>Wybrane pozycje</span>
                   <span>{selected.length}</span>
                 </div>
-                <div className="flex items-end justify-between">
-                  <span className="text-sm font-medium text-slate-300">Kwota zwrotu</span>
+                <div className="flex items-end justify-between gap-2">
+                  <span className="text-sm font-medium text-slate-300">
+                    Kwota zwrotu <span className="block text-xs font-normal text-slate-400">po rabatach{refundCalc.wholeReceipt ? ", cały paragon" : ""}</span>
+                  </span>
                   <span className="text-3xl font-extrabold tabular-nums">{fmtPln(refundAmount)}</span>
                 </div>
                 {method === "points" && customer ? (

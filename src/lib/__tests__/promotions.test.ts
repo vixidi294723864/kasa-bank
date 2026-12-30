@@ -301,6 +301,86 @@ describe("promocja „kup N, kolejna taniej” (N+1)", () => {
   });
 });
 
+describe("promocja „kup N + M” z dowolnym M (2+2, 3+3, 2+3, 4+2)", () => {
+  it("2+2 gratis: pełne grupy po 4 sztuki, dwie dodatkowe sztuki gratis", () => {
+    const p = promo({ productId: "p1", mode: "quantity", minQty: 2, extraQty: 2, discountType: "next_free", value: 0 });
+    expect(productPromoDiscount(p, line({ qty: 3 }), 900)).toBe(0);
+    expect(productPromoDiscount(p, line({ qty: 4 }), 1200)).toBe(600);
+    expect(productPromoDiscount(p, line({ qty: 7 }), 2100)).toBe(600); // 1 grupa (2+2) + 3 normalne
+    expect(productPromoDiscount(p, line({ qty: 8 }), 2400)).toBe(1200); // 2 grupy
+  });
+
+  it("3+3 gratis: 7 sztuk = 6 w grupie (3+3) i 1 normalna", () => {
+    const p = promo({ productId: "p1", mode: "quantity", minQty: 3, extraQty: 3, discountType: "next_free", value: 0 });
+    expect(productPromoDiscount(p, line({ qty: 5, unitPrice: 500 }), 2500)).toBe(0);
+    expect(productPromoDiscount(p, line({ qty: 6, unitPrice: 500 }), 3000)).toBe(1500);
+    expect(productPromoDiscount(p, line({ qty: 7, unitPrice: 500 }), 3500)).toBe(1500);
+    expect(productPromoDiscount(p, line({ qty: 12, unitPrice: 500 }), 6000)).toBe(3000);
+  });
+
+  it("2+3 za 1 grosz: trzy dodatkowe sztuki po 1 groszu", () => {
+    const p = promo({ productId: "p1", mode: "quantity", minQty: 2, extraQty: 3, discountType: "next_penny", value: 0 });
+    expect(productPromoDiscount(p, line({ qty: 4, unitPrice: 500 }), 2000)).toBe(0);
+    expect(productPromoDiscount(p, line({ qty: 5, unitPrice: 500 }), 2500)).toBe(1497); // 3 × (5,00 − 0,01)
+    expect(productPromoDiscount(p, line({ qty: 10, unitPrice: 500 }), 5000)).toBe(2994);
+  });
+
+  it("3+3 procent taniej, 2+2 za stałą cenę, 4+2 kwota taniej", () => {
+    const pct = promo({ productId: "p1", mode: "quantity", minQty: 3, extraQty: 3, discountType: "next_percent", value: 50 });
+    expect(productPromoDiscount(pct, line({ qty: 5, unitPrice: 400 }), 2000)).toBe(0);
+    expect(productPromoDiscount(pct, line({ qty: 6, unitPrice: 400 }), 2400)).toBe(600); // 3 × 2,00
+
+    const price = promo({ productId: "p1", mode: "quantity", minQty: 2, extraQty: 2, discountType: "next_price", value: 100 });
+    expect(productPromoDiscount(price, line({ qty: 4, unitPrice: 500 }), 2000)).toBe(800); // 2 × (5,00 − 1,00)
+    expect(productPromoDiscount(price, line({ qty: 7, unitPrice: 500 }), 3500)).toBe(800);
+
+    const amt = promo({ productId: "p1", mode: "quantity", minQty: 4, extraQty: 2, discountType: "next_amount", value: 150 });
+    expect(productPromoDiscount(amt, line({ qty: 5, unitPrice: 500 }), 2500)).toBe(0);
+    expect(productPromoDiscount(amt, line({ qty: 6, unitPrice: 500 }), 3000)).toBe(300); // 2 × 1,50
+    expect(productPromoDiscount(amt, line({ qty: 12, unitPrice: 500 }), 6000)).toBe(600);
+  });
+
+  it("w koszyku i paragonie: 3+3 gratis przy 7 sztukach oraz 2+2 gratis", () => {
+    const p = promo({ id: "n33", name: "Czekolada 3+3 gratis", productId: "p1", mode: "quantity", minQty: 3, extraQty: 3, discountType: "next_free", value: 0 });
+    const t = computeTotals([line({ productId: "p1", qty: 7, unitPrice: 300 })], [], [p]);
+    expect(t.subtotal).toBe(2100);
+    expect(t.promotionDiscount).toBe(900); // 3 darmowe sztuki z grupy 3+3
+    expect(t.total).toBe(1200);
+    expect(t.lines[0].paidTotal).toBe(1200);
+    expect(t.appliedPromotions).toEqual([{ id: "n33", name: "Czekolada 3+3 gratis", kind: "product", amount: 900 }]);
+
+    const p22 = promo({ id: "n22", name: "Czekolada 2+2 gratis", productId: "p1", mode: "quantity", minQty: 2, extraQty: 2, discountType: "next_free", value: 0 });
+    const t22 = computeTotals([line({ productId: "p1", qty: 5, unitPrice: 300 })], [], [p22]);
+    expect(t22.promotionDiscount).toBe(600); // 2 darmowe z grupy 2+2, 1 szt. normalna
+    expect(t22.total).toBe(900);
+  });
+
+  it("plakietka, opis i Przeceny dla N+M", () => {
+    const p = product({ id: "p1", price: 300 });
+    const deal = promo({ id: "n1", name: "3+3 gratis", productId: "p1", mode: "quantity", minQty: 3, extraQty: 3, discountType: "next_free", value: 0 });
+    const tile = tilePromo(p, [deal], 6);
+    expect(tile?.badge).toBe("3+3 gratis");
+    expect(tile?.newPrice).toBe(150); // 3 × 3,00 zł za 6 szt.
+    expect(tilePromo(p, [deal], 5)?.newPrice).toBeUndefined();
+    expect(promoDescription(deal, [p], [])).toBe("Czekolada: kup 3, kolejne 3 gratis");
+
+    const penny = promo({ id: "n2", name: "2+2 za 1 gr", productId: "p1", mode: "quantity", minQty: 2, extraQty: 2, discountType: "next_penny", value: 0 });
+    expect(tilePromo(p, [penny], 4)?.badge).toBe("2+2 za 1 gr");
+    expect(promoDescription(penny, [p], [])).toBe("Czekolada: kup 2, kolejne 2 za 1 grosz");
+    expect(promoDescription({ ...penny, discountType: "next_percent", value: 50 }, [p], [])).toBe("Czekolada: kup 2, kolejne 2 taniej o 50%");
+    expect(productsWithPromo([p], [deal]).has("p1")).toBe(true);
+  });
+
+  it("stare promocje 2+1 (bez extraQty) działają jak dotąd", () => {
+    const old = promo({ productId: "p1", mode: "quantity", minQty: 2, discountType: "next_free", value: 0 });
+    expect(old.extraQty).toBeUndefined();
+    expect(productPromoDiscount(old, line({ qty: 3, unitPrice: 300 }), 900)).toBe(300);
+    expect(productPromoDiscount(old, line({ qty: 6, unitPrice: 300 }), 1800)).toBe(600);
+    const t = computeTotals([line({ productId: "p1", qty: 3, unitPrice: 300 })], [], [old]);
+    expect(t.total).toBe(600);
+  });
+});
+
 describe("kategoria Przeceny i opisy", () => {
   const products = [
     product({ id: "p1", name: "Czekolada", categoryId: "c1" }),

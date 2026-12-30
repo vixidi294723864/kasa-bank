@@ -84,7 +84,8 @@ create index if not exists discounts_store_idx on discounts (store_id);
 
 -- Promocje sklepu (zakładka „Promocje”: na artykuł, na zakupy, z kartą lojalnościową)
 -- discount_type: percent | amount | amount_per_unit | bundle_price | next_free | next_penny | next_percent | next_price | next_amount
--- (next_* to promocja „kup N, kolejna taniej”; min_qty = N, pełna grupa ma N+1 szt.)
+-- (next_* to promocja „kup N + M”: min_qty = N (sztuki w pełnej cenie), extra_qty = M (dodatkowe sztuki w promocji),
+--  pełna grupa ma N+M sztuk; stare promocje 2+1 mają extra_qty = 1)
 create table if not exists promotions (
   id text primary key,
   store_id text not null references stores (id) on delete cascade,
@@ -94,6 +95,7 @@ create table if not exists promotions (
   product_id text,
   mode text not null default 'always',
   min_qty numeric(10, 3) not null default 1,
+  extra_qty numeric(10, 3) not null default 1,
   threshold int not null default 0,
   scope text not null default 'all',
   category_id text,
@@ -102,6 +104,8 @@ create table if not exists promotions (
   created_at timestamptz not null default now()
 );
 create index if not exists promotions_store_idx on promotions (store_id);
+-- Liczba dodatkowych sztuk M w promocji „kup N + M” (dla istniejących baz; domyślnie 1 = 2+1):
+alter table promotions add column if not exists extra_qty numeric(10, 3) not null default 1;
 
 -- Klienci programu lojalnościowego
 create table if not exists customers (

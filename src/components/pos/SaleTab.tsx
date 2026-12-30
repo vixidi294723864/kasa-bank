@@ -6,6 +6,7 @@
 import {
   ArrowRight,
   BadgePercent,
+  ChevronDown,
   KeyRound,
   Minus,
   Plus,
@@ -25,11 +26,12 @@ import { Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
 import {
   addToCart,
   appliedFromDiscount,
+  computeReceiptRefund,
   computeTotals,
   discountLabel,
   pointsForAmount,
-  refundLineValue,
   removeLine,
+  roundQty,
   setLineQty,
   toReceiptItems,
   type CartLine,
@@ -53,7 +55,6 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const { backend, store, setStore, staff, staffList, products, categories, discounts, promotions, customers, setCustomers, setReceipts, setRefunds, toast } = pos;
   const isManagerial = canManageProducts(staff);
   const needsElevation = staff.role === "seller";
-  const canBrowse = isManagerial;
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [applied, setApplied] = useState<AppliedDiscount[]>([]);
@@ -83,6 +84,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const [pointsFor, setPointsFor] = useState<Customer | null>(null);
 
   const canCustom = isManagerial || Boolean(elevated);
+  // Listę klientów mogą przeglądać menedżer/właściciel oraz kasjer z podniesionymi uprawnieniami (tylko na ten paragon).
+  const canBrowse = isManagerial || Boolean(elevated);
 
   // Referencje dla funkcji wołanych z zewnątrz (skaner) – zawsze aktualne dane.
   const linesRef = useRef(lines);
@@ -412,19 +415,12 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   async function refundFromReceipt(picks: Record<number, number>, method: "points" | "cash"): Promise<void> {
     const receipt = doneReceiptRef.current;
     if (!receipt) return;
-    const selected = Object.entries(picks)
-      .map(([k, qty]) => {
-        const index = Number(k);
-        const item = receipt.items[index];
-        if (!item || qty <= 0) return null;
-        return { index, qty, amount: refundLineValue(item, item.refundedQty || 0, qty), item };
-      })
-      .filter((x): x is { index: number; qty: number; amount: number; item: Receipt["items"][number] } => x !== null)
-      .filter((x) => x.qty <= Math.max(0, x.item.qty - (x.item.refundedQty || 0) - 1e-9));
-    if (selected.length === 0) return;
-    const refundAmount = selected.reduce((s, x) => s + x.amount, 0);
+    // Zwrot liczony od kwoty zapłaconej po rabatach; cały paragon = dokładnie suma zapłacona.
+    const refundCalc = computeReceiptRefund(receipt, picks);
+    if (refundCalc.lines.length === 0 || refundCalc.total <= 0) return;
+    const refundAmount = refundCalc.total;
     const cust = receipt.customerId ? customersRef.current.find((c) => c.id === receipt.customerId) ?? null : null;
-    const items: RefundItem[] = selected.map((x) => ({
+    const items: RefundItem[] = refundCalc.lines.map((x) => ({
       productId: x.item.productId,
       name: x.item.name,
       qty: x.qty,
@@ -445,9 +441,11 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       amount: refundAmount,
       method,
     };
-    const itemsAfter = receipt.items.map((it, i) =>
-      picks[i] ? { ...it, refundedQty: round2((it.refundedQty || 0) + picks[i]) } : it,
-    );
+    const pickedByIndex = new Map(refundCalc.lines.map((l) => [l.index, l.qty]));
+    const itemsAfter = receipt.items.map((it, i) => {
+      const q = pickedByIndex.get(i);
+      return q ? { ...it, refundedQty: roundQty((it.refundedQty || 0) + q) } : it;
+    });
     const receiptAfter: Receipt = { ...receipt, items: itemsAfter, refundedTotal: receipt.refundedTotal + refundAmount };
     const customerAfter: Customer | null =
       method === "points" && cust ? { ...cust, points: round2(cust.points + refundAmount / 100) } : null;
@@ -693,8 +691,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
       {/* PRAWA (na iPadzie w poziomie, ok. 1/3 szerokości): paragon / koszyk.
           W pionie (telefon): stała wysokość, lista pozycji przewija się w środku – produkty są zawsze widoczne. */}
-      <aside className="flex h-[52%] w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:h-auto lg:max-h-full lg:w-[33%] lg:min-w-[300px] lg:max-w-[440px]">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+      <aside className="flex h-[58%] w-full shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-xl shadow-slate-300/20 ring-1 ring-slate-200/70 lg:h-auto lg:max-h-full lg:w-[33%] lg:min-w-[300px] lg:max-w-[440px]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
             <ShoppingCart className="h-5 w-5 text-emerald-600" />
             <h2 className="text-lg font-extrabold text-slate-900">Paragon</h2>
@@ -713,7 +711,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         </div>
 
         {customer ? (
-          <div className="flex items-center justify-between gap-2 bg-emerald-50/70 px-5 py-2 text-sm text-emerald-900">
+          <div className="flex shrink-0 items-center justify-between gap-2 bg-emerald-50/70 px-4 py-1.5 text-xs text-emerald-900 sm:px-5 sm:py-2 sm:text-sm">
             <span className="min-w-0 truncate">
               Karta <b className="font-mono">{customer.number}</b> · saldo <b>{customer.points.toFixed(2).replace(".", ",")} pkt</b>
             </span>
@@ -755,83 +753,96 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           )}
         </div>
 
-        <div className="border-t border-slate-100 px-5 py-4">
+        {/* Podsumowanie koszyka: kompaktowe, żeby lista pozycji zawsze miała miejsce.
+            Promocje, rabaty i zasady łączenia są schowane w rozwijanej sekcji; na wypadek małego ekranu całość przewija się. */}
+        <div className="max-h-[55%] shrink-0 overflow-y-auto border-t border-slate-100 px-4 py-2.5 sm:px-5 sm:py-3.5">
           {elevated ? (
-            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-violet-50 px-3 py-2.5 text-sm text-violet-900 ring-1 ring-violet-200">
-              <span className="flex min-w-0 items-center gap-2 font-semibold">
-                <ShieldCheck className="h-4 w-4 shrink-0" />
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-violet-50 px-2.5 py-1.5 text-xs text-violet-900 ring-1 ring-violet-200">
+              <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">Menedżer: {elevated.name}</span>
               </span>
-              <button onClick={endElevation} className="shrink-0 cursor-pointer text-xs font-bold text-violet-700 hover:underline">
+              <button onClick={endElevation} className="shrink-0 cursor-pointer font-bold text-violet-700 hover:underline">
                 Zakończ
               </button>
             </div>
           ) : null}
-          {totals.appliedPromotions.length > 0 ? (
-            <div className="mb-3 rounded-2xl bg-amber-50/80 px-3 py-2.5 ring-1 ring-amber-200/70">
-              <div className="mb-1.5 flex flex-wrap gap-1.5">
-                {totals.appliedPromotions.map((p) => (
-                  <span key={p.id} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-1 pl-2.5 pr-2 text-xs font-bold text-amber-900">
-                    {p.name}
-                    <span className="tabular-nums text-amber-700">−{fmtPln(p.amount)}</span>
-                  </span>
-                ))}
-              </div>
-              <div className="text-[11px] leading-snug text-amber-900/80">
-                Łączenie: 1 promocja na artykuł (największa; „kup N, kolejna taniej” liczy pełne grupy N+1 szt.), procenty z karty i progu się sumują (maks. 100%), kwoty schodzą na końcu, na końcu rabaty ręczne.
-              </div>
-            </div>
-          ) : null}
-          {applied.length > 0 ? (
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {applied.map((a) => (
-                <span key={a.key} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-1 pl-2.5 pr-1 text-xs font-bold text-amber-900">
-                  {a.name}
-                  <button onClick={() => setApplied((p) => p.filter((x) => x.key !== a.key))} className="grid h-5 w-5 cursor-pointer place-items-center rounded-full hover:bg-amber-200" aria-label="Usuń rabat">
-                    <X className="h-3 w-3" />
-                  </button>
+          {totals.appliedPromotions.length > 0 || applied.length > 0 ? (
+            <details className="group mb-2 rounded-xl bg-amber-50/80 ring-1 ring-amber-200/70">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-1.5 text-xs font-bold text-amber-900 [&::-webkit-details-marker]:hidden">
+                <span>
+                  Promocje i rabaty
+                  <span className="ml-1.5 tabular-nums text-amber-700">−{fmtPln(totals.discountTotal)}</span>
+                  <span className="ml-1 font-semibold text-amber-700/80">({totals.appliedPromotions.length + applied.length})</span>
                 </span>
-              ))}
-            </div>
+                <ChevronDown className="h-4 w-4 shrink-0 transition group-open:rotate-180" />
+              </summary>
+              <div className="max-h-36 overflow-y-auto px-3 pb-2.5">
+                {totals.appliedPromotions.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {totals.appliedPromotions.map((p) => (
+                      <span key={p.id} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-0.5 pl-2 pr-1.5 text-[11px] font-bold text-amber-900">
+                        {p.name}
+                        <span className="tabular-nums text-amber-700">−{fmtPln(p.amount)}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {applied.length > 0 ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {applied.map((a) => (
+                      <span key={a.key} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-0.5 pl-2 pr-0.5 text-[11px] font-bold text-amber-900">
+                        {a.name}
+                        <button onClick={() => setApplied((p) => p.filter((x) => x.key !== a.key))} className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-amber-200" aria-label="Usuń rabat">
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {totals.appliedPromotions.length > 0 ? (
+                  <div className="mt-2 text-[11px] leading-snug text-amber-900/80">
+                    Łączenie: 1 promocja na artykuł (największa; „kup N + M” liczy pełne grupy N+M szt.), procenty z karty i progu się sumują (maks. 100%), kwoty schodzą na końcu, na końcu rabaty ręczne.
+                  </div>
+                ) : null}
+              </div>
+            </details>
           ) : null}
 
-          <div className="flex flex-col gap-1 text-[15px]">
-            <div className="flex justify-between text-slate-600">
-              <span>Suma</span>
-              <span className="font-semibold tabular-nums">{fmtPln(totals.subtotal)}</span>
-            </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs text-slate-500">
+            <span>
+              Suma <b className="font-semibold tabular-nums text-slate-700">{fmtPln(totals.subtotal)}</b>
+            </span>
             {totals.promotionDiscount > 0 ? (
-              <div className="flex justify-between text-amber-700">
-                <span>Promocje</span>
-                <span className="font-semibold tabular-nums">−{fmtPln(totals.promotionDiscount)}</span>
-              </div>
+              <span className="text-amber-700">
+                Promocje <b className="font-semibold tabular-nums">−{fmtPln(totals.promotionDiscount)}</b>
+              </span>
             ) : null}
             {legacyDiscount > 0 ? (
-              <div className="flex justify-between text-amber-700">
-                <span>Rabaty</span>
-                <span className="font-semibold tabular-nums">−{fmtPln(legacyDiscount)}</span>
-              </div>
+              <span className="text-amber-700">
+                Rabaty <b className="font-semibold tabular-nums">−{fmtPln(legacyDiscount)}</b>
+              </span>
             ) : null}
-            <div className="mt-1 flex items-end justify-between">
-              <span className="text-base font-bold text-slate-900">Do zapłaty</span>
-              <span className="text-3xl font-extrabold tabular-nums tracking-tight text-slate-900">{fmtPln(totals.total)}</span>
-            </div>
+          </div>
+          <div className="mt-0.5 flex items-end justify-between gap-2">
+            <span className="text-[15px] font-bold text-slate-900">Do zapłaty</span>
+            <span className="text-2xl font-extrabold tabular-nums tracking-tight text-slate-900 sm:text-3xl">{fmtPln(totals.total)}</span>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <Btn variant="secondary" onClick={() => setShowDiscount(true)}>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <Btn variant="secondary" size="sm" onClick={() => setShowDiscount(true)}>
               <BadgePercent className="h-4 w-4" /> Rabaty
             </Btn>
-            <Btn variant="secondary" onClick={() => setShowCustomer(true)}>
+            <Btn variant="secondary" size="sm" onClick={() => setShowCustomer(true)}>
               <UserRound className="h-4 w-4" /> Klient
             </Btn>
           </div>
           {needsElevation && !elevated ? (
-            <Btn variant="dark" className="mt-2 w-full" onClick={() => openManagerLogin("cart")}>
+            <Btn variant="dark" size="sm" className="mt-1.5 w-full" onClick={() => openManagerLogin("cart")}>
               <KeyRound className="h-4 w-4" /> Logowanie menedżera
             </Btn>
           ) : null}
-          <Btn size="xl" className="mt-2 w-full" disabled={lines.length === 0} onClick={() => setShowPayment(true)}>
+          <Btn size="md" className="mt-2 w-full text-base" disabled={lines.length === 0} onClick={() => setShowPayment(true)}>
             Do płatności <ArrowRight className="h-5 w-5" />
           </Btn>
         </div>

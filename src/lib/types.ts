@@ -92,7 +92,7 @@ export type PromotionDiscountType =
   | "amount"
   | "amount_per_unit"
   | "bundle_price"
-  /** Promocja „kup N, kolejna taniej” – dodatkowa (N+1) sztuka: gratis, za 1 grosz, procent taniej, za stałą cenę albo kwota taniej. */
+  /** Promocja „kup N + M” – dodatkowe M sztuk: gratis, za 1 grosz, procent taniej, za stałą cenę albo kwota taniej. */
   | "next_free"
   | "next_penny"
   | "next_percent"
@@ -101,8 +101,9 @@ export type PromotionDiscountType =
 
 /**
  * Promocja sklepu (zakładka „Promocje” dla menedżera i właściciela).
- * - product: na artykuł (percent / amount_per_unit / bundle_price) albo „kup N, kolejna taniej”
- *   (next_free / next_penny / next_percent / next_price / next_amount; minQty = N, pełna grupa ma N+1 szt.),
+ * - product: na artykuł (percent / amount_per_unit / bundle_price) albo „kup N + M”
+ *   (next_free / next_penny / next_percent / next_price / next_amount; minQty = N, extraQty = M,
+ *   pełna grupa ma N+M sztuk; stare promocje 2+1 mają extraQty = 1),
  * - cart: próg kwotowy koszyka (percent / amount), zakres: wszystkie / kategoria / wszystkie oprócz kategorii,
  * - loyalty: z kartą lojalnościową (percent / amount), zakres: cały koszyk / produkt / kategoria.
  */
@@ -114,8 +115,10 @@ export interface Promotion {
   active: boolean;
   productId?: string | null;
   mode?: "always" | "quantity";
-  /** Liczba sztuk N (próg ilościowy albo wielkość zestawu). */
+  /** Liczba sztuk N (próg ilościowy, wielkość zestawu albo liczba sztuk w pełnej cenie w „kup N + M”). */
   minQty?: number;
+  /** Liczba dodatkowych sztuk M w promocji „kup N + M” (domyślnie 1; np. 2+1 to N=2, M=1). */
+  extraQty?: number;
   /** Próg zakupów w groszach (promocja na zakupy). */
   threshold?: number;
   scope?: PromotionScope;

@@ -17,10 +17,10 @@ To **zabawka edukacyjna**. Nie spełnia prawdziwych wymogów fiskalnych i nie ł
 
 - **Trzy poziomy logowania:** administrator systemu → sklep (login i hasło) → pracownik kasy (PIN 4-cyfrowy na klawiaturze 0–9).
 - **Cztery role:** właściciel, menedżer, sprzedawca i „Podgląd raportów” (czwarty poziom – widzi tylko raporty).
-- **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, w tym „kup N, kolejna taniej” np. 2+1 gratis, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą, podnoszenie uprawnień kartą menedżera/właściciela na jeden paragon. Na iPadzie w poziomie produkty są po lewej (większa część), a paragon po prawej (ok. 1/3 szerokości); na telefonie w pionie produkty są na górze, a paragon na dole ma stałą wysokość z przewijaną listą pozycji.
+- **Kasa:** kafelki produktów ze zdjęciami, kategorie (w tym „Przeceny” z przecenionymi produktami), dodawanie seryjne (×2, ×3, ×6, ×12), produkty na wagę, automatyczne promocje (na artykuł, w tym „kup N + M” np. 2+1 gratis, 3+3 gratis, 2+2 za 1 grosz, na zakupy, z kartą), kategoria „Rabaty”, rabat niestandardowy dla menedżera, klient przez numer karty, punkty, płatność kartą (symulacja) lub gotówką z resztą, podnoszenie uprawnień kartą menedżera/właściciela na jeden paragon. Na iPadzie w poziomie produkty są po lewej (większa część), a paragon po prawej (ok. 1/3 szerokości); na telefonie w pionie produkty są na górze, a paragon na dole ma stałą wysokość z przewijaną listą pozycji. Podsumowanie paragonu (promocje, rabaty, suma, przyciski) jest kompaktowe – promocje i rabaty są w rozwijanej sekcji „Promocje i rabaty”, żeby lista pozycji zawsze miała miejsce i była przewijana.
 - **Paragon** jak z drukarki termicznej 58 mm lub 80 mm, z przyciskiem „Drukuj paragon” (okno drukowania przeglądarki, można zapisać jako PDF).
 - **Baza produktów:** 1489 produktów w 16 kategoriach, każde ze zdjęciem, ceną i stawką VAT (23%, 8%, 5%, 0%, zw.). 1052 produkty mają poprawny kod kreskowy EAN-13. 255 produktów jest „na wagę”.
-- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł – także „kup N, kolejna taniej”, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
+- **Panele:** pracownicy i PIN-y, produkty, kategorie, rabaty, promocje (na artykuł – także „kup N + M” z dowolnym M, na zakupy, z kartą lojalnościową – dodawanie, edycja, wyłączanie), klienci programu lojalnościowego, zwroty, raporty z VAT w rozbiciu na stawki, historia paragonów, ustawienia sklepu.
 - **Skaner na telefonie** (`/skaner`): telefon łączy się z otwartą kasą 6-cyfrowym kodem i skanuje kody kreskowe kamerą (albo ręcznie). Parowanie jest zapamiętane: po zamknięciu okna „Skaner” i odświeżeniu strony skaner działa dalej, dopóki nie dotkniesz „Odłącz”.
 - **Karty do Worda** (.docx): karty lojalnościowe klientów (arkusz lub pojedyncza karta) oraz osobne karty menedżerów i właścicieli z kodami kreskowymi do podnoszenia uprawnień przy kasie.
 
@@ -131,7 +131,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
 | Podgląd wszystkich paragonów sklepu | – | ✔ | ✔ | – |
 | Dodawanie klienta do paragonu po numerze (widzi tylko saldo) | ✔ | ✔ | ✔ | – |
 | Rabat niestandardowy (dowolny procent lub kwota) | – | ✔ | ✔ | – |
-| Podniesienie uprawnień kartą menedżera/właściciela na jeden paragon (zwrot po zapłacie, zmiana punktów, rabat niestandardowy, zmiana promocji dla paragonu) | ✔ (z kartą menedżera) | ✔ | ✔ | – |
+| Podniesienie uprawnień kartą menedżera/właściciela na jeden paragon (zwrot po zapłacie, zmiana punktów, rabat niestandardowy, zmiana promocji dla paragonu, przeglądanie listy klientów i dodanie klienta) | ✔ (z kartą menedżera) | ✔ | ✔ | – |
 | Zwroty (paragon, karta, punkty lub gotówka) | – | ✔ | ✔ | – |
 | Produkty i kategorie (dodawanie, edycja, usuwanie) | – | ✔ | ✔ | – |
 | Rabaty sklepu (kategoria „Rabaty”) | – | ✔ | ✔ | – |
@@ -153,8 +153,8 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
    - **Ile sztuk:** wybierz ×2, ×3, ×6 lub ×12, a każde dotknięcie kafelka doda tyle sztuk. Kliknij ×1, żeby wrócić do pojedynczych sztuk.
    - **Na wagę:** produkty z żółtą plakietką „na wagę” mają cenę za kilogram. Po dotknięciu wpisz wagę (np. `0,35`) albo wybierz gotową porcję.
    - **Rabaty:** zakładka „Rabaty” pokazuje rabaty sklepu (lista ustawiona przez menedżera/właściciela). Sprzedawca może dodać tylko rabat z listy. Menedżer i właściciel mogą dodatkowo wpisać rabat niestandardowy (procent lub kwota).
-   - **Klient:** przycisk „Dodaj klienta” w koszyku lub „Klient” na dole. Wpisz numer karty (ciąg cyfr). Sprzedawca widzi tylko saldo punktów klienta i nie może go zmieniać. Menedżer i właściciel widzą też listę klientów do wyszukania. Po podniesieniu uprawnień (albo jako menedżer/właściciel) przy saldzie pojawia się przycisk „punkty” – można poprawić saldo przed zapłatą.
-   - **Logowanie menedżera:** sprzedawca może przyciskiem „Logowanie menedżera” (albo skanując kartę menedżera/właściciela) podnieść uprawnienia na jeden paragon: wtedy może zmienić punkty klienta, dać rabat niestandardowy i wyłączyć/włączyć promocje tylko dla tego paragonu. Uprawnienia kończą się po zapłacie i zamknięciu paragonu.
+   - **Klient:** przycisk „Dodaj klienta” w koszyku lub „Klient” na dole. Wpisz numer karty (ciąg cyfr). Sprzedawca bez podniesionych uprawnień widzi tylko saldo punktów klienta i nie może go zmieniać. Menedżer i właściciel widzą też listę klientów i mogą szukać po nazwisku (albo numerze) i dodać klienta do paragonu. Po podniesieniu uprawnień kartą menedżera/właściciela (albo jako menedżer/właściciel) przy saldzie pojawia się przycisk „punkty” – można poprawić saldo przed zapłatą; sprzedawca z podniesionymi uprawnieniami może też przeglądać listę klientów, szukać po nazwisku i dodać klienta do paragonu – tylko na ten paragon (po zamknięciu paragonu albo zakończeniu uprawnień dostęp znika).
+   - **Logowanie menedżera:** sprzedawca może przyciskiem „Logowanie menedżera” (albo skanując kartę menedżera/właściciela) podnieść uprawnienia na jeden paragon: wtedy może zmienić punkty klienta, dać rabat niestandardowy, wyłączyć/włączyć promocje tylko dla tego paragonu oraz przeglądać listę klientów i dodać klienta (np. wyszukać po nazwisku). Uprawnienia kończą się po zapłacie i zamknięciu paragonu.
    - **Płatność:** „Do płatności” → karta (symulacja terminala) lub gotówka (wpisz kwotę otrzymaną, zobacz resztę) → „Zapłacone”.
    - **Po zapłacie (ekran paragonu):** sprzedawca bez podniesionych uprawnień widzi przycisk „Logowanie menedżera”. Po zeskanowaniu karty (skanerem telefonu, kamerą urządzenia albo po wpisaniu 9-cyfrowego kodu) może od razu, zanim zamknie ekran paragonu: zrobić zwrot pozycji lub całego paragonu (w punktach albo gotówce) oraz zmienić punkty klienta. Po zamknięciu paragonu uprawnienia wygasają.
    - **Punkty:** klient dostaje procent od zapłaconej kwoty (domyślnie 5%, ustawia właściciel w „Ustawieniach”). 1 punkt = 1 zł rabatu. Przy płatności można wpisać, ile punktów klient chce użyć (maksymalnie do salda i wartości rachunku).
@@ -164,7 +164,7 @@ Bez zmiennych Supabase Vercel też zadziała, ale będzie to tryb lokalny (dane 
    - Zaznacz pozycje: „Zaznacz wszystko do zwrotu” lub wybierz ilość przy każdej pozycji (np. 1 z 2 sztuk; przy produktach na wagę wpisz kilogramy).
    - Sposób zwrotu: **punkty na konto** (domyślnie, 100% wartości wraca jako punkty; tylko paragon z klientem) albo **gotówka z kasy** (pomniejsza stan kasy i sprzedaż w raportach).
    - Częściowe zwroty można robić wielokrotnie. Nie da się zwrócić więcej, niż kupiono.
-   - Zasada: przy zwrocie wartość pozycji liczona jest od kwoty zapłaconej (po rabacie). Punkty użyte przy zakupie nie wracają – zwrot trafia w punktach (nowe punkty) albo w gotówce.
+   - Zasada (zwroty uwzględniają rabaty): kwota zapłacona za pozycję to jej wartość po wszystkich promocjach i rabatach, które jej dotyczyły (promocje artykułowe, w tym „kup N + M”, promocje z kartą, próg kwotowy, rabaty ręczne i niestandardowe). Przy zwrocie części pozycji zwracana jest kwota proporcjonalna do kwoty zapłaconej za tę część (np. 2+1 gratis: zwrot 1 z 3 sztuk to 1/3 zapłaty za te 3 sztuki). Przy zwrocie całego paragonu zwracana jest dokładnie suma zapłacona (minus wcześniejsze zwroty). Suma zwrotów częściowych nigdy nie przekracza kwoty zapłaconej. Podgląd zwrotu pokazuje kwotę po rabatach. Punkty wracają proporcjonalnie do faktycznie zwróconej kwoty (1 zł = 1 punkt). Punkty użyte przy zakupie nie wracają – zwrot trafia w punktach (nowe punkty) albo w gotówce.
 4. **Paragony:** sprzedawca widzi swoje paragony z dzisiejszej zmiany, menedżer i właściciel – wszystkie paragony sklepu. Każdy paragon można otworzyć i wydrukować ponownie.
 
 ## Skaner na telefonie (`/skaner`)
@@ -199,14 +199,14 @@ Telefon zostaje podłączony, dopóki nie dotkniesz „Odłącz” (w kasie w ok
 
 Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi). Promocje naliczają się automatycznie w koszyku i na paragonie, a produkty nimi objęte trafiają do kategorii **Przeceny** (druga kategoria na liście, zaraz po „Popularne”).
 
-- **Na artykuł:** procent, kwota od sztuki, cena za N sztuk (np. „2 szt. za 5 zł”) albo **„kup N, kolejna taniej”** (np. 2+1 gratis, 2+1 za 1 grosz, 2+1 −50%, 2+1 za stałą cenę, 2+1 kwota taniej); procent i kwota od sztuki działają zawsze albo od ilości sztuk (np. „przy 3 sztukach każda 20% taniej”).
-  - W „kup N, kolejna taniej” rabat dotyczy dodatkowej (najtańszej) sztuki, a liczą się pełne grupy po N+1 sztuk: 2+1 gratis przy 5 sztukach to dwie grupy (2+1 i 2+1) i jedna sztuka w normalnej cenie. Promocja nie działa dla produktów na wagę.
+- **Na artykuł:** procent, kwota od sztuki, cena za N sztuk (np. „2 szt. za 5 zł”) albo **„kup N + M”** – osobno liczba sztuk N w pełnej cenie i osobno liczba dodatkowych sztuk M w promocji (np. 2+1, 2+2, 3+3, 2+3, 4+2); dla dodatkowych M sztuk do wyboru: gratis, za 1 grosz, procent taniej, za stałą cenę albo kwota taniej. Procent i kwota od sztuki działają zawsze albo od ilości sztuk (np. „przy 3 sztukach każda 20% taniej”).
+  - W „kup N + M” rabat dotyczy dodatkowych M (najtańszych) sztuk, a liczą się pełne grupy po N+M sztuk: 2+1 gratis przy 5 sztukach to 1 grupa (2+1) i 2 sztuki w normalnej cenie; 3+3 gratis przy 7 sztukach to 6 sztuk w grupie (3+3) i 1 sztuka w normalnej cenie. Stare promocje 2+1 działają jak dotąd (M = 1). Promocja nie działa dla produktów na wagę.
 - **Na zakupy (próg kwotowy):** od kwoty koszyka rabat procentowy albo kwotowy; zakres: wszystkie artykuły, tylko wybrana kategoria albo wszystkie oprócz wybranej kategorii.
 - **Z kartą lojalnościową:** działa zawsze, gdy karta jest zeskanowana; rabat procentowy albo kwotowy na cały koszyk, wybrany produkt albo kategorię.
 
 **Zasady łączenia promocji:**
 
-1. Na pozycji działa najwyżej jedna promocja artykułowa – wygrywa największa. Promocja „kup N, kolejna taniej” liczy pełne grupy po N+1 sztuk i jest jedną z promocji artykułowych.
+1. Na pozycji działa najwyżej jedna promocja artykułowa – wygrywa największa. Promocja „kup N + M” liczy pełne grupy po N+M sztuk i jest jedną z promocji artykułowych.
 2. Potem (gdy karta jest zeskanowana) promocje z kartą: procenty się sumują (maks. 100%), potem odliczane są kwoty.
 3. Na końcu promocje na zakupy (próg): procenty się sumują (maks. 100%), kwoty schodzą po nich. Próg liczy się od wartości artykułów objętych promocją po wcześniejszych promocjach.
 4. Rabaty ręczne (kategoria „Rabaty”, rabat niestandardowy) schodzą na końcu, po kolei.
@@ -216,7 +216,7 @@ Menedżer i właściciel mają zakładkę **Promocje** (sprzedawca jej nie widzi
 
 **Karty menedżerów i właścicieli (podnoszenie uprawnień):** każdy menedżer i właściciel ma osobną kartę z kodem kreskowym (9 cyfr, zaczyna się od 8; osobny wygląd – fioletowa dla menedżera, złota dla właściciela). Karty drukuje się w zakładce **Karty lojalnościowe** w sekcji „Karty menedżerów i właścicieli” (pojedynczo albo arkuszem). Kasjer (sprzedawca) może zeskanować taką kartę skanerem telefonu, kamerą urządzenia albo wpisać kod ręcznie:
 
-- **Przy kasie (przed zapłatą):** przycisk „Logowanie menedżera”. Uprawnienia działają tylko na ten koszyk/paragon: zmiana punktów klienta, rabat niestandardowy, włączanie/wyłączanie promocji tylko dla tego paragonu (zmiany nie zapisują się w ustawieniach sklepu).
+- **Przy kasie (przed zapłatą):** przycisk „Logowanie menedżera”. Uprawnienia działają tylko na ten koszyk/paragon: zmiana punktów klienta, rabat niestandardowy, włączanie/wyłączanie promocji tylko dla tego paragonu (zmiany nie zapisują się w ustawieniach sklepu), a także przeglądanie listy klientów programu i dodanie klienta do paragonu (szukanie po nazwisku albo numerze).
 - **Po zapłacie (ekran paragonu):** zwrot pozycji lub całego paragonu od razu, zanim zamknie się ekran paragonu, oraz zmiana punktów klienta. Okno logowania ma obok wpisania kodu opcje „Skanuj kamerą urządzenia” i „Podłącz skaner (jednorazowo)” – skaner połączony jednorazowo odłącza się po zakończeniu tej czynności, a przy następnym kasowaniu kasjer podłącza go znowu. Jeśli skaner jest już połączony (zielona kropka), można nim skanować karty także po zakupach.
 - **Koniec uprawnień:** po zapłacie i zamknięciu paragonu (albo przyciskiem „Zakończ”).
 

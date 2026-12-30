@@ -3,6 +3,16 @@
 import { fmtPln } from "./money";
 import type { Category, Product, Promotion } from "./types";
 
+/**
+ * Liczby promocji „kup N + M”: N = sztuki w pełnej cenie, M = dodatkowe sztuki objęte promocją.
+ * Stare promocje 2+1 nie mają extraQty, więc M = 1.
+ */
+export function nextGroup(p: Pick<Promotion, "minQty" | "extraQty">): { n: number; m: number; group: number } {
+  const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
+  const m = Math.max(1, Math.floor(Number(p.extraQty ?? 1) || 1));
+  return { n, m, group: n + m };
+}
+
 /** Rabat promocji artykułowej dla jednej pozycji koszyka (grosze). */
 export function productPromoDiscount(
   p: Promotion,
@@ -11,11 +21,11 @@ export function productPromoDiscount(
 ): number {
   if (!p.active || p.kind !== "product") return 0;
   if (base <= 0 || line.qty <= 0) return 0;
-  // „Kup N, kolejna taniej”: pełne grupy po N+1 sztuk, rabat na dodatkowej (najtańszej) sztuce.
+  // „Kup N + M”: pełne grupy po N+M sztuk, rabat na każdej z M dodatkowych (najtańszych) sztuk.
   if (p.discountType.startsWith("next_")) {
     if (line.byWeight) return 0;
-    const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
-    const groups = Math.floor((line.qty + 1e-9) / (n + 1));
+    const { m, group } = nextGroup(p);
+    const groups = Math.floor((line.qty + 1e-9) / group);
     if (groups < 1) return 0;
     const unit = line.unitPrice;
     const v = Math.max(0, Number(p.value) || 0);
@@ -26,7 +36,7 @@ export function productPromoDiscount(
     else if (p.discountType === "next_price") saving = Math.max(0, unit - Math.round(v));
     else saving = Math.min(unit, Math.round(v));
     if (saving <= 0) return 0;
-    return Math.min(base, Math.round(saving * groups));
+    return Math.min(base, Math.round(saving * m * groups));
   }
   const minQty = Math.max(1, Number(p.minQty ?? 1) || 1);
   if (p.mode === "quantity" && line.qty + 1e-9 < minQty) return 0;
@@ -71,7 +81,7 @@ export function promoDescription(p: Promotion, products: Product[], categories: 
 
   if (p.kind === "product") {
     if (p.discountType.startsWith("next_")) {
-      const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
+      const { n, m } = nextGroup(p);
       const extra =
         p.discountType === "next_free"
           ? "gratis"
@@ -82,7 +92,9 @@ export function promoDescription(p: Promotion, products: Product[], categories: 
               : p.discountType === "next_price"
                 ? `za ${fmtPln(Math.max(0, p.value))}`
                 : `taniej o ${fmtPln(Math.max(0, p.value))}`;
-      return `${productName(p.productId)}: kup ${n}, kolejna ${extra}`;
+      return m === 1
+        ? `${productName(p.productId)}: kup ${n}, kolejna ${extra}`
+        : `${productName(p.productId)}: kup ${n}, kolejne ${m} ${extra}`;
     }
     const when = p.mode === "quantity" ? `od ${Math.max(1, p.minQty ?? 1)} szt.` : "zawsze";
     return `${productName(p.productId)}: ${when}, ${valueText}`;
@@ -109,8 +121,7 @@ export function tilePromo(
     let applicable = true;
     let newPrice: number | undefined;
     if (p.discountType.startsWith("next_")) {
-      const n = Math.max(1, Math.floor(Number(p.minQty ?? 2) || 2));
-      const group = n + 1;
+      const { n, m, group } = nextGroup(p);
       const v = Math.max(0, Number(p.value) || 0);
       const extra =
         p.discountType === "next_free"
@@ -122,18 +133,19 @@ export function tilePromo(
               : p.discountType === "next_price"
                 ? Math.round(v)
                 : Math.max(0, product.price - Math.round(v));
+      const plus = `${n}+${m}`;
       short =
         p.discountType === "next_free"
-          ? `${n}+1 gratis`
+          ? `${plus} gratis`
           : p.discountType === "next_penny"
-            ? `${n}+1 za 1 gr`
+            ? `${plus} za 1 gr`
             : p.discountType === "next_percent"
-              ? `${n}+1 −${Math.min(100, v)}%`
+              ? `${plus} −${Math.min(100, v)}%`
               : p.discountType === "next_price"
-                ? `${n}+1 za ${fmtPln(v)}`
-                : `${n}+1 −${fmtPln(v)}`;
+                ? `${plus} za ${fmtPln(v)}`
+                : `${plus} −${fmtPln(v)}`;
       applicable = !product.byWeight && qty + 1e-9 >= group;
-      if (applicable && extra < product.price) newPrice = Math.round((n * product.price + extra) / group);
+      if (applicable && extra < product.price) newPrice = Math.round((n * product.price + m * extra) / group);
     } else {
       short = (() => {
         if (p.discountType === "percent") return `−${Math.max(0, Math.min(100, p.value))}%`;

@@ -195,7 +195,10 @@ export function CustomerModal({
             </div>
           </>
         ) : (
-          <p className="text-sm text-slate-500">Klienta można dodać tylko po numerze karty. Listę klientów widzi menedżer i właściciel.</p>
+          <p className="text-sm text-slate-500">
+            Klienta można dodać tylko po numerze karty. Listę klientów można przeglądać jako menedżer lub właściciel, a także jako kasjer po zeskanowaniu karty menedżera
+            („Logowanie menedżera”) – wtedy tylko na ten paragon.
+          </p>
         )}
       </div>
     </Modal>

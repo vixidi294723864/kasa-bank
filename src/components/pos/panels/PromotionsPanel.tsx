@@ -20,6 +20,7 @@ interface PromoForm {
   productId: string;
   mode: "always" | "quantity";
   minQty: string;
+  extraQty: string;
   threshold: string;
   scope: PromotionScope;
   categoryId: string;
@@ -47,6 +48,7 @@ function emptyForm(kind: PromotionKind, categories: Category[]): PromoForm {
     productId: "",
     mode: "always",
     minQty: "2",
+    extraQty: "1",
     threshold: "",
     scope: "all",
     categoryId: categories[0]?.id ?? "",
@@ -83,6 +85,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       productId: p.productId ?? "",
       mode: p.mode === "quantity" ? "quantity" : "always",
       minQty: String(p.minQty ?? 1),
+      extraQty: String(p.extraQty ?? 1),
       threshold: p.threshold ? fmtPln(p.threshold).replace(" zł", "") : "",
       scope: p.scope ?? "all",
       categoryId: p.categoryId ?? sortedCats[0]?.id ?? "",
@@ -102,6 +105,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       value: "",
       mode: "always",
       minQty: "2",
+      extraQty: "1",
       threshold: "",
     });
   }
@@ -157,6 +161,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       active: form.active,
       discountType,
       value,
+      extraQty: 1,
     };
 
     if (form.kind === "product") {
@@ -172,7 +177,12 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
       if (isNext) {
         const n = Math.floor(Number(form.minQty.replace(",", ".")));
         if (!Number.isFinite(n) || n < 1 || n > 99) {
-          setError("Liczba sztuk N musi być liczbą całkowitą od 1 do 99.");
+          setError("Liczba sztuk N (kupowanych w pełnej cenie) musi być liczbą całkowitą od 1 do 99.");
+          return;
+        }
+        const m = Math.floor(Number(form.extraQty.replace(",", ".")));
+        if (!Number.isFinite(m) || m < 1 || m > 99) {
+          setError("Liczba dodatkowych sztuk M musi być liczbą całkowitą od 1 do 99.");
           return;
         }
         if (discountType === "next_price" && (value < 1 || (productPrice > 0 && value >= productPrice))) {
@@ -185,6 +195,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
         }
         next.mode = "quantity";
         next.minQty = n;
+        next.extraQty = m;
       } else if (discountType === "bundle_price") {
         const n = Math.floor(Number(form.minQty.replace(",", ".")));
         if (!Number.isFinite(n) || n < 2) {
@@ -317,7 +328,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
           ))}
         </div>
         <div className="rounded-2xl bg-amber-50 px-4 py-2 text-xs leading-snug text-amber-900 ring-1 ring-amber-200/70">
-          <b>Zasady łączenia:</b> 1 promocja na artykuł (największa; „kup N, kolejna taniej” liczy pełne grupy po N+1 szt.) → promocje z kartą (procenty się sumują, maks. 100%) → próg zakupów (procenty się sumują) → kwoty na końcu → rabaty ręczne.
+          <b>Zasady łączenia:</b> 1 promocja na artykuł (największa; „kup N + M” liczy pełne grupy po N+M szt.) → promocje z kartą (procenty się sumują, maks. 100%) → próg zakupów (procenty się sumują) → kwoty na końcu → rabaty ręczne.
         </div>
       </div>
 
@@ -326,7 +337,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
           <EmptyState
             icon={<BadgePercent className="h-10 w-10" />}
             title={promotions.length === 0 ? "Brak promocji" : "Brak promocji w tym filtrze"}
-            text="Dodaj pierwszą promocję: na artykuł (np. 3 sztuki -20% albo 2+1 gratis), na zakupy (np. od 50 zł -2 zł) albo z kartą lojalnościową."
+            text="Dodaj pierwszą promocję: na artykuł (np. 3 sztuki -20%, 2+1 gratis albo 3+3 gratis), na zakupy (np. od 50 zł -2 zł) albo z kartą lojalnościową."
           />
         </Card>
       ) : (
@@ -385,7 +396,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
             <div className="grid gap-2 sm:grid-cols-3">
               {(
                 [
-                  { id: "product", label: "Na artykuł", hint: "np. 3 szt. -20% lub 2+1 gratis", icon: Tag },
+                  { id: "product", label: "Na artykuł", hint: "np. 3 szt. -20% lub 2+1 / 3+3 gratis", icon: Tag },
                   { id: "cart", label: "Na zakupy", hint: "np. od 50 zł -2 zł", icon: ShoppingCart },
                   { id: "loyalty", label: "Z kartą", hint: "np. pomidory -50%", icon: CreditCard },
                 ] as const
@@ -438,7 +449,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                               { id: "percent", label: "Procent", hint: "−20% od ilości" },
                               { id: "amount_per_unit", label: "Kwota/szt.", hint: "−1 zł na sztuce" },
                               { id: "bundle_price", label: "Cena za N", hint: "np. 2 szt. za 5 zł" },
-                              { id: "next_free", label: "Kup N + 1", hint: "np. 2+1 gratis" },
+                              { id: "next_free", label: "Kup N + M", hint: "np. 2+1 lub 3+3" },
                             ] as const
                           ).map((t) => {
                             const active = t.id === "next_free" ? isNext : form.discountType === t.id;
@@ -453,6 +464,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                                       discountType: "next_free",
                                       mode: "quantity",
                                       minQty: isNext ? form.minQty : "2",
+                                      extraQty: isNext ? form.extraQty : "1",
                                       value: "",
                                     });
                                   } else {
@@ -461,6 +473,7 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                                       discountType: t.id,
                                       mode: t.id === "bundle_price" ? "quantity" : form.mode,
                                       minQty: t.id === "bundle_price" ? form.minQty : "2",
+                                      extraQty: "1",
                                       value: "",
                                     });
                                   }
@@ -481,10 +494,12 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                       {isNext ? (
                         <>
                           <div className="rounded-2xl bg-emerald-50 p-4 text-sm text-emerald-900">
-                            <b>Kup N, kolejna taniej:</b> przy zakupie N+1 sztuk dodatkowa (najtańsza) sztuka jest tańsza. Liczą się pełne grupy (N+1 szt.), np. 2+1 gratis przy 5 szt. = dwie darmowe sztuki, a jedna w normalnej cenie. Promocja nie działa dla produktów na wagę.
+                            <b>Kup N + M:</b> przy zakupie N+M sztuk dodatkowe M sztuk (najtańszych) jest objęte promocją. Liczą się pełne grupy po N+M sztuk, np. 2+1 gratis
+                            przy 5 szt. = 1 grupa (2+1) i 2 szt. w normalnej cenie, a 3+3 przy 7 szt. = 6 szt. w grupie (3+3) i 1 szt. w normalnej cenie. Dla dodatkowych M sztuk działa
+                            ten sam rodzaj promocji (gratis, za 1 grosz, procent taniej, za stałą cenę, kwota taniej). Promocja nie działa dla produktów na wagę.
                           </div>
                           <div className="grid gap-4 sm:grid-cols-2">
-                            <Field label="Ile sztuk trzeba kupić (N)" hint="Np. 2 = kup 2 szt. i kolejna (trzecia) będzie tańsza (2+1).">
+                            <Field label="Ile sztuk w pełnej cenie (N)" hint="Np. 2 = kup 2 szt. w pełnej cenie. Pełna grupa ma N+M sztuk (2+1 = 3 szt.).">
                               <Input
                                 inputMode="numeric"
                                 value={form.minQty}
@@ -493,49 +508,58 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                                 className="max-w-[140px] text-center text-lg font-bold"
                               />
                             </Field>
-                            <Field label="Dodatkowa sztuka (N+1)">
-                              <div className="flex flex-wrap gap-1.5">
-                                {(
-                                  [
-                                    { id: "next_free", label: "Gratis" },
-                                    { id: "next_penny", label: "Za 1 grosz" },
-                                    { id: "next_percent", label: "Procent taniej" },
-                                    { id: "next_price", label: "Za stałą cenę" },
-                                    { id: "next_amount", label: "Kwota taniej" },
-                                  ] as const
-                                ).map((t) => (
-                                  <button
-                                    key={t.id}
-                                    type="button"
-                                    onClick={() => setForm({ ...form, discountType: t.id, value: "" })}
-                                    className={cx(
-                                      "h-10 cursor-pointer rounded-xl border-2 px-3 text-sm font-bold transition",
-                                      form.discountType === t.id
-                                        ? "border-emerald-500 bg-emerald-50 text-emerald-800"
-                                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
-                                    )}
-                                  >
-                                    {t.label}
-                                  </button>
-                                ))}
-                              </div>
+                            <Field label="Ile dodatkowych sztuk (M)" hint="Np. 1 = 2+1 (kolejna sztuka), 2 = 2+2 (dwie kolejne sztuki), 3 = 3+3.">
+                              <Input
+                                inputMode="numeric"
+                                value={form.extraQty}
+                                onChange={(e) => setForm({ ...form, extraQty: e.target.value.replace(/\D/g, "").slice(0, 2) })}
+                                placeholder="np. 1"
+                                className="max-w-[140px] text-center text-lg font-bold"
+                              />
                             </Field>
                           </div>
+                          <Field label="Promocja dla dodatkowych sztuk (M)">
+                            <div className="flex flex-wrap gap-1.5">
+                              {(
+                                [
+                                  { id: "next_free", label: "Gratis" },
+                                  { id: "next_penny", label: "Za 1 grosz" },
+                                  { id: "next_percent", label: "Procent taniej" },
+                                  { id: "next_price", label: "Za stałą cenę" },
+                                  { id: "next_amount", label: "Kwota taniej" },
+                                ] as const
+                              ).map((t) => (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => setForm({ ...form, discountType: t.id, value: "" })}
+                                  className={cx(
+                                    "h-10 cursor-pointer rounded-xl border-2 px-3 text-sm font-bold transition",
+                                    form.discountType === t.id
+                                      ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50",
+                                  )}
+                                >
+                                  {t.label}
+                                </button>
+                              ))}
+                            </div>
+                          </Field>
                           {form.discountType === "next_percent" || form.discountType === "next_price" || form.discountType === "next_amount" ? (
                             <Field
                               label={
                                 form.discountType === "next_percent"
-                                  ? "Rabat na dodatkowej sztuce (%)"
+                                  ? "Rabat na dodatkowych sztukach (%)"
                                   : form.discountType === "next_price"
-                                    ? "Cena dodatkowej sztuki (zł)"
-                                    : "Kwota taniej na dodatkowej sztuce (zł)"
+                                    ? "Cena dodatkowej sztuki (zł za sztukę)"
+                                    : "Kwota taniej na dodatkowej sztuce (zł za sztukę)"
                               }
                               hint={
                                 form.discountType === "next_price"
-                                  ? "Np. 1,00 zł. Dla ceny 1 grosz wybierz „Za 1 grosz”. Cena musi być niższa niż zwykła cena produktu."
+                                  ? "Np. 1,00 zł za każdą dodatkową sztukę. Dla ceny 1 grosz wybierz „Za 1 grosz”. Cena musi być niższa niż zwykła cena produktu."
                                   : form.discountType === "next_amount"
-                                    ? "Np. 1,00 zł. Rabat nie może przekroczyć ceny produktu."
-                                    : "Np. 50 = dodatkowa sztuka 50% taniej."
+                                    ? "Np. 1,00 zł na każdą dodatkową sztukę. Rabat nie może przekroczyć ceny produktu."
+                                    : "Np. 50 = każda dodatkowa sztuka 50% taniej."
                               }
                             >
                               <Input

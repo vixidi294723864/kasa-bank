@@ -156,8 +156,8 @@ function scopeCovers(p: Promotion, line: CartLine): boolean {
  *
  * Zasady łączenia promocji:
  *  1. Na pozycji działa najwyżej JEDNA promocja artykułowa – wygrywa największa.
- *     Promocja „kup N, kolejna taniej” (np. 2+1 gratis) liczy pełne grupy po N+1 sztuk:
- *     przy 5 szt. w 2+1 gratis są dwie grupy (2+1 i 2+1), a jedna sztuka zostaje w normalnej cenie.
+ *     Promocja „kup N + M” (np. 2+1 gratis, 3+3 gratis) liczy pełne grupy po N+M sztuk:
+ *     przy 5 szt. w 2+1 gratis jest jedna grupa (2+1) i 2 szt. w normalnej cenie; w 3+3 przy 7 szt. – 6 w grupie i 1 normalna.
  *  2. Potem (gdy klient ma kartę) promocje z kartą: procenty się sumują (maks. 100%)
  *     i liczą od wartości po promocji artykułowej, potem kwoty (kwotowe) są odejmowane.
  *  3. Na końcu promocje na zakupy (próg kwotowy): procenty się sumują (maks. 100%),
@@ -343,11 +343,16 @@ export function maxUsablePoints(customerPoints: number, cartTotal: number): numb
   return Math.max(0, Math.min(customerPoints, byCart));
 }
 
-/** Wartość zwrotu pozycji przy zwrocie `qty` sztuk (uwzględnia wcześniejsze zwroty). */
+/**
+ * Wartość zwrotu pozycji przy zwrocie `qty` sztuk (uwzględnia wcześniejsze zwroty).
+ * Liczona od kwoty zapłaconej za pozycję (`paidTotal` – po promocjach i rabatach).
+ * To wartość sama pozycji – pełny zwrot paragonu liczy `computeReceiptRefund` (limit kwoty zapłaconej).
+ */
 export function refundLineValue(item: ReceiptItem, alreadyRefunded: number, qty: number): number {
-  const full = Math.round((item.paidTotal * (alreadyRefunded + qty)) / item.qty);
-  const prev = Math.round((item.paidTotal * alreadyRefunded) / item.qty);
-  return full - prev;
+  const paid = Math.max(0, Number(item.paidTotal) || 0);
+  const full = Math.round((paid * (alreadyRefunded + qty)) / item.qty);
+  const prev = Math.round((paid * alreadyRefunded) / item.qty);
+  return Math.max(0, full - prev);
 }
 
 /** Pozostała do zwrotu ilość pozycji. */
@@ -377,6 +382,125 @@ export function receiptVatRows(receipt: Receipt): VatSummaryRow[] {
 export function refundedShare(item: ReceiptItem): number {
   if (!item.refundedQty) return 0;
   return Math.round((item.paidTotal * item.refundedQty) / item.qty);
+}
+
+/* ------------------------------ zwroty z rabatami ------------------------------ */
+
+export interface RefundPickLine {
+  index: number;
+  qty: number;
+  /** Kwota zwrotu tej pozycji (grosze) – po rabatach i z limitem zapłaty paragonu. */
+  amount: number;
+  item: ReceiptItem;
+}
+
+export interface ReceiptRefund {
+  lines: RefundPickLine[];
+  /** Łączna kwota do zwrotu (grosze). */
+  total: number;
+  /** True, gdy wybrano wszystkie pozostałe pozycje (zwrot całego paragonu). */
+  wholeReceipt: boolean;
+}
+
+/** Kwota faktycznie zapłacona za paragon (po rabatach i odjęciu punktów; grosze). */
+export function receiptPaidTotal(receipt: Pick<Receipt, "total">): number {
+  return Math.max(0, Math.round(Number(receipt.total) || 0));
+}
+
+/**
+ * Ile z sumy wartości pozycji po rabatach klient faktycznie zapłacił.
+ * Gdy paragon opłacono częściowo punktami, kwota zapłacona jest mniejsza od sumy pozycji –
+ * wartości pozycji skalujemy proporcjonalnie do kwoty zapłaconej.
+ */
+function receiptPayFactor(receipt: Pick<Receipt, "items" | "total">): number {
+  const sum = receipt.items.reduce((s, it) => s + Math.max(0, Number(it.paidTotal) || 0), 0);
+  if (sum <= 0) return 0;
+  return Math.min(1, receiptPaidTotal(receipt) / sum);
+}
+
+/** Zwrot części pozycji: proporcjonalnie do kwoty zapłaconej za pozycję (po rabatach), z dopełnianiem groszy. */
+function lineRefundAmount(item: ReceiptItem, alreadyRefunded: number, qty: number, factor: number): number {
+  if (!item || qty <= 0 || item.qty <= 0) return 0;
+  const paid = Math.max(0, Number(item.paidTotal) || 0) * factor;
+  const full = Math.round((paid * (alreadyRefunded + qty)) / item.qty);
+  const prev = Math.round((paid * alreadyRefunded) / item.qty);
+  return Math.max(0, full - prev);
+}
+
+/** Dzieli kwotę na części proporcjonalnie do wag (metoda największej reszty, co do grosza). */
+function shareProportionally(total: number, weights: number[]): number[] {
+  const sum = weights.reduce((s, w) => s + Math.max(0, w), 0);
+  if (total <= 0 || weights.length === 0) return weights.map(() => 0);
+  if (sum <= 0) {
+    const base = Math.floor(total / weights.length);
+    const out = weights.map(() => base);
+    for (let i = 0; i < total - base * weights.length; i++) out[i] += 1;
+    return out;
+  }
+  const exact = weights.map((w) => (total * Math.max(0, w)) / sum);
+  const out = exact.map((x) => Math.floor(x));
+  let left = total - out.reduce((s, x) => s + x, 0);
+  const order = exact
+    .map((x, i) => ({ i, frac: x - Math.floor(x) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; k < order.length && left > 0; k++, left--) out[order[k].i] += 1;
+  return out;
+}
+
+/** Skaluje kwoty pozycji tak, aby ich suma wyniosła `total` (proporcjonalnie do kwot pozycji). */
+function scaleRefundLines(lines: RefundPickLine[], total: number): void {
+  const rawWeights = lines.map((l) => Math.max(0, l.amount));
+  const paidWeights = lines.map((l) => Math.max(0, Number(l.item.paidTotal) || 0));
+  const weights = rawWeights.some((w) => w > 0)
+    ? rawWeights
+    : paidWeights.some((w) => w > 0)
+      ? paidWeights
+      : lines.map(() => 1);
+  const shares = shareProportionally(total, weights);
+  lines.forEach((l, i) => {
+    l.amount = shares[i];
+  });
+}
+
+/**
+ * Liczy zwrot dla wybranych pozycji paragonu (np. `{ 0: 1 }` = 1 sztuka pozycji 0).
+ * Zasady:
+ *  - kwota zapłacona za pozycję to `paidTotal` (po promocjach i rabatach, które jej dotyczyły),
+ *  - zwrot części pozycji: proporcjonalnie do kwoty zapłaconej za tę część,
+ *  - zwrot całego paragonu: dokładnie suma zapłacona (minus wcześniejsze zwroty),
+ *  - suma zwrotów nigdy nie przekracza kwoty zapłaconej za paragon.
+ */
+export function computeReceiptRefund(receipt: Receipt, picks: Record<number, number>): ReceiptRefund {
+  const factor = receiptPayFactor(receipt);
+  const lines: RefundPickLine[] = [];
+  let wholeReceipt = true;
+  receipt.items.forEach((item, index) => {
+    const max = refundableQty(item);
+    const asked = Number(picks[index] ?? 0);
+    const qty = Math.max(0, Math.min(max, Number.isFinite(asked) ? asked : 0));
+    if (max > 0 && Math.abs(qty - max) > 1e-9) wholeReceipt = false;
+    if (qty <= 0) return;
+    lines.push({
+      index,
+      qty,
+      amount: lineRefundAmount(item, item.refundedQty || 0, qty, factor),
+      item,
+    });
+  });
+  if (lines.length === 0) return { lines: [], total: 0, wholeReceipt: false };
+
+  const remainingPaid = Math.max(
+    0,
+    receiptPaidTotal(receipt) - Math.max(0, Math.round(Number(receipt.refundedTotal) || 0)),
+  );
+  const rawSum = lines.reduce((s, l) => s + l.amount, 0);
+  if (wholeReceipt) {
+    if (rawSum !== remainingPaid) scaleRefundLines(lines, remainingPaid);
+    return { lines, total: remainingPaid, wholeReceipt: true };
+  }
+  const total = Math.min(rawSum, remainingPaid);
+  if (total !== rawSum) scaleRefundLines(lines, total);
+  return { lines, total, wholeReceipt: false };
 }
 
 /** Tekst rabatu do paragonu, np. "Karta lojalnościowa -10%, Rabat 5,00 zł". */

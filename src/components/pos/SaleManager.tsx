@@ -3,9 +3,9 @@
 // Podnoszenie uprawnień kartą menedżera/właściciela (tylko na jeden paragon):
 // okno logowania menedżera, zmiana punktów klienta, zwrot pozycji lub całego paragonu po zapłacie.
 import { Camera, Coins, KeyRound, Minus, Plus, RotateCcw, ScanBarcode, ShieldCheck, UserRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
-import { refundableQty, refundLineValue } from "@/lib/cart";
+import { computeReceiptRefund, refundableQty } from "@/lib/cart";
 import { fmtPln, fmtPoints, fmtQty } from "@/lib/money";
 import type { Customer, Receipt } from "@/lib/types";
 
@@ -311,15 +311,10 @@ export function ReceiptActionsPanel({
 
   const items = receipt.items.map((it, index) => ({ it, index, max: refundableQty(it) }));
   const remainingCount = items.filter((x) => x.max > 0).length;
-  const selected = Object.entries(pick)
-    .map(([k, qty]) => {
-      const index = Number(k);
-      const item = receipt.items[index];
-      if (!item || qty <= 0) return null;
-      return { index, qty, amount: refundLineValue(item, item.refundedQty || 0, qty), item };
-    })
-    .filter((x): x is { index: number; qty: number; amount: number; item: Receipt["items"][number] } => x !== null);
-  const refundAmount = selected.reduce((s, x) => s + x.amount, 0);
+  const refundCalc = useMemo(() => computeReceiptRefund(receipt, pick), [receipt, pick]);
+  const selected = refundCalc.lines;
+  const refundAmount = refundCalc.total;
+  const valueByIndex = new Map(selected.map((s) => [s.index, s.amount]));
 
   function setQty(index: number, qty: number) {
     const max = refundableQty(receipt.items[index]);
@@ -383,6 +378,12 @@ export function ReceiptActionsPanel({
             </Btn>
           </div>
         </div>
+        {receipt.discountTotal > 0 ? (
+          <div className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-900 ring-1 ring-amber-200/70">
+            Paragon ma rabat <b>{fmtPln(receipt.discountTotal)}</b>. Kwota zwrotu liczona jest od kwoty zapłaconej po rabatach (promocje artykułowe, karta, próg kwotowy,
+            rabaty ręczne). Zwrot całego paragonu oddaje dokładnie sumę zapłaconą.
+          </div>
+        ) : null}
 
         {remainingCount === 0 ? (
           <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">Cały paragon został już zwrócony.</div>
@@ -391,13 +392,13 @@ export function ReceiptActionsPanel({
             {items.map(({ it, index, max }) => {
               const qty = pick[index] ?? 0;
               const disabled = max <= 0;
-              const value = qty > 0 ? refundLineValue(it, it.refundedQty || 0, qty) : 0;
+              const value = qty > 0 ? valueByIndex.get(index) ?? 0 : 0;
               return (
                 <li key={index} className={cx("flex flex-wrap items-center gap-3 py-2.5", disabled && "opacity-45")}>
                   <div className="min-w-0 flex-1 basis-40">
                     <div className="truncate text-sm font-semibold text-slate-900">{it.name}</div>
                     <div className="text-xs text-slate-500">
-                      kupiono {fmtQty(it.qty, it.byWeight)} · zapłacono {fmtPln(it.paidTotal)}
+                      kupiono {fmtQty(it.qty, it.byWeight)} · zapłacono po rabatach {fmtPln(it.paidTotal)}
                       {it.refundedQty > 0 ? ` · zwrócono ${fmtQty(it.refundedQty, it.byWeight)}` : ""}
                     </div>
                   </div>
@@ -473,7 +474,8 @@ export function ReceiptActionsPanel({
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white">
           <div className="text-sm text-slate-300">
-            Kwota zwrotu <span className="ml-2 text-2xl font-extrabold tabular-nums text-white">{fmtPln(refundAmount)}</span>
+            Kwota zwrotu <span className="text-xs font-normal text-slate-400">(po rabatach{refundCalc.wholeReceipt ? ", cały paragon" : ""})</span>{" "}
+            <span className="ml-2 text-2xl font-extrabold tabular-nums text-white">{fmtPln(refundAmount)}</span>
           </div>
           <Btn variant="amber" onClick={() => void doRefund()} disabled={busy || selected.length === 0 || refundAmount <= 0}>
             {busy ? <Spinner /> : <RotateCcw className="h-4 w-4" />} Wykonaj zwrot
