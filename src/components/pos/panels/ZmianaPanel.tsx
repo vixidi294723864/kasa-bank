@@ -573,6 +573,34 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                 z czasu zmiany powstanie raport. Potem oddasz go właścicielowi.
               </Alert>
             ) : null}
+            {canManage && openShift.work.length > 0 ? (
+              <div className="overflow-hidden rounded-2xl border border-slate-200/80">
+                <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs font-bold uppercase tracking-wide text-slate-500">
+                  Kto pracuje na zmianie
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {openShift.work.map((w) => {
+                    const onB = isOnBreak(w);
+                    const workNow = isWorking(w);
+                    return (
+                      <li key={w.staffId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900">{w.staffName}</span>
+                          <span className="text-xs font-medium text-slate-500">{roleLabel(w.role)}</span>
+                          <Badge color={onB ? "amber" : workNow ? "emerald" : "slate"}>
+                            {onB ? "Na przerwie" : workNow ? "Pracuje" : "Zakończył pracę"}
+                          </Badge>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-600">
+                          Czas pracy: <span className="text-slate-900">{fmtDuration(entryWorkMs(w, nowMs))}</span> · przerwy:{" "}
+                          {fmtDuration(entryBreakMs(w, nowMs))} ({w.breaks.length} z {settings.maxBreaksPerShift})
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
           </div>
         )}
       </Card>
