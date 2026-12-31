@@ -47,7 +47,7 @@ export async function POST(req:NextRequest){
 
   const rows=input.rows.map((value:Record<string,unknown>)=>row(input.action,value));
   const result=await rpc("kasa_pin_catalog_write",{p_token:token,p_work:work,p_action:input.action,p_rows:rows});
-  if(result==="conflict")return reply({error:"Stan pracy się zmienił. Odśwież panel."},409);
+  if(result==="conflict")return reply({error:"Stan pracy się zmienił lub trwa rozliczenie płatności. Odśwież panel po zakończeniu płatności."},409);
   if(result!=="ok")return reply({error:"Brak dostępu do zapisu."},403);
   return reply({ok:true});
  }catch{

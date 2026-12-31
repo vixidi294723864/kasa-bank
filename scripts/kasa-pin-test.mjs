@@ -13,7 +13,7 @@ insert into staff(id,store_id,name,role,pin_hash) values
  ('owner','shop','Właściciel','owner','legacy'),
  ('seller','shop','Kasjer','seller','legacy'),('other-owner','other','Właściciel 2','owner','legacy');
 `);
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale", "kasa-pin-pay", "kasa-pin-bank-checkout", "kasa-pin-payout"]) await db.exec(sql(migration));
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale", "kasa-pin-pay", "kasa-pin-catalog", "kasa-pin-bank-checkout", "kasa-pin-payout"]) await db.exec(sql(migration));
 const q = async (query, args = []) => (await db.query(query, args)).rows[0]?.result;
 const pin = "a".repeat(64);
 assert.equal(await q("select kasa_pin_ready() as result"), false);
@@ -94,6 +94,18 @@ assert.equal(
   await q("select kasa_pin_work_save('owner-session',$1,$2) as result", [snapshot, { ...shift, id: "concurrent" }]),
   "conflict",
 );
+// Catalog must not modify the quote while the same shop has a pending bank checkout.
+const catalogWork = await q("select kasa_pin_work_read('owner-session') as result");
+const catalogRows = [{id:"discount-test",name:"Rabat testowy",type:"percent",value:5}];
+const catalogWrite = () => q("select kasa_pin_catalog_write('owner-session',$1,'discounts',$2) as result",
+  [catalogWork, JSON.stringify(catalogRows)]);
+await db.exec("insert into kasa_private.bank_checkouts(operation_id,store_id,staff_id,digest,amount,payload) values ('11111111-2222-4333-8444-555555555555','shop','owner','fixture',100,'{}')");
+assert.equal(await catalogWrite(), "conflict");
+assert.equal(await q("select count(*)::int as result from discounts where id='discount-test'"),0);
+await db.exec("update kasa_private.bank_checkouts set status='cancelled' where store_id='shop'");
+await db.exec("insert into kasa_private.bank_checkouts(operation_id,store_id,staff_id,digest,amount,payload) values ('22222222-3333-4444-8555-666666666666','other','other-owner','fixture',100,'{}')");
+assert.equal(await catalogWrite(), "ok");
+assert.equal(await q("select count(*)::int as result from discounts where id='discount-test' and store_id='shop'"),1);
 await db.exec("select kasa_pin_logout('owner-session')");
 assert.equal(await q("select role as result from kasa_pin_session('owner-session')"), undefined);
 for (let i = 0; i < 35; i++) await q("select kasa_pin_login('missing','shop','bad','x') as result");

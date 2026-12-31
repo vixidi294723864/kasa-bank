@@ -22,6 +22,8 @@ begin
  select * into actor from public.kasa_pin_session(p_token) where role in ('owner','manager');
  if not found or not public.kasa_pin_ready() then return 'denied'; end if;
  perform 1 from public.stores where id=actor.store_id for update;
+ -- Ceny/katalog/rabaty nie mogą się zmienić podczas oczekującej rezerwacji bankowej.
+ if kasa_private.checkout_pending(actor.store_id) then return 'conflict'; end if;
  if public.kasa_pin_work_read(p_token) is distinct from p_work then return 'conflict'; end if;
  if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) not between 1 and 200 then return 'denied'; end if;
  for item in select value from jsonb_array_elements(p_rows) loop
