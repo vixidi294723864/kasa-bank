@@ -28,3 +28,7 @@ Właściciel wstrzymał aktualizację przy 10% limitu. Najpierw domknąć i wdro
 
 ## Budżet i praca
 Właściciel preferuje Sol do standardowych prac i tańsze modele do prostych, maksimum medium; na obecny etap bez Astry. Nie dokupuj kredytów. Fast tylko jeśli aktualna stawka jest identyczna jak Standard. Zapisywać commit/push małymi spójnymi etapami, raportować ważne postępy około co 30 minut i przed limitem. Nie przełączać produkcji częściowego etapu, który usuwa funkcje kasowe lub osłabia ochronę danych. Wszystkie dane zachować.
+
+## Checkpoint 22:40
+
+Właściciel zlecił mały etap administracji promocjami w trybie PIN. Implementacja nie została rozpoczęta, bo lokalny checkout jest starszy i system plików tylko do odczytu. Przed pracą pobierz aktualny branch, zachowaj zmiany i sprawdź status. Kasa w trybie PIN nadal nie została wdrożona.
