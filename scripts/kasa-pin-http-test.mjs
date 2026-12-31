@@ -96,7 +96,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|pay_edit|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -313,11 +313,30 @@ try {
   const reportId=(await db.query("select id from shifts where closed_at is not null")).rows[0].id;
   const pay=(command,cookie=owner)=>post("/api/kasa-pay",command,cookie);
   assert.equal((await pay({action:"summary"},seller)).status,403);
-  assert.equal((await pay({action:"submit",shift:reportId,note:"Test"})).status,200);
+  const draft=await(await pay({action:"summary",period:"all"})).json();
+  const revision=draft.reports.find(report=>report.id===reportId).revision;
+  assert.equal((await pay({action:"submit",shift:reportId,revision:"old",regular:{p:1}})).status,409);
+  assert.equal((await pay({action:"submit",shift:reportId,revision,regular:{foreign:1}})).status,400);
+  assert.equal((await pay({action:"submit",shift:reportId,note:"Test",revision,regular:{p:1.25},overtime:{p:0.5}})).status,200);
   assert.equal((await pay({action:"approve",shift:reportId})).status,200);
+  const rates={action:"rates",revision:draft.payRevision,seller:2400,manager:3000};
+  assert.equal((await pay(rates)).status,200);
+  assert.equal((await pay({...rates,seller:2500})).status,409);
+  const adjustment={action:"add-adjustment",operation:crypto.randomUUID(),staff:"p",name:"Testowa korekta",amount:180,kind:"allowance"};
+  assert.equal((await pay(adjustment)).status,200);
+  assert.equal((await pay(adjustment)).status,200);
+  assert.equal((await pay({...adjustment,amount:181})).status,409);
+  const adjustmentId="bon_"+adjustment.operation;
+  assert.equal((await pay({action:"remove-adjustment",id:adjustmentId})).status,200);
+  assert.equal((await pay(adjustment)).status,409);
+  assert.equal((await db.query("select count(*)::int n from kasa_private.retired_pay_adjustments where id=$1",[adjustmentId])).rows[0].n,1);
   const summary=await (await pay({action:"summary",period:"all"})).json();
   assert.equal(summary.reports[0].status,"approved");
-  assert.equal(summary.rows.find(r=>r.id==="p").bonuses,300);
+  const sellerPay=summary.rows.find(r=>r.id==="p");
+  assert.equal(sellerPay.bonuses,300);
+  assert.equal(sellerPay.rate,2400);
+  assert.equal(sellerPay.regularHours,1.25);
+  assert.equal(sellerPay.overtimeHours,0.5);
   assert.equal((await auth({action:"issue",staff:"m",pin:"8271",active:true},owner)).status,200);
   const managerResponse=await auth({action:"login",store:"s",staff:"m",pin:"8271"});
   const manager=managerResponse.headers.get("set-cookie").split(";")[0];

@@ -1,6 +1,6 @@
 import {NextRequest,NextResponse} from "next/server";
-import {readyToReply, payroll, reportOperation, PayConflict, PayDenied} from "@/lib/kasa-pay-server";
-import {requestAllowed,sessionHash,useOnePin} from "@/lib/kasa-pin-server";
+import {editPay, readyToReply, payroll, reportOperation, PayConflict, PayDenied} from "@/lib/kasa-pay-server";
+import {requestAllowed,sessionHash,useOnePin,KasaStorageError} from "@/lib/kasa-pin-server";
 
 const reply=(body:object,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
 export async function POST(req:NextRequest){
@@ -16,8 +16,13 @@ export async function POST(req:NextRequest){
      await reportOperation(token,state,body);
      return reply({ok:true});
    }
+   if(["rates","add-adjustment","remove-adjustment"].includes(body?.action)){
+     await editPay(token,state,body);
+     return reply({ok:true});
+   }
    return reply({error:"Nieznana operacja."},400);
  }catch(error){
+   if(error instanceof KasaStorageError)return reply({error:"Stan zapisu wymaga ponownego sprawdzenia."},503);
    if(error instanceof PayDenied)return reply({error:error.message},403);
    if(error instanceof PayConflict)return reply({error:error.message},409);
    return reply({error:error instanceof Error?error.message:"Operacja nie powiodła się."},400);

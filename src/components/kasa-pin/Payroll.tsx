@@ -1,13 +1,17 @@
 "use client";
-import {useState} from "react";
+import {useRef,useState} from "react";
 import {Alert,Btn,Field,Input} from "@/components/ui";
-import {fmtPln} from "@/lib/money";
+import {fmtPln,fmtPlnPlain,parsePln} from "@/lib/money";
 import {PAY_PERIOD_LABEL, type PayPeriodKind, type PeriodPayBreakdown} from "@/lib/work";
 import {pinRequest} from "./request";
 
+type ReportHours={id:string;name:string;regular:number;overtime:number};
 type Summary={
   role:string;
-  reports:{id:string;closedAt:string;status?:string}[];
+  payRevision?:string;
+  roleRates?:{seller:number;manager:number};
+  entries?:{id:string;staff_id:string;name:string;amount:number;kind:string}[];
+  reports:{id:string;closedAt:string;status?:string;revision?:string;hours?:ReportHours[]}[];
   rows:(PeriodPayBreakdown&{id:string;name:string;rate:number})[];
 };
 const STATUS:Record<string,string>={draft:"Szkic",submitted:"Oddany",approved:"Zatwierdzony",rejected:"Odrzucony"};
@@ -17,9 +21,18 @@ export default function Payroll(){
   const [to,setTo]=useState("");
   const [note,setNote]=useState("");
   const [data,setData]=useState<Summary>();
+  const [adjustments,setAdjustments]=useState<Record<string,ReportHours[]>>({});
+  const [rates,setRates]=useState({seller:"",manager:""});
+  const [entry,setEntry]=useState({staff:"",name:"",amount:"",kind:"bonus"});
+  const entryAttempt=useRef<{payload:string;operation:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  async function refresh(){setData(await pinRequest<Summary>("pay",{action:"summary",period,from,to}));}
+  async function refresh(){
+    const next=await pinRequest<Summary>("pay",{action:"summary",period,from,to});
+    setData(next);
+    if(next.roleRates)setRates({seller:fmtPlnPlain(next.roleRates.seller),manager:fmtPlnPlain(next.roleRates.manager)});
+    setAdjustments({});
+  }
   async function run(fn:()=>Promise<void>){
     setBusy(true);setError("");
     try{await fn();}catch(e){setError(e instanceof Error?e.message:"Nie udało się wykonać operacji.");}
@@ -40,17 +53,74 @@ export default function Payroll(){
       <ul className="divide-y">{data.rows.map(row=><li className="py-2" key={row.id}>
         {row.name} · {row.regularHours} h + {row.overtimeHours} h nadgodzin · {fmtPln(row.rate)}/h · <b>{fmtPln(row.total)}</b>
       </li>)}</ul>
+      {data.role==="owner"&&data.roleRates&&<details className="space-y-2">
+        <summary className="cursor-pointer font-semibold">Stawki, premie, dodatki i kary</summary>
+        {(["seller","manager"] as const).map(role=><Field key={role} label={role==="seller"?"Stawka kasjera (zł/h)":"Stawka menedżera (zł/h)"}>
+          <Input inputMode="decimal" value={rates[role]} onChange={e=>setRates(previous=>({...previous,[role]:e.target.value}))}/>
+        </Field>)}
+        <Btn disabled={busy} onClick={()=>void run(async()=>{
+          const seller=parsePln(rates.seller), manager=parsePln(rates.manager);
+          if(seller===null||manager===null)throw Error("Podaj obie stawki.");
+          await pinRequest("pay",{action:"rates",seller,manager,revision:data.payRevision});await refresh();
+        })}>Zapisz stawki</Btn>
+        <Field label="Pracownik"><select value={entry.staff} onChange={e=>setEntry(previous=>({...previous,staff:e.target.value}))}>
+          <option value="">Wybierz pracownika</option>{data.rows.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+        </select></Field>
+        <Field label="Rodzaj korekty"><select value={entry.kind} onChange={e=>setEntry(previous=>({...previous,kind:e.target.value}))}>
+          <option value="bonus">Premia</option><option value="allowance">Dodatek</option><option value="penalty">Kara</option>
+        </select></Field>
+        <Field label="Nazwa korekty"><Input value={entry.name} maxLength={80} onChange={e=>setEntry(previous=>({...previous,name:e.target.value}))}/></Field>
+        <Field label="Kwota korekty (zł)"><Input inputMode="decimal" value={entry.amount} onChange={e=>setEntry(previous=>({...previous,amount:e.target.value}))}/></Field>
+        <Btn disabled={busy||!entry.staff} onClick={()=>void run(async()=>{
+          const amount=parsePln(entry.amount);
+          if(amount===null||amount<=0)throw Error("Podaj dodatnią kwotę.");
+          const values={...entry,amount};
+          const payload=JSON.stringify(values);
+          const operation=entryAttempt.current?.payload===payload?entryAttempt.current.operation:crypto.randomUUID();
+          entryAttempt.current={payload,operation};
+          await pinRequest("pay",{action:"add-adjustment",...values,operation});
+          entryAttempt.current=null;
+          setEntry(previous=>({...previous,name:"",amount:""}));
+          await refresh();
+        })}>Dodaj korektę</Btn>
+        {data.entries?.map(adjustment=><p key={adjustment.id} className="flex items-center gap-2">
+          {data.rows.find(row=>row.id===adjustment.staff_id)?.name??adjustment.staff_id} · {adjustment.name} ·
+          {adjustment.kind==="penalty"?" −":" +"}{fmtPln(adjustment.amount)}
+          <Btn size="sm" variant="secondary" disabled={busy} onClick={()=>void run(async()=>{
+            if(!window.confirm("Wycofać korektę płac?"))return;
+            await pinRequest("pay",{action:"remove-adjustment",id:adjustment.id});await refresh();
+          })}>Wycofaj</Btn>
+        </p>)}
+      </details>}
       <Field label="Notatka lub powód odrzucenia"><Input value={note} maxLength={500} onChange={e=>setNote(e.target.value)}/></Field>
-      {data.reports.map(report=><div key={report.id} className="flex flex-wrap items-center gap-2 border-t py-2">
-        <span>{new Date(report.closedAt).toLocaleString("pl-PL")} · {STATUS[report.status??""]??"—"}</span>
-        {(report.status==="draft"||report.status==="rejected")&&<Btn size="sm" disabled={busy} onClick={()=>void run(async()=>{
-          await pinRequest("pay",{action:"submit",shift:report.id,note});await refresh();
-        })}>Oddaj raport</Btn>}
-        {data.role==="owner"&&report.status==="submitted"&&(["approve","reject"] as const).map(action=><Btn key={action} size="sm"
-          disabled={busy} onClick={()=>void run(async()=>{await pinRequest("pay",{action,shift:report.id,note});await refresh();})}>
-          {action==="approve"?"Zatwierdź raport":"Odrzuć raport"}
-        </Btn>)}
-      </div>)}
+      {data.reports.map(report=>{
+        const hours=adjustments[report.id]??report.hours??[];
+        return <div key={report.id} className="space-y-2 border-t py-2">
+          <p>{new Date(report.closedAt).toLocaleString("pl-PL")} · {STATUS[report.status??""]??"—"}</p>
+          {report.hours&&<details>
+            <summary className="cursor-pointer">Korekta godzin</summary>
+            {hours.map(row=><div key={row.id} className="grid grid-cols-2 gap-2 py-1">
+              {(["regular","overtime"] as const).map(key=><Field key={key} label={row.name+" · "+(key==="regular"?"zwykłe":"nadgodziny")}>
+                <Input type="number" step="0.01" min={0} max={48} value={row[key]} disabled={busy}
+                  onChange={e=>setAdjustments(prev=>({...prev,[report.id]:hours.map(current=>current.id===row.id
+                    ? {...current,[key]:Number(e.target.value)}:current)}))}/>
+              </Field>)}
+            </div>)}
+          </details>}
+          {(report.status==="draft"||report.status==="rejected")&&<Btn size="sm" disabled={busy} onClick={()=>void run(async()=>{
+            const edited=adjustments[report.id];
+            const changes=edited?{
+              regular:Object.fromEntries(edited.map(row=>[row.id,row.regular])),
+              overtime:Object.fromEntries(edited.map(row=>[row.id,row.overtime])),
+            }:{};
+            await pinRequest("pay",{action:"submit",shift:report.id,note,revision:report.revision,...changes});await refresh();
+          })}>Oddaj raport</Btn>}
+          {data.role==="owner"&&report.status==="submitted"&&(["approve","reject"] as const).map(action=><Btn key={action} size="sm"
+            disabled={busy} onClick={()=>void run(async()=>{await pinRequest("pay",{action,shift:report.id,note,revision:report.revision});await refresh();})}>
+            {action==="approve"?"Zatwierdź raport":"Odrzuć raport"}
+          </Btn>)}
+        </div>;
+      })}
     </>}
   </details>;
 }
