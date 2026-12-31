@@ -399,7 +399,7 @@ function digits(n: number): string {
 function newAccountNumber(state: BankState): string {
   state.seq += 1;
   const body = String(900000000000 + (state.seq % 99999999999)).padStart(12, "0").slice(-12);
-  return `1210200001${body}${String(state.seq % 1000000).padStart(4, "0")}`;
+  return `1210200001${body}${String(state.seq % 10000).padStart(4, "0")}`;
 }
 
 function newCardNumber(state: BankState): string {
@@ -1061,49 +1061,25 @@ export function repayLoan(
     counterparty: "BankSawrk",
     createdAt: now.toISOString(),
   });
-  const paidBefore = loan.installments.filter((i) => i.status === "paid");
-  // Raty pokryte w całości kapitałem oznaczamy jako zapłacone (bez odsetek).
-  for (const inst of loan.installments) {
-    if (cleared.includes(inst.no) && inst.status !== "paid") {
-      inst.status = "paid";
-      inst.paidAt = now.toISOString();
-      inst.paidAmount = inst.principal;
-    }
+  // Zachowaj numery, daty i historię także po spłacie rat spoza kolejności.
+  for (const inst of unpaid) {
+    if (!cleared.includes(inst.no)) continue;
+    inst.status = "paid";
+    inst.paidAt = now.toISOString();
+    inst.paidAmount = inst.principal;
+    inst.interest = 0;
+    inst.total = inst.principal;
   }
-  const remaining = loan.installments.filter((i) => i.status !== "paid");
-  if (remaining.length === 0) {
-    if (loan.status === "approved") loan.status = "paid";
-  } else if (input.mode !== "installments") {
-    // Przeliczenie harmonogramu: pozostały kapitał, ta sama liczba rat i oprocentowanie.
-    const newPrincipal = Math.max(0, remaining.reduce((s, i) => s + i.principal, 0));
-    const newCount = remaining.length;
-    const firstDue = Date.parse([...remaining].sort((a, b) => a.no - b.no)[0].dueDate);
-    const start = addMonths(new Date(firstDue), -1);
-    const rebuilt = buildSchedule(newPrincipal, loan.ratePercent, newCount, start);
-    const baseNo = paidBefore.length;
-    loan.installments = [
-      ...paidBefore,
-      ...rebuilt.map((inst, idx) => ({ ...inst, no: baseNo + idx + 1, dueDate: idx === 0 ? new Date(firstDue).toISOString() : inst.dueDate })),
-    ];
+  const remaining = unpaid.filter((i) => i.status !== "paid");
+  if (!remaining.length) {
+    loan.status = "paid";
   } else {
-    // Spłata wybranych rat: przelicz kwoty pozostałych rat na pozostałym kapitale z zachowaniem terminów.
-    const remainingPrincipalNow = remaining.reduce((s, i) => s + i.principal, 0);
-    const r = loan.ratePercent / 100 / 12;
-    const count = remaining.length;
-    const annuity = r === 0 ? remainingPrincipalNow / count : (remainingPrincipalNow * r) / (1 - Math.pow(1 + r, -count));
-    let left = remainingPrincipalNow;
-    const rebuilt = [...remaining]
-      .sort((a, b) => Date.parse(a.dueDate) - Date.parse(b.dueDate))
-      .map((old, idx) => {
-        const interest = Math.round(left * r);
-        let principal = Math.round(annuity - interest);
-        if (idx === count - 1) principal = left;
-        if (principal > left) principal = left;
-        if (principal < 0) principal = 0;
-        left -= principal;
-        return { ...old, no: paidBefore.length + idx + 1, principal, interest, total: principal + interest };
-      });
-    loan.installments = [...paidBefore, ...rebuilt];
+    // Kwota może obejmować tylko część kapitału pierwszej niezapłaconej raty.
+    const rebuilt = buildSchedule(remainingPrincipal - pay, loan.ratePercent, remaining.length, now);
+    remaining.forEach((inst, index) => {
+      const { principal, interest, total } = rebuilt[index];
+      Object.assign(inst, { principal, interest, total });
+    });
   }
   const remainingAfter = loan.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.principal, 0);
   return `Wcześniejsza spłata ${(pay / 100).toFixed(2)} zł bez odsetek. Pozostały kapitał: ${(remainingAfter / 100).toFixed(2)} zł${loan.status === "paid" ? ". Kredyt spłacony w całości." : ". Harmonogram przeliczony."}`;

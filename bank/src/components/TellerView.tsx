@@ -2,13 +2,18 @@
 
 import { useState } from "react";
 import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
-import { CardView } from "./parts";
+import { Cards, Form, Entry, money, Pin } from "./Operations";
 import type { BankCtx } from "./ctx";
 import {
   LOAN_LABEL,
   LOAN_RATES,
   payCode,
-  setCardActive,
+  clientAccounts as owned,
+  payByCard,
+  EMPLOYMENT_LABEL,
+  MARITAL_LABEL,
+  type EmploymentType,
+  type MaritalStatus,
   submitLoan,
   tellerCash,
   type LoanKind,
@@ -21,29 +26,31 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
   const [sub, setSub] = useState<Sub>("klienci");
 
-  const clientAccounts = state.accounts.filter((a) => a.ownerType === "client");
+  const clientAccounts = state.accounts.filter(
+    (a) => a.status === "active" && (a.ownerType === "client" || a.ownerType === "store"),
+  );
 
   const [cashAccount, setCashAccount] = useState(clientAccounts[0]?.id ?? "");
   const [cashKind, setCashKind] = useState<"deposit" | "withdraw">("deposit");
   const [cashAmount, setCashAmount] = useState("");
 
   const [loanClient, setLoanClient] = useState(state.clients[0]?.id ?? "");
-  const loanAccounts = clientAccounts.filter((a) => a.ownerId === loanClient);
-  const [loanAccount, setLoanAccount] = useState(loanAccounts[0]?.id ?? "");
+  const client = state.clients.find((c) => c.id === loanClient) ?? state.clients[0];
+  const loanAccounts = client ? owned(state, client).filter((a) => a.status === "active") : [];
   const [loanKind, setLoanKind] = useState<LoanKind>("credit");
-  const [loanAmount, setLoanAmount] = useState("");
-  const [loanMonths, setLoanMonths] = useState("24");
-  const [loanPurpose, setLoanPurpose] = useState("");
-
   const [payCodeValue, setPayCodeValue] = useState("");
   const [payPin, setPayPin] = useState("");
-  const [merchant, setMerchant] = useState(state.accounts.find((a) => a.ownerType === "store")?.number ?? "");
+  const [merchant, setMerchant] = useState(
+    state.accounts.find((a) => a.ownerType === "store")?.number ??
+      state.accounts.find((a) => a.ownerType === "bank")?.number ??
+      "",
+  );
 
   const subs: { id: Sub; label: string }[] = [
     { id: "klienci", label: "Klienci" },
     { id: "gotowka", label: "Wpłata / wypłata gotówkowa" },
     { id: "wnioski", label: "Wnioski kredytowe" },
-    { id: "terminal", label: "Terminal – płatność kodem" },
+    { id: "terminal", label: "Terminal" },
     { id: "karty", label: "Karty" },
   ];
 
@@ -67,10 +74,12 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
 
       {sub === "klienci" ? (
         <>
-          <SectionTitle sub="Konta klientów: numery, salda i historia. Pracownik banku obsługuje klientów, ale nie ma własnych pieniędzy na koncie służbowym.">Klienci banku</SectionTitle>
+          <SectionTitle sub="Konta klientów: numery, salda i historia. Pracownik banku obsługuje klientów, ale nie ma własnych pieniędzy na koncie służbowym.">
+            Klienci banku
+          </SectionTitle>
           <div className="space-y-4">
             {state.clients.map((c) => {
-              const accs = state.accounts.filter((a) => a.ownerId === c.id && a.ownerType === "client");
+              const accs = owned(state, c);
               const ids = new Set(accs.map((a) => a.id));
               const txs = state.txs.filter((t) => ids.has(t.accountId)).slice(0, 5);
               return (
@@ -78,16 +87,20 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-5 py-3">
                     <div>
                       <div className="text-base font-extrabold text-slate-900">{c.name}</div>
-                      <div className="text-xs text-slate-500">{c.email} · tel. {c.phone}</div>
+                      <div className="text-xs text-slate-500">
+                        {c.email} · tel. {c.phone}
+                      </div>
                     </div>
-                    <Badge color="blue">PIN klienta: {c.pin}</Badge>
+                    {c.kasaStaffId && <Badge color="blue">KasaSklep</Badge>}
                   </div>
                   <div className="grid gap-3 p-5 sm:grid-cols-2">
                     {accs.map((a) => (
                       <div key={a.id} className="rounded-2xl border border-slate-200 p-4">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-bold text-slate-800">{a.name}</span>
-                          <Badge color={a.kind === "business" ? "red" : "slate"}>{a.kind === "business" ? "Firmowe" : "Osobiste"}</Badge>
+                          <Badge color={a.kind === "business" ? "red" : "slate"}>
+                            {a.kind === "business" ? "Firmowe" : "Osobiste"}
+                          </Badge>
                         </div>
                         <div className="mt-1 font-mono text-xs text-slate-500">{groupNumber(a.number)}</div>
                         <div className="mt-2 text-2xl font-extrabold text-slate-900">{fmtPln(a.balance)}</div>
@@ -98,9 +111,17 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                     <ul className="divide-y divide-slate-100 border-t border-slate-100">
                       {txs.map((t) => (
                         <li key={t.id} className="flex justify-between gap-3 px-5 py-2 text-sm">
-                          <span className="truncate text-slate-700">{fmtDate(t.createdAt)} · {t.title}</span>
-                          <span className={cx("shrink-0 font-bold tabular-nums", t.amount > 0 ? "text-emerald-700" : "text-slate-900")}>
-                            {t.amount > 0 ? "+" : "−"}{fmtPln(Math.abs(t.amount))}
+                          <span className="truncate text-slate-700">
+                            {fmtDate(t.createdAt)} · {t.title}
+                          </span>
+                          <span
+                            className={cx(
+                              "shrink-0 font-bold tabular-nums",
+                              t.amount > 0 ? "text-emerald-700" : "text-slate-900",
+                            )}
+                          >
+                            {t.amount > 0 ? "+" : "−"}
+                            {fmtPln(Math.abs(t.amount))}
                           </span>
                         </li>
                       ))}
@@ -115,7 +136,9 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
 
       {sub === "gotowka" ? (
         <>
-          <SectionTitle sub="Wpłata gotówkowa zwiększa saldo konta klienta, wypłata gotówkowa zmniejsza. Pracownik rejestruje operację w placówce.">Gotówka w placówce</SectionTitle>
+          <SectionTitle sub="Wpłata gotówkowa zwiększa saldo konta klienta, wypłata gotówkowa zmniejsza. Pracownik rejestruje operację w placówce.">
+            Gotówka w placówce
+          </SectionTitle>
           <Card className="p-5">
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Konto klienta">
@@ -134,7 +157,12 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                 </Select>
               </Field>
               <Field label="Kwota (zł)">
-                <Input value={cashAmount} onChange={(e) => setCashAmount(e.target.value)} placeholder="np. 200,00" inputMode="decimal" />
+                <Input
+                  value={cashAmount}
+                  onChange={(e) => setCashAmount(e.target.value)}
+                  placeholder="np. 200,00"
+                  inputMode="decimal"
+                />
               </Field>
             </div>
             <div className="mt-4">
@@ -142,9 +170,13 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                 disabled={busy}
                 onClick={() => {
                   const amount = parsePln(cashAmount);
-                  void run((s) => {
+                  void run((s, now) => {
                     if (amount === null) throw new Error("Podaj poprawną kwotę, np. 200,00.");
-                    const msg = tellerCash(s, { tellerId: actor.id, accountId: cashAccount, amount, kind: cashKind });
+                    const msg = tellerCash(
+                      s,
+                      { tellerId: actor.id, accountId: cashAccount, amount, kind: cashKind },
+                      now,
+                    );
                     setCashAmount("");
                     return msg;
                   });
@@ -163,75 +195,99 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
             Wnioski kredytowe
           </SectionTitle>
           <Card className="p-5">
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Form
+              ctx={ctx}
+              label="Złóż wniosek"
+              action={(s, n, get) =>
+                submitLoan(
+                  s,
+                  {
+                    tellerId: actor.id,
+                    clientId: client?.id,
+                    accountId: get("account"),
+                    kind: loanKind,
+                    amount: money(get("amount")),
+                    purpose: get("purpose"),
+                    months: Number(get("months")),
+                    requestedRatePercent: Number(get("rate")),
+                    monthlyIncome: money(get("income")),
+                    otherObligations: money(get("other")),
+                    maritalStatus: get("marital") as MaritalStatus,
+                    age: Number(get("age")),
+                    dependents: Number(get("dependents")),
+                    employmentType: get("job") as EmploymentType,
+                    employmentYears: Number(get("years")),
+                    assetsValue: money(get("assets")),
+                  },
+                  n,
+                )
+              }
+            >
               <Field label="Klient">
-                <Select
-                  value={loanClient}
-                  onChange={(e) => {
-                    const cid = e.target.value;
-                    setLoanClient(cid);
-                    const first = clientAccounts.find((a) => a.ownerId === cid);
-                    setLoanAccount(first?.id ?? "");
-                  }}
-                >
+                <Select value={client?.id ?? ""} onChange={(e) => setLoanClient(e.target.value)}>
                   {state.clients.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {c.name} · {c.email}
                     </option>
                   ))}
                 </Select>
               </Field>
-              <Field label="Konto do wypłaty">
-                <Select value={loanAccount} onChange={(e) => setLoanAccount(e.target.value)}>
+              <Field label="Konto wypłaty i spłaty">
+                <Select name="account" required key={client?.id}>
                   {loanAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name}
+                      {a.name} · …{a.number.slice(-4)}
                     </option>
                   ))}
                 </Select>
               </Field>
-              <Field label="Rodzaj" hint={`Oprocentowanie: ${LOAN_RATES[loanKind]}% w skali roku`}>
+              <Field label="Rodzaj">
                 <Select value={loanKind} onChange={(e) => setLoanKind(e.target.value as LoanKind)}>
-                  <option value="loan">Pożyczka</option>
-                  <option value="credit">Kredyt</option>
-                  <option value="mortgage">Kredyt hipoteczny</option>
+                  {Object.entries(LOAN_LABEL).map(([v, t]) => (
+                    <option key={v} value={v}>
+                      {t}
+                    </option>
+                  ))}
                 </Select>
               </Field>
-              <Field label="Kwota (zł)">
-                <Input value={loanAmount} onChange={(e) => setLoanAmount(e.target.value)} placeholder="np. 5000,00" inputMode="decimal" />
+              <Entry
+                name="rate"
+                label="Proponowane oprocentowanie (%)"
+                key={loanKind}
+                defaultValue={LOAN_RATES[loanKind]}
+                type="number"
+                step=".01"
+                min={1}
+                max={30}
+              />
+              <Entry name="amount" label="Kwota (zł)" inputMode="decimal" />
+              <Entry label="Okres (miesiące)" name="months" type="number" min={3} max={360} defaultValue={24} />
+              <Entry name="purpose" label="Cel" minLength={3} />
+              <Entry name="income" label="Miesięczny dochód netto (zł)" />
+              <Entry name="other" label="Miesięczne zobowiązania (zł)" defaultValue={0} />
+              <Entry name="assets" label="Majątek (zł)" defaultValue={0} />
+              <Entry name="age" label="Wiek" type="number" min={18} max={100} />
+              <Entry name="dependents" label="Osoby na utrzymaniu" type="number" min={0} defaultValue={0} />
+              <Field label="Stan cywilny">
+                <Select name="marital">
+                  {Object.entries(MARITAL_LABEL).map(([v, t]) => (
+                    <option key={v} value={v}>
+                      {t}
+                    </option>
+                  ))}
+                </Select>
               </Field>
-              <Field label="Okres spłaty (miesiące)">
-                <Input value={loanMonths} onChange={(e) => setLoanMonths(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="np. 24" inputMode="numeric" />
+              <Field label="Zatrudnienie">
+                <Select name="job">
+                  {Object.entries(EMPLOYMENT_LABEL).map(([v, t]) => (
+                    <option key={v} value={v}>
+                      {t}
+                    </option>
+                  ))}
+                </Select>
               </Field>
-              <Field label="Cel">
-                <Input value={loanPurpose} onChange={(e) => setLoanPurpose(e.target.value)} placeholder="np. Naprawa samochodu" maxLength={120} />
-              </Field>
-            </div>
-            <div className="mt-4">
-              <Btn
-                disabled={busy}
-                onClick={() => {
-                  const amount = parsePln(loanAmount);
-                  void run((s) => {
-                    if (amount === null) throw new Error("Podaj poprawną kwotę wniosku, np. 5000,00.");
-                    const msg = submitLoan(s, {
-                      tellerId: actor.id,
-                      clientId: loanClient,
-                      accountId: loanAccount,
-                      kind: loanKind,
-                      amount,
-                      months: Number(loanMonths),
-                      purpose: loanPurpose,
-                    });
-                    setLoanAmount("");
-                    setLoanPurpose("");
-                    return msg;
-                  });
-                }}
-              >
-                Złóż wniosek
-              </Btn>
-            </div>
+              <Entry name="years" label="Staż pracy (lata)" type="number" min={0} step=".1" max={60} />
+            </Form>
           </Card>
           <SectionTitle>Wnioski i kredyty</SectionTitle>
           <Card className="overflow-hidden">
@@ -240,17 +296,40 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                 <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
                   <div>
                     <div className="font-bold text-slate-900">
-                      {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)} · {l.months} mies.
+                      {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} ·{" "}
+                      {fmtPln(l.amount)} · {l.months} mies.
                     </div>
-                    <div className="text-xs text-slate-500">Cel: {l.purpose} · złożony {fmtDate(l.createdAt)}</div>
-                    {l.status === "rejected" ? <div className="text-xs font-semibold text-red-700">Odrzucony: {l.rejectReason}</div> : null}
+                    <div className="text-xs text-slate-500">
+                      Cel: {l.purpose} · złożony {fmtDate(l.createdAt)}
+                    </div>
+                    {l.status === "rejected" ? (
+                      <div className="text-xs font-semibold text-red-700">Odrzucony: {l.rejectReason}</div>
+                    ) : null}
                   </div>
-                  <Badge color={l.status === "pending" ? "amber" : l.status === "approved" ? "green" : l.status === "rejected" ? "red" : "slate"}>
-                    {l.status === "pending" ? "Oczekuje" : l.status === "approved" ? "Zatwierdzony" : l.status === "rejected" ? "Odrzucony" : "Spłacony"}
+                  <Badge
+                    color={
+                      l.status === "pending"
+                        ? "amber"
+                        : l.status === "approved"
+                          ? "green"
+                          : l.status === "rejected"
+                            ? "red"
+                            : "slate"
+                    }
+                  >
+                    {l.status === "pending"
+                      ? "Oczekuje"
+                      : l.status === "approved"
+                        ? "Zatwierdzony"
+                        : l.status === "rejected"
+                          ? "Odrzucony"
+                          : "Spłacony"}
                   </Badge>
                 </li>
               ))}
-              {state.loans.length === 0 ? <li className="px-5 py-6 text-center text-sm text-slate-500">Brak wniosków.</li> : null}
+              {state.loans.length === 0 ? (
+                <li className="px-5 py-6 text-center text-sm text-slate-500">Brak wniosków.</li>
+              ) : null}
             </ul>
           </Card>
         </>
@@ -259,15 +338,27 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
       {sub === "terminal" ? (
         <>
           <SectionTitle sub="Terminal przyjmuje 6-cyfrowy kod od klienta, sprawdza PIN klienta i pobiera kwotę z jego konta. Kod jest jednorazowy i ważny 10 minut.">
-            Terminal – płatność kodem
+            Terminal
           </SectionTitle>
           <Card className="p-5">
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Kod 6-cyfrowy">
-                <Input value={payCodeValue} onChange={(e) => setPayCodeValue(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="000000" inputMode="numeric" className="font-mono text-lg tracking-widest" />
+                <Input
+                  value={payCodeValue}
+                  onChange={(e) => setPayCodeValue(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="000000"
+                  inputMode="numeric"
+                  className="font-mono text-lg tracking-widest"
+                />
               </Field>
               <Field label="PIN klienta">
-                <Input value={payPin} onChange={(e) => setPayPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" inputMode="numeric" type="password" />
+                <Input
+                  value={payPin}
+                  onChange={(e) => setPayPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  placeholder="••••"
+                  inputMode="numeric"
+                  type="password"
+                />
               </Field>
               <Field label="Konto odbiorcy (np. sklep)">
                 <Select value={merchant} onChange={(e) => setMerchant(e.target.value)}>
@@ -285,8 +376,8 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               <Btn
                 disabled={busy}
                 onClick={() =>
-                  void run((s) => {
-                    const msg = payCode(s, { code: payCodeValue, pin: payPin, merchantNumber: merchant });
+                  void run((s, now) => {
+                    const msg = payCode(s, { code: payCodeValue, pin: payPin, merchantNumber: merchant }, now);
                     setPayCodeValue("");
                     setPayPin("");
                     return msg;
@@ -297,26 +388,27 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               </Btn>
             </div>
           </Card>
-          <InfoNote>Kody demo generuje klient w zakładce „Płatność kodem”. W przyszłości ten terminal połączy się z kasą sklepową.</InfoNote>
+          <Card className="p-5 space-y-3">
+            <h3 className="font-bold">Płatność kartą na konto sklepu</h3>
+            <Form
+              ctx={ctx}
+              label="Pobierz z karty"
+              action={(s, n, get) =>
+                payByCard(
+                  s,
+                  { cardNumber: get("number"), barcode: get("number"), pin: get("pin"), amount: money(get("amount")) },
+                  n,
+                ).message
+              }
+            >
+              <Entry name="number" label="Numer karty lub kod kreskowy" />
+              <Pin />
+              <Entry name="amount" label="Kwota (zł)" />
+            </Form>
+          </Card>
         </>
       ) : null}
-
-      {sub === "karty" ? (
-        <>
-          <SectionTitle sub="Pracownik może zablokować albo odblokować kartę klienta (np. po zgłoszeniu zgubienia).">Karty klientów</SectionTitle>
-          <div className="grid gap-4 lg:grid-cols-2">
-            {state.cards.map((c) => (
-              <CardView
-                key={c.id}
-                card={c}
-                accountName={state.accounts.find((a) => a.id === c.accountId)?.name ?? ""}
-                busy={busy}
-                onToggle={() => void run((s) => setCardActive(s, { cardId: c.id, active: !c.active, actorId: actor.id }))}
-              />
-            ))}
-          </div>
-        </>
-      ) : null}
+      {sub === "karty" && <Cards ctx={ctx} />}
     </div>
   );
 }
