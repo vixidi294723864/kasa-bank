@@ -303,7 +303,7 @@ const payBonusFromRow = (r: Row): PayBonus => ({
   staffId: r.staff_id,
   name: r.name ?? "",
   amount: Number(r.amount ?? 0),
-  kind: r.kind === "allowance" ? "allowance" : "bonus",
+  kind: r.kind === "allowance" ? "allowance" : r.kind === "penalty" ? "penalty" : "bonus",
   createdAt: r.created_at,
 });
 const payBonusToRow = (b: PayBonus): Row => ({

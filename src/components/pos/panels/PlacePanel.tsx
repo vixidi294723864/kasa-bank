@@ -172,7 +172,7 @@ export function PlacePanel({ pos }: { pos: PosCtx }) {
         amount,
         kind: draft.kind,
       });
-      setBonusDrafts((d) => ({ ...d, [targetId]: EMPTY_BONUS }));
+      setBonusDrafts((d) => ({ ...d, [targetId]: { ...EMPTY_BONUS, kind: draft.kind } }));
     }, `${BONUS_KIND_LABEL[draft.kind]} dodana.`);
   }
 

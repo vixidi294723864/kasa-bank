@@ -602,13 +602,13 @@ export interface PayCalc {
   total: number;
 }
 
-/** Wyliczenie wypłaty: godziny × stawka + premie i dodatki (wszystko w groszach). */
+/** Wyliczenie wypłaty: godziny × stawka + premie i dodatki − kary (wszystko w groszach). */
 export function payForHours(hours: number, hourlyRate: number, bonusesTotal: number = 0): PayCalc {
   const h = Math.max(0, Number(hours) || 0);
   const rate = Math.max(0, Math.round(Number(hourlyRate) || 0));
-  const bonuses = Math.max(0, Math.round(Number(bonusesTotal) || 0));
+  const bonuses = Math.round(Number(bonusesTotal) || 0);
   const base = Math.round(h * rate);
-  return { base, bonuses, total: base + bonuses };
+  return { base, bonuses, total: Math.max(0, base + bonuses) };
 }
 
 export interface ShiftPayCalc {
