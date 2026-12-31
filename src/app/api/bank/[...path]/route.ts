@@ -1,3 +1,4 @@
+import { identity, rpc, useOnePin, requestAllowed } from "@/lib/kasa-pin-server";
 import { openOperatorSession, operatorRole, operatorCookie } from "@/lib/bank-operator-server";
 // Przekaźnik kasy do API banku (BankSawrk). Klucz BANK_API_KEY zostaje na serwerze (nie w przeglądarce).
 // Zmienne środowiskowe: BANK_APP_URL, BANK_API_KEY.
@@ -19,6 +20,7 @@ async function forward(req: NextRequest, path: string[]) {
     return NextResponse.json({ ok: false, error: "Niedozwolone źródło żądania." }, { status: 403 });
   }
   if (req.method === "POST" && action === "session") {
+    if (useOnePin) return NextResponse.json({ ok: false, error: "Zaloguj się nowym PIN-em kasy." }, { status: 404 });
     const input = await req.json().catch(() => null);
     const ticket = openOperatorSession(input?.code);
     if (!ticket) return NextResponse.json({ ok: false, error: "Nieprawidłowy kod operatora." }, { status: 401 });
@@ -52,7 +54,31 @@ async function forward(req: NextRequest, path: string[]) {
   if (path.length !== 1 || !allowed.includes(action)) {
     return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
   }
-  const role = operatorRole(req.cookies.get(operatorCookie)?.value ?? "");
+  let role: string | undefined;
+  if (useOnePin) {
+    if (!requestAllowed(req)) return NextResponse.json({ ok: false }, { status: 403 });
+    try {
+      const person = await identity(req);
+      if (!person) return NextResponse.json({ ok: false, error: "Zaloguj się PIN-em kasy." }, { status: 401 });
+      if (person.store_id !== process.env.KASA_BANK_STORE_ID || person.role === "viewer") {
+        return NextResponse.json(
+          { ok: false, error: "Brak dostępu do banku dla tej roli lub sklepu." },
+          { status: 403 },
+        );
+      }
+      if (!(await rpc("kasa_pin_ready"))) {
+        return NextResponse.json(
+          { ok: false, error: "Integracja oczekuje na zamknięcie publicznego dostępu do danych kasy." },
+          { status: 503 },
+        );
+      }
+      role = person.role;
+    } catch {
+      return NextResponse.json({ ok: false, error: "Usługa logowania jest niedostępna." }, { status: 503 });
+    }
+  } else {
+    role = operatorRole(req.cookies.get(operatorCookie)?.value ?? "");
+  }
   if (!role) return NextResponse.json({ ok: false, error: "Zaloguj operatora bankowego." }, { status: 401 });
   if (role === "seller" && action !== "pay" && action !== "ping") {
     return NextResponse.json({ ok: false, error: "Brak uprawnień operatora bankowego." }, { status: 403 });

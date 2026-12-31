@@ -60,6 +60,15 @@ const pendingOperations = new Map<string, { body: string; id: ReturnType<typeof 
 let authentication: Promise<void> | undefined;
 const requestHeaders = { "Content-Type": "application/json", "x-bank-request": "1" };
 export async function endOperatorSession() {
+  if (process.env.NEXT_PUBLIC_KASA_BANK_AUTH_MODE === "pin") {
+    const result = await fetch("/api/kasa-auth", {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify({ action: "logout" }),
+    });
+    if (!result.ok) throw Error("Nie udało się zamknąć sesji kasy.");
+    return;
+  }
   const result = await fetch("/api/bank/logout", { method: "POST", headers: requestHeaders });
   if (!result.ok) throw Error("Nie udało się zamknąć sesji bankowej.");
 }
@@ -97,6 +106,9 @@ async function callBank<T>(
       body: serialized,
     });
   let res = await send().catch(() => send());
+  if (res.status === 401 && process.env.NEXT_PUBLIC_KASA_BANK_AUTH_MODE === "pin") {
+    throw new OperatorLoginFailed("Sesja kasy wygasła. Zaloguj się PIN-em.");
+  }
   if (res.status === 401) {
     try {
       await signInOperator();

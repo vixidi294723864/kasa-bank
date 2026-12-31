@@ -1,0 +1,40 @@
+# Jeden PIN w kasie — plan i granice wdrożenia
+
+Punkt startowy: 66cf4bd. Produkcyjna integracja banku działa z kodem operatora. Ten etap przygotowuje prywatną tożsamość pracownika, wydanie nowych PIN-ów i powiązanie jej z przekaźnikiem bankowym. Bez zmiany danych produkcyjnych.
+
+## Inwentaryzacja
+
+- /sklep używa starego hasła sklepu, następnie PinLogin sprawdza publiczny pinHash. /kasa i /skaner korzystają z tej samej klawiatury, a role i wyboru sklepu pilnuje przeglądarka. Identyfikatory z sessionStorage przydają się do wyboru widoku, ale nie potwierdzają tożsamości.
+- /admin czyta publiczną tabelę admins i zarządza sklepami. Panel pracowników edytuje role, PIN i kody kart. Import oraz seed używają tych samych metod backendu. Stare hasła i skróty traktujemy jako ujawnione.
+- SupabaseBackend z przeglądarki wykonuje CRUD dla katalogu, promocji, klientów, kuponów, paragonów, zwrotów, zmian, płac i ustawień. Samo przeniesienie tych wywołań do proxy pozostawiłoby możliwość podania cudzych ID i zmiany reguł rozliczeń.
+- Skaner korzysta z osobnego połączenia Realtime oraz z lokalnego kanału dla trybu offline. Cron używa wspólnego interfejsu backendu. Bank potrzebuje odczytu staff, stores i receipts przez service_role.
+
+## Kolejność zmian
+
+1. Prywatny rejestr poświadczeń z rolą i sklepem, sesje odwoływane po zmianach i serwerowe limity. Jednorazowy bootstrap wskazanego właściciela. Wydanie PIN-ów bez zmiany ID. Roboczo ok. 1 etapu implementacji i testów.
+2. Przenieść zarządzanie sklepem, administratorem, pracownikiem i role do serwera. Uprawnienia administracyjne oddzielić od tożsamości POS. Dodać odczyty per sklep i rola, bez zwracania pól poświadczeń. Przenosić operacje według przeznaczenia, np. sprzedaż wystawia serwer na podstawie katalogu, koszyka i aktywnej zmiany. Limity nadgodzin, premie/kary i uprawnienia zwrotu ponownie sprawdza serwer. Operacje łączące kilka tabel muszą być atomowe. Ok. 2–3 oddzielne etapy wdrożeniowe z testami regresji.
+3. Sprawdzić osobno import/eksport, zakładanie sklepu, cron i kanały skanera oraz tryb lokalny bez dostępu do banku. Wymienić stare hasła, odciąć granty anon i authenticated dopiero po próbie wszystkich ścieżek na stagingu. Bank zachowuje wymagany grant SELECT. Ok. 1–2 etapy z testami na danych syntetycznych.
+
+Przekaźnik w trybie jednego PIN-u sprawdza brak publicznych uprawnień do tabel źródłowych przed przekazaniem operacji do banku. Pozostawienie publicznego zapisu do paragonów, zmian lub płac umożliwiałoby wpływ na rozliczenia właściciela także po poprawnym logowaniu pracownika. Do tego czasu tryb jednego PIN-u służy do prób na izolowanych danych.
+
+## Zapisany etap
+
+Prywatny rejestr i sesje działają na izolowanej bazie. Ekran /kasa-dostep jest punktem testowym z odświeżaniem profilu, wylogowaniem i wydawaniem PIN-ów. Przy logowaniu identyfikatory sklepu i pracownika wskazują konto. Jedynym poświadczeniem pracownika jest PIN. To jeszcze nie zastępuje ekranów /sklep, /admin, /kasa i /skaner. Stare ekrany, import, eksport, automat i lokalna kasa działają według dotychczasowych zasad. W trybie jednego PIN-u stary kod bankowy nie jest akceptowany, a przepływy POS nadal wymagają etapu 2. Uprawnienia nagłówka transportowego, dane z przeglądarki i stare karty pracownika nie nadają roli bankowej.
+
+### Izolowana konfiguracja
+
+- KASA_BANK_AUTH_MODE=pin w serwerze i NEXT_PUBLIC_KASA_BANK_AUTH_MODE=pin podczas budowania podglądu. Produkcja pozostaje na istniejącym trybie, dopóki nie przejdzie pełnej migracji POS.
+- KASA_ORIGIN jest dokładnym originem HTTPS projektu kasy bez ukośnika na końcu. Lokalna próba używa http://127.0.0.1:4310.
+- KASA_SUPABASE_URL i KASA_SUPABASE_SERVICE_KEY wskazują wyłącznie izolowaną bazę podczas testów. Klucz serwisowy wyłącznie po stronie serwera. KASA_PIN_SECRET to niezależny losowy sekret co najmniej 32 znaków. Jego rotacja wymaga wydania nowych PIN-ów.
+- KASA_BOOTSTRAP_OWNER_ID wskazuje istniejący identyfikator właściciela, a KASA_BOOTSTRAP_SECRET to losowy sekret co najmniej 32 znaków. Ustaw go przez chroniony mechanizm środowiskowy. W /kasa-dostep użyj sekcji pierwszego uruchomienia, ustaw nowy PIN, usuń sekret startowy z konfiguracji i odtwórz serwer z aktualną konfiguracją. Znacznik w bazie chroni przed ponownym użyciem.
+- KASA_BANK_STORE_ID musi odpowiadać BANK_STORE_ID w banku. BANK_APP_URL wskazuje izolowany bank. Oba serwery zachowują dotychczasowy mechanizm wspólnego BANK_API_KEY i identyfikatory operacji. Sprzedawca może przyjąć płatność, menedżer i właściciel mogą również wykonać operacje rozliczeniowe. Podgląd jest odcięty od banku. Dostęp czeka na odebranie efektywnych praw publicznych do tabel źródłowych, także grantów kolumnowych.
+- Sesja ma 8 godzin, przechowuje tylko losowy token w HttpOnly SameSite=Strict, a w bazie jedynie jego skrót. Usunięcie pracownika, zmiana roli, przypisania, starego PIN-u lub blokady sklepu unieważnia sesję. Nowy PIN właściciel wydaje po potwierdzeniu tożsamości. Zmiana roli jest osobnym etapem administracyjnym. Zwykłe wydanie PIN-u nie zatwierdza automatycznie zmienionej roli.
+- Limit wynosi pięć prób na konto na 15 minut oraz 30 prób globalnie na minutę. Wspólny limit może czasowo blokować także poprawne logowania. Wskaźniki blokady, bootstrapu i prób pozostają po stronie bazy.
+
+### Kopia i odzyskiwanie
+
+Po wgraniu addytywnego kasa-pin.sql, w uzgodnionym oknie blokady zapisów użyj kasa-pin-backup.sql. Zachowaj numer backup_batch. Próba odtworzenia kasa-pin-restore-check.sql po ustawieniu kasa.restore_batch w tej samej sesji kopiuje wiersze do tabel tymczasowych. Sprawdza skrót i identyczność po odtworzeniu, raportuje tylko liczbę tabel. Dane zapisuj i porównuj w bazie. Kopia obejmuje dane źródłowe 15 tabel, w tym publiczne stare skróty. Rozdziel ją od dostępu serwerów i ogranicz dostęp do właściciela bazy. Prywatna warstwa PIN zachowuje istniejące ID, bez wgrywania seeda. Cofnięcie samego etapu polega na wyłączeniu trybu PIN i zachowaniu prywatnych tabel oraz kopii. Po odcięciu starych uprawnień powrót do produkcji wymaga zgodnej wersji serwera. W razie awarii pozostaw bramkę zamkniętą i uzgodnij późniejsze zapisy przed jakąkolwiek podmianą stanu.
+
+### Weryfikacja
+
+Uruchom testy w osobnym katalogu z pakietem @electric-sql/pglite 0.6.4. Skopiuj tam scripts/kasa-pin-test.mjs i uruchom z katalogu repozytorium. Test HTTP wymaga lokalnego builda kasy i uruchomienia serwera Next.js na porcie 4310 oraz testu scripts/kasa-pin-http-test.mjs z tego samego katalogu zależności. Ustaw zmienne według konfiguracji izolowanej oraz KASA_SUPABASE_URL i BANK_APP_URL na http://127.0.0.1:4311, właściciela na o, sklep na s i generowane wartości testowe dla kluczy. Test uruchamia PGlite, imitację HTTP PostgREST i atrapę docelowego banku na porcie 4311. Przed wdrożeniem potrzebna jest próba na izolowanym Supabase z prawdziwym PostgREST oraz pełną sprzedażą, wypłatą, zwrotem, skanerem i odtworzeniem danych kasy.

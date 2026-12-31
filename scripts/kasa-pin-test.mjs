@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+
+const db = new PGlite();
+const sql = (name) => fs.readFileSync("supabase/" + name + ".sql", "utf8");
+await db.exec("create role anon; create role authenticated; create role service_role bypassrls");
+await db.exec(sql("schema").split("insert into admins")[0]);
+await db.exec(`
+insert into stores(id,name,login,password_hash) values
+ ('shop','Syntetyczny','shop','legacy'),('other','Inny','other','legacy');
+insert into staff(id,store_id,name,role,pin_hash) values
+ ('owner','shop','Właściciel','owner','legacy'),
+ ('seller','shop','Kasjer','seller','legacy'),('other-owner','other','Właściciel 2','owner','legacy');
+`);
+await db.exec(sql("kasa-pin"));
+const q = async (query, args=[]) => (await db.query(query,args)).rows[0]?.result;
+const pin = "a".repeat(64);
+assert.equal(await q("select kasa_pin_ready() as result"),false);
+await db.exec(sql("kasa-pin-backup"));
+const batch = await q("select max(batch)::text as result from kasa_private.backups");
+await db.exec("set kasa.restore_batch='"+batch+"'");
+const restoration = await db.exec(sql("kasa-pin-restore-check"));
+assert.equal(restoration.at(-2).rows[0].verified_tables,15);
+await db.exec("set role anon");
+await assert.rejects(db.exec("select * from kasa_private.people"),/permission denied/);
+await assert.rejects(db.exec("select kasa_pin_ready()"),/permission denied/);
+await db.exec("reset role");
+assert.equal(await q("select kasa_pin_bootstrap('owner',$1) as result",[pin]),true);
+assert.equal(await q("select kasa_pin_bootstrap('owner',$1) as result",[pin]),false);
+assert.equal(await q("select kasa_pin_login('owner','shop','legacy','bad') as result"),"denied");
+assert.equal(await q("select kasa_pin_login('owner','shop',$1,'owner-session') as result",[pin]),"ok");
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result",[pin]),false);
+await db.exec("revoke all on all tables in schema public from anon,authenticated");
+assert.equal(await q("select kasa_pin_ready() as result"),true);
+assert.equal(await q("select kasa_pin_issue('owner-session','other-owner',$1,true) as result",[pin]),false);
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result",[pin]),true);
+assert.equal(await q("select kasa_pin_login('seller','other',$1,'wrong-shop') as result",[pin]),"denied");
+for(let i=0;i<5;i++)assert.equal(await q("select kasa_pin_login('seller','shop','bad','rejected') as result"),"denied");
+assert.equal(await q("select kasa_pin_login('seller','shop',$1,'limited') as result",[pin]),"limited");
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result",[pin]),true);
+assert.equal(await q("select kasa_pin_login('seller','shop',$1,'seller-session') as result",[pin]),"ok");
+assert.equal(await q("select role as result from kasa_pin_session('seller-session')"),"seller");
+assert.equal(await q("select kasa_pin_issue('seller-session','owner',$1,true) as result",[pin]),false);
+await db.exec("update staff set role='manager' where id='seller'");
+assert.equal(await q("select role as result from kasa_pin_session('seller-session')"),undefined);
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result",[pin]),false);
+await db.exec("update staff set role='seller' where id='seller'");
+assert.equal(await q("select role as result from kasa_pin_session('seller-session')"),undefined);
+await db.exec("update stores set blocked=true where id='shop';update stores set blocked=false where id='shop'");
+assert.equal(await q("select role as result from kasa_pin_session('owner-session')"),undefined);
+assert.equal(await q("select kasa_pin_login('owner','shop',$1,'owner-session') as result",[pin]),"ok");
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,false) as result",[pin]),true);
+assert.equal(await q("select role as result from kasa_pin_session('seller-session')"),undefined);
+await db.exec("select kasa_pin_logout('owner-session')");
+assert.equal(await q("select role as result from kasa_pin_session('owner-session')"),undefined);
+for(let i=0;i<35;i++)await q("select kasa_pin_login('missing','shop','bad','x') as result");
+assert.equal(await q("select kasa_pin_login('owner','shop',$1,'limited-owner') as result",[pin]),"limited");
+await db.close();
+console.log("OK: kopia i odtworzenie 15 tabel, role, limity i unieważnianie sesji");
