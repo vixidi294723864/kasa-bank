@@ -48,6 +48,18 @@ Tabele kasy (bez zmian): `admins`, `stores` (`store_demo`), `staff`, `categories
 
 Tabele banku (prefiks `bank_`): `bank_records` (`id text primary key`, `data jsonb`, `updated_at`). Jeden wiersz `demo` = cały stan banku (klienci, pracownicy, konta, karty, transakcje, kody, lokaty, kredyty, podatki, wypłaty, powiązania z pracownikami sklepu, zlecenia wypłat z kasy).
 
+## BankSawrk – implementacja i status
+
+Produkcja `https://banksawrk.vercel.app` pozostała na wcześniejszej wersji opisanej w tabeli danych demo poniżej. Nowy interfejs jest wyłącznie na `iris/bank-ui-completion` i nie został wdrożony. Nowa wersja nie tworzy już seeda demo przy pustym stanie, ma logowanie administratora, klienta, firmy, pracownika i menedżera; ekran startowy administratora ma login `admin`, hasło `bank123`. Przed jakimkolwiek udostępnieniem należy ustalić politykę konta administratora i dostępów.
+
+Nowe widoki udostępniają zarządzanie klientami, rachunkami i kartami, zlecenia, faktury, ocenę wniosków, zmianę stopy przez menedżera, trzy tryby wcześniejszej spłaty i symulowany zegar. Właściciel sklepu ma widok osobistego rachunku i rachunku sklepu. Rachunek operacyjny banku jest osobny. Lista pozostałych mechanik powyżej opisuje możliwości starej wersji produkcyjnej i rdzenia. Nowy UI i pełna zgodność każdego przepływu zostały sprawdzone tylko lokalnie w syntetycznym środowisku. Szczegóły w PLAN.md.
+
+Konfiguracja banku wymaga jawnych `NEXT_PUBLIC_SUPABASE_URL` oraz `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Brak wartości nie uruchamia automatycznie połączenia z produkcją. Przy testach lokalnych ustawiaj URL do mocka na loopback, klucz testowy i `BANK_API_KEY` testowy. Kasa używa `BANK_APP_URL` oraz `BANK_API_KEY` po stronie serwera. Nie przekazuj sekretu do przeglądarki ani repozytorium.
+
+Zapis banku nadal przechowuje jeden dokument JSON `bank_records.id='demo'`. Nowy zapis stosuje warunkowy PATCH po `updated_at`; konflikt zwraca HTTP 409 i UI ładuje nowszy stan. To ogranicza nadpisywanie przez równoczesne zgodne wersje aplikacji, lecz nie weryfikuje tożsamości ani uprawnień.
+
+**Ograniczenie dostępu:** aktualny `supabase/bank.sql` nadal przyznaje rolom `anon` i `authenticated` pełny CRUD do całej tabeli bankowej. UI przeglądarkowy używa klucza anon. Proxy kasy ma wspólny klucz techniczny, ale nie sprawdza sesji ani roli osoby wywołującej. Nie używaj tej konfiguracji do prawdziwych klientów. Wdrożenie z prawdziwymi danymi wymaga auth, kontroli roli i właściciela, RLS, serwerowego dostępu do danych i idempotencji. Bezpieczny plan przejścia starego stanu jest w PLAN.md. Nie resetuj ani nie usuwaj dokumentu w celu migracji.
+
 ## Kasa – mechaniki
 
 Role (logowanie PIN-em na `/kasa`, wybór sklepu): **właściciel** (PIN demo 0000) – wszystko; **menedżer** (1111) – panel zależny od pracy na zmianie; **sprzedawca/kasjer** (2222) – sprzedaż, zmiana, własne paragony, kasa zablokowana bez otwartej zmiany; **podgląd** (3333) – tylko raporty.
@@ -88,7 +100,7 @@ Role: **klient** (e-mail + hasło albo PIN demo), **pracownik banku** (PIN), **m
 - Powiązanie „pracownik sklepu → konto w banku”: `bank.ts` → `ensureBankExtras` (tworzy konta i klientów dla Kasi Wiśniewskiej `staff_seller` i Marka Nowaka `staff_manager`; Ola Wyrwij i Piotr Zieliński celowo nie mają konta, żeby testować „brak konta”). Konta pracowników sklepu mają numery `…1111` (Kasia) i `…1212` (Marek); PIN-y klientów 4567 / 5678, hasło `sklep123`.
 - Konto firmowe sklepu: `12 1020 0001 0000 0000 0000 0505`. Konto Urzędu Skarbowego: `12 1020 0001 0000 0000 0000 1010`.
 
-## Dane demo
+## Stan starej wersji produkcyjnej i dane demo
 
 Kasa (`/kasa`, sklep demo): PIN-y – właściciel 0000 (Anna Kowalska), menedżer 1111 (Marek Nowak; drugi menedżer Ola Wyrwij), sprzedawca 2222 (Kasia Wiśniewska), podgląd 3333 (Piotr Zieliński). Produkty, promocje, kupony, klienci i pracownicy z seeda kasy.
 

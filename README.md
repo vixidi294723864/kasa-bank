@@ -329,3 +329,10 @@ Klucze wklej do `.env.local` lokalnie oraz do Environment Variables w Vercel. Ni
 - Skanowanie kamerą na prawdziwym telefonie (w teście nie ma kamery – sprawdzona została część bez kamery: łączenie z kasą i wysyłanie kodów). Pamiętaj: kamera w przeglądarce wymaga HTTPS (Vercel) albo `localhost`.
 - Druk na prawdziwej drukarce termicznej 58 mm (sprawdzone tylko wywołanie okna drukowania i obszar wydruku; wygląd na papierze zależy od drukarki i sterownika).
 - Długotrwałe używanie z wieloma urządzeniami naraz (Supabase nie ma transakcji przy kasie – przy jednoczesnej sprzedaży na dwóch kasach numer paragonu mógłby się powtórzyć; dla jednej kasy na sklep to bez znaczenia).
+
+
+## Status BankSawrk
+
+BankSawrk ma nową implementację na gałęzi `iris/bank-ui-completion`. Nie została wdrożona. Produkcja działa na starszej wersji opisanej wcześniej w tym README. Nowa wersja wymaga jawnego `NEXT_PUBLIC_SUPABASE_URL` i `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Do lokalnych testów użyj wyłącznie syntetycznego mocka pod adresem loopback, osobnego klucza testowego, `BANK_API_KEY` testowego oraz `BANK_APP_URL` wskazującego lokalny bank. Brak konfiguracji nie oznacza bezpiecznego trybu demo. Nie wskazuj testów na Kasa2.
+
+Zapis banku korzysta z warunkowego PATCH i zwraca 409 przy konflikcie zgodnych zapisów. Aktualne RLS w `supabase/bank.sql` nadal daje anon pełny dostęp do `bank_records`, a proxy kasy nie sprawdza roli użytkownika. Ta gałąź wymaga auth, RLS, serwerowej kontroli uprawnień i idempotencji przed użyciem z realnymi danymi. Nie resetuj starego JSON. Plan migracji zachowującej źródło i testów kopii opisuje `PLAN.md`.
