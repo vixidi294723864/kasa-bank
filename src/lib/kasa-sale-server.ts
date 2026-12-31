@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { kasaDb, rpc } from "./kasa-pin-server";
+import { kasaDb, rpc, KasaStorageError } from "./kasa-pin-server";
 import { workFromSnapshot, type WorkSnapshot } from "./kasa-work-server";
 import {
   categoryFromRow, productFromRow, discountFromRow, promotionFromRow, couponFromRow,
@@ -20,6 +20,7 @@ type Saved={status:"denied"|"conflict"|"ok";receipt?:DbRow;refund?:DbRow|null};
 export class SaleDenied extends Error {}
 export class SaleConflict extends Error {}
 function valid(ok:unknown,message:string):asserts ok {if(!ok)throw new Error(message);}
+const operationId=(value:unknown):value is string=>typeof value==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 const id=(value:unknown):value is string=>typeof value==="string"&&value.length>=1&&value.length<=120;
 const cents=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0&&value<=100_000_000;
 
@@ -49,7 +50,7 @@ export async function lookupCustomer(token:string,number:unknown){
   valid(snapshot.customer,"Nie znaleziono klienta.");
   return {customer:customerFromRow(snapshot.customer),coupons:snapshot.coupons.map(couponFromRow).filter(c=>couponIsActive(c))};
 }
-function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,now:Date){
+function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,now:Date,bank=false){
   const products=s.products.map(productFromRow);
   const customer=s.customer?customerFromRow(s.customer):null;
   if(command.customerId!=null)valid(customer,"Nie znaleziono klienta sklepu.");
@@ -79,8 +80,8 @@ function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,
   valid(cents(total),"Nieprawidłowa kwota.");
   if(command.action==="quote")return {total};
   valid(command.expectedTotal===total,"Kwota się zmieniła. Przelicz koszyk przed zapłatą.");
-  const method=command.method;
-  valid(method==="cash"||method==="card","Wybierz gotówkę lub symulację terminala.");
+  const method=bank?"card":command.method;
+  valid(method==="cash"||(bank&&method==="card"),"Wybierz gotówkę lub BankSawrk.");
   const cashGiven=method==="cash"?command.cashGiven:total;
   valid(cents(cashGiven)&&cashGiven>=total,"Otrzymana gotówka jest za mała.");
   valid(Number.isSafeInteger(s.counter)&&s.counter>=0&&s.counter<2147483647,"Nieprawidłowy licznik paragonów.");
@@ -137,7 +138,7 @@ export async function sale(token:string,command:Record<string,unknown>){
   const action=command.action;
   valid(action==="quote"||action==="sale"||action==="refund","Nieznana operacja.");
   const operation=command.operation;
-  if(action!=="quote")valid(typeof operation==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operation),"Brak identyfikatora operacji.");
+  if(action!=="quote")valid(operationId(operation),"Brak identyfikatora operacji.");
   const payload=JSON.stringify(command);
   const digest=createHash("sha256").update(payload).digest("hex");
   const customer=command.customerId??null;
@@ -153,4 +154,110 @@ export async function sale(token:string,command:Record<string,unknown>){
   return projectResult(await rpc<Saved>("kasa_pin_sale_commit",{
     p_token:token,p_operation:operation,p_digest:digest,p_before:snapshot,p_data:data,p_customer:customer,p_receipt:receipt,
   }));
+}
+
+type Checkout = {
+  operation: string;
+  storeId: string;
+  status: "pending" | "paid" | "declined" | "cancelled";
+  amount: number;
+  receipt: DbRow | null;
+};
+
+const checkoutRead = (token: string, operation: string | null) =>
+  rpc<Checkout | null>("kasa_pin_checkout_read", { p_token: token, p_operation: operation });
+
+function checkoutResult(entry: Checkout | null) {
+  if (!entry) return { checkout: null };
+  const { operation, status, amount, receipt } = entry;
+  return { checkout: { operation, status, amount, receipt: receipt ? receiptFromRow(receipt) : null } };
+}
+
+function checkoutEndpoint() {
+  const key = process.env.BANK_API_KEY ?? "";
+  let url: URL;
+  try {
+    url = new URL(process.env.BANK_APP_URL ?? "");
+  } catch {
+    throw new SaleDenied("BankSawrk jest niedostępny w tym środowisku.");
+  }
+  if (key.length < 32 || url.username || url.password ||
+    (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+    (process.env.VERCEL_ENV === "preview" && url.hostname === "banksawrk.vercel.app")) {
+    throw new SaleDenied("BankSawrk jest niedostępny w tym środowisku.");
+  }
+  return { url: new URL("/api/kasa/checkout", url), key };
+}
+
+export async function bankCheckout(token: string, body: Record<string, unknown>) {
+  const { action, operation } = body;
+  if (action === "checkout-open") return checkoutResult(await checkoutRead(token, null));
+  valid(operationId(operation), "Brak identyfikatora operacji.");
+
+  if (action === "checkout-reserve") {
+    checkoutEndpoint();
+    const customer = body.customerId ?? null;
+    valid(customer === null || id(customer), "Nieprawidłowy klient.");
+    const snapshot = await read(token, customer);
+    if (snapshot.work.store !== process.env.KASA_BANK_STORE_ID) throw new SaleDenied("Ten sklep nie jest połączony z BankSawrk.");
+    const data = makeReceipt(snapshot, body, operation, new Date(), true);
+    valid("receipt" in data && data.receipt && cents(data.receipt.total) && data.receipt.total > 0,
+      "Płatność bankowa wymaga dodatniej kwoty.");
+    const result = await rpc<string>("kasa_pin_checkout_reserve", {
+      p_token: token, p_operation: operation,
+      p_digest: createHash("sha256").update(JSON.stringify(body)).digest("hex"),
+      p_before: snapshot, p_data: data,
+    });
+    if (result === "denied") throw new SaleDenied("Brak dostępu do rezerwacji.");
+    if (result !== "ok") throw new SaleConflict("Koszyk się zmienił albo sklep ma oczekującą płatność. Sprawdź stan płatności.");
+    return checkoutResult(await checkoutRead(token, operation));
+  }
+
+  const entry = await checkoutRead(token, operation);
+  if (!entry || entry.storeId !== process.env.KASA_BANK_STORE_ID)
+    throw new SaleDenied("Zlecenie jest niedostępne dla tej sesji.");
+  if (entry.status !== "pending") return checkoutResult(entry);
+  const command = action === "checkout-charge" ? "charge" : action === "checkout-cancel" ? "cancel" : "status";
+  let credentials = {};
+  if (command === "charge") {
+    const snapshot = await read(token);
+    if (entry.storeId !== snapshot.work.store || entry.operation !== operation)
+      throw new SaleDenied("Brak dostępu do płatności.");
+    // Only the employee who reserved the receipt may initiate the debit.
+    if (!(await rpc<boolean>("kasa_pin_checkout_actor", {p_token: token, p_operation: operation})))
+      throw new SaleDenied("Tylko kasjer tej sprzedaży może zlecić płatność.");
+    const {method, cardNumber, barcode, code, pin} = body;
+    valid((method === "card" && ((typeof cardNumber === "string" && /^\d{16}$/.test(cardNumber))
+      || (typeof barcode === "string" && /^\d{13}$/.test(barcode)))) ||
+      (method === "code" && typeof code === "string" && /^\d{6}$/.test(code)), "Podaj prawidłową kartę lub kod banku.");
+    valid(typeof pin === "string" && (method === "code" || entry.amount >= 5000 ? /^\d{4}$/.test(pin) : /^\d{0,4}$/.test(pin)), "Podaj PIN klienta z banku.");
+    credentials = method === "code" ? { method, code, pin } : { method, cardNumber, barcode, pin };
+  }
+  const { url, key } = checkoutEndpoint();
+  let outcome: Checkout["status"];
+  try {
+    const response = await fetch(url, {
+      method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
+      headers: { "Content-Type": "application/json", "x-bank-key": key, "idempotency-key": entry.operation },
+      body: JSON.stringify({ ...credentials, command, storeId: entry.storeId, amount: entry.amount }),
+    });
+    if (!response.ok) return checkoutResult(entry);
+    const result = await response.json();
+    if (result.ok !== true || result.amount !== entry.amount ||
+        (result.status !== "paid" && result.status !== "declined" && result.status !== "cancelled"))
+      return checkoutResult(entry);
+    outcome = result.status;
+  } catch {
+    return checkoutResult(entry);
+  }
+
+  try {
+    const saved = await rpc<Checkout | null>("kasa_pin_checkout_finish", {
+      p_token: token, p_operation: operation, p_outcome: outcome,
+    });
+    return checkoutResult(saved ?? entry);
+  } catch (error) {
+    if (!(error instanceof KasaStorageError)) throw error;
+    return checkoutResult(entry);
+  }
 }

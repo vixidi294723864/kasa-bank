@@ -97,7 +97,7 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
           </div>
         </section>
       )}
-      {!scanner && work?.maySell && <SecureSale shop={profile.store} />}
+      {!scanner && profile.person.role!=="viewer" && <SecureSale shop={profile.store} maySell={Boolean(work?.maySell)} />}
       {!scanner && (profile.person.role==="owner"||profile.person.role==="manager") && <Payroll />}
       {!scanner && (profile.person.role==="owner"||profile.person.role==="manager") && <CatalogPanel shop={profile.store} role={profile.person.role} />}
       {!scanner && profile.person.role!=="viewer" && <Overtime />}
@@ -106,7 +106,7 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
       <Alert tone="info">
         {scanner
           ? "Sesja PIN działa. Skaner wymaga aktywnego parowania z kasą."
-          : "Płatności bankowe i zlecanie wypłat oczekują na połączenie serwerowe."}
+          : "Zlecanie wypłat oczekuje na połączenie serwerowe."}
       </Alert>
     </main>
   );

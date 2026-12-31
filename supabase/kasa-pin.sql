@@ -22,6 +22,20 @@ create table if not exists kasa_private.bootstrap (
 create table if not exists kasa_private.backups (
   batch bigint primary key, payload jsonb not null, digest bytea not null
 );
+create table if not exists kasa_private.bank_checkouts (
+ operation_id uuid primary key, store_id text not null references public.stores(id),
+ staff_id text not null, digest text not null, amount integer not null check (amount > 0),
+ payload jsonb not null, status text not null default 'pending'
+   check (status in ('pending','paid','declined','cancelled')),
+ created_at timestamptz not null default now()
+);
+create unique index if not exists bank_checkout_pending_store on kasa_private.bank_checkouts(store_id)
+ where status='pending';
+create or replace function kasa_private.checkout_pending(p_store text) returns boolean
+language sql security definer set search_path='' as $$
+ select exists (select 1 from kasa_private.bank_checkouts where store_id=p_store and status='pending');
+$$;
+revoke all on function kasa_private.checkout_pending(text) from public,anon,authenticated,service_role;
 revoke all on all tables in schema kasa_private from public,anon,authenticated,service_role;
 grant select on public.staff,public.stores to service_role;
 

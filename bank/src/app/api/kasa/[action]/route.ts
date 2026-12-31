@@ -10,6 +10,7 @@ import {
   payKasaTax,
   runAutomation,
   type BankState,
+  type CheckoutOrder,
   type TaxKind,
 } from "@/lib/bank";
 
@@ -74,6 +75,95 @@ async function withState(
   }
 }
 
+function pay(s: BankState, body: Record<string, unknown>, amount: number, now: Date) {
+  const method = body.method === "code" ? "code" : "card";
+  const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Zakup w sklepie";
+  if (method === "code") {
+    const code = String(body.code ?? "").replace(/\D/g, "");
+    const pc = s.codes.find((c) => c.code === code);
+    if (pc && pc.status === "active" && pc.amount !== amount) {
+      throw new Error(
+        `Kod jest na kwotę ${(pc.amount / 100).toFixed(2)} zł, a do zapłaty jest ${(amount / 100).toFixed(2)} zł.`,
+      );
+    }
+    const msg = secureCodePayment(s, { code, pin: String(body.pin ?? ""), title }, now);
+    return { message: msg.replace("kodem", "kodem z banku"), amount };
+  }
+  const res = secureCardPayment(
+    s,
+    {
+      cardNumber: typeof body.cardNumber === "string" ? body.cardNumber : undefined,
+      barcode: typeof body.barcode === "string" ? body.barcode : undefined,
+      pin: typeof body.pin === "string" ? body.pin : undefined,
+      amount,
+      title,
+    },
+    now,
+  );
+  return { message: res.message, clientName: res.clientName, amount: res.amount };
+}
+
+async function checkout(id: string, body: Record<string, unknown>) {
+  const { storeId, amount, command } = body;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
+      || typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0
+      || (command !== "charge" && command !== "status" && command !== "cancel")
+      || (command === "charge" && body.method !== "card" && body.method !== "code")) {
+    return NextResponse.json({ ok: false, error: "Nieprawidłowe zlecenie płatności." }, { status: 400 });
+  }
+  try {
+    if (typeof storeId !== "string" || storeId !== process.env.BANK_STORE_ID) throw new Forbidden();
+    const snapshot = await loadBankState();
+    if (!snapshot) throw new Error();
+    const state = snapshot.data;
+    const shops = state.accounts.filter((a) => a.ownerType === "store");
+    if (shops.length !== 1 || shops[0].ownerId !== storeId) throw new Forbidden();
+
+    const prior = state.checkoutOrders?.[id];
+    const respond = (result: { status: CheckoutOrder["status"] | "pending"; amount: number }) =>
+      NextResponse.json({ ok: true, status: result.status, amount: result.amount }, { headers: { "Cache-Control": "no-store" } });
+    if (prior) {
+      if (prior.storeId !== storeId || prior.amount !== amount) throw new Forbidden();
+      return respond(prior);
+    }
+    if (command === "status") return respond({ status: "pending", amount });
+
+    let status: CheckoutOrder["status"] = "cancelled";
+    if (command === "charge") {
+      if (!(await loginAllowed("payment"))) throw new PaymentLimit();
+      ensureBankExtras(state);
+      await sync(state);
+      runAutomation(state);
+      const draft = structuredClone(state);
+      try {
+        pay(draft, {
+          method: body.method,
+          cardNumber: body.cardNumber,
+          barcode: body.barcode,
+          code: body.code,
+          pin: body.pin,
+          title: "Zakup w sklepie " + id,
+        }, amount, bankNow(draft));
+        Object.assign(state, draft);
+        status = "paid";
+      } catch {
+        status = "declined";
+      }
+    }
+    // The journal contains the merchant, reserved amount and terminal outcome only.
+    const result = { storeId, amount, status };
+    (state.checkoutOrders ??= {})[id] = result;
+    // The first committed outcome wins, including cancellation racing a charge.
+    await saveBankState(state, snapshot.updated_at);
+    return respond(result);
+  } catch (error) {
+    const status = error instanceof Forbidden ? 403
+      : error instanceof PaymentLimit ? 429
+      : error instanceof BankWriteConflict ? 409 : 503;
+    return NextResponse.json({ ok: false, error: "Sprawdź stan zlecenia przed kolejną próbą." }, { status });
+  }
+}
+
 export async function GET(req: NextRequest, ctx: { params: Promise<{ action: string }> }) {
   const { action } = await ctx.params;
   if (action === "ping") {
@@ -108,35 +198,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   const operation = { id: req.headers.get("idempotency-key") ?? "", action, body };
   if (!/^[a-f0-9-]{36}$/i.test(operation.id))
     return NextResponse.json({ ok: false, error: "Brak identyfikatora operacji." }, { status: 400 });
+  if (action === "checkout") return checkout(operation.id.toLowerCase(), body);
   if (action === "pay") {
-    const method = body.method === "code" ? "code" : "card";
     const amount = Math.round(Number(body.amount));
-    const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Zakup w sklepie";
-    return withState((s, now) => {
-      if (method === "code") {
-        const code = String(body.code ?? "").replace(/\D/g, "");
-        const pc = s.codes.find((c) => c.code === code);
-        if (pc && pc.status === "active" && pc.amount !== amount) {
-          throw new Error(
-            `Kod jest na kwotę ${(pc.amount / 100).toFixed(2)} zł, a do zapłaty jest ${(amount / 100).toFixed(2)} zł.`,
-          );
-        }
-        const msg = secureCodePayment(s, { code, pin: String(body.pin ?? ""), title }, now);
-        return { message: msg.replace("kodem", "kodem z banku"), amount };
-      }
-      const res = secureCardPayment(
-        s,
-        {
-          cardNumber: typeof body.cardNumber === "string" ? body.cardNumber : undefined,
-          barcode: typeof body.barcode === "string" ? body.barcode : undefined,
-          pin: typeof body.pin === "string" ? body.pin : undefined,
-          amount,
-          title,
-        },
-        now,
-      );
-      return { message: res.message, clientName: res.clientName, amount: res.amount };
-    }, operation);
+    return withState((s, now) => pay(s, body, amount, now), operation);
   }
 
   if (action === "payouts") {

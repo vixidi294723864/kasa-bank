@@ -36,6 +36,7 @@ export function PaymentModal({
   onConfirm,
   onClose,
   bankEnabled = true,
+  secureBankPay,
 }: {
   /** Kwota do zapłaty przed odjęciem punktów (grosze). */
   total: number;
@@ -44,6 +45,7 @@ export function PaymentModal({
   onConfirm: (result: PaymentResult) => Promise<void>;
   onClose: () => void;
   bankEnabled?: boolean;
+  secureBankPay?: (payload: Parameters<typeof bankPay>[0], pointsUsed: number) => Promise<void>;
 }) {
   const [method, setMethod] = useState<PaymentMethod>("card");
   const [pointsStr, setPointsStr] = useState("");
@@ -52,7 +54,7 @@ export function PaymentModal({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Płatność przez BankSawrk (prawdziwa: karta z kodem kreskowym/numerem albo kod 6-cyfrowy).
-  const [bankOpen, setBankOpen] = useState(false);
+  const [bankOpen, setBankOpen] = useState(Boolean(secureBankPay));
   const [bankMethod, setBankMethod] = useState<"card" | "code">("card");
   const [bankCardOrBarcode, setBankCardOrBarcode] = useState("");
   const [bankCode, setBankCode] = useState("");
@@ -137,6 +139,14 @@ export function PaymentModal({
         },
         pointsUsed,
       };
+      if (secureBankPay) {
+        await secureBankPay(attempt.payload, attempt.pointsUsed);
+        setBankPin("");
+        setBankCode("");
+        setBankCardOrBarcode("");
+        setBusy(false);
+        return;
+      }
       bankAttempt.current = attempt;
       await bankPay(attempt.payload, attempt.id);
       setCardState("done");
@@ -249,7 +259,7 @@ export function PaymentModal({
           <div className="grid grid-cols-2 gap-3">
             {(
               [
-                { id: "card", label: "Karta", icon: CreditCard, hint: "Symulacja terminala" },
+                { id: "card", label: secureBankPay ? "BankSawrk" : "Karta", icon: CreditCard, hint: secureBankPay ? "Karta lub kod z banku" : "Symulacja terminala" },
                 { id: "cash", label: "Gotówka", icon: Banknote, hint: "Reszta dla klienta" },
               ] as const
             ).map((m) => (
@@ -259,6 +269,7 @@ export function PaymentModal({
                 disabled={locked || Boolean(bankAttempt.current)}
                 onClick={() => {
                   setMethod(m.id);
+                  if (secureBankPay) setBankOpen(m.id === "card");
                   setError("");
                 }}
                 className={cx(
@@ -278,7 +289,7 @@ export function PaymentModal({
           </div>
           {bankEnabled && <>
           {/* Płatność przez bank BankSawrk: karta (kod kreskowy/numer) albo kod 6-cyfrowy. */}
-          <button
+          {!secureBankPay && <button
             type="button"
             disabled={locked || pointsTooHigh || Boolean(bankAttempt.current)}
             onClick={() => setBankOpen((o) => !o)}
@@ -294,7 +305,7 @@ export function PaymentModal({
                 Karta bankowa (kod kreskowy) albo kod 6-cyfrowy z banku – prawdziwe saldo w banku
               </span>
             </span>
-          </button>
+          </button>}
           {bankOpen && method === "card" && cardState === "idle" ? (
             <div className="mt-2 space-y-3 rounded-2xl border border-red-200 bg-red-50/40 p-4">
               <div className="flex gap-2">
@@ -383,7 +394,7 @@ export function PaymentModal({
                 className="w-full"
                 size="lg"
                 onClick={confirmBank}
-                disabled={locked || (pointsTooHigh && !bankAttempt.current)}
+                disabled={locked || (pointsTooHigh && !bankAttempt.current) || (Boolean(secureBankPay) && due === 0)}
               >
                 {busy ? <Spinner /> : <Landmark className="h-5 w-5" />}{" "}
                 {bankAttempt.current ? "Ponów tę samą operację" : "Zapłać przez bank " + fmtPln(due)}
@@ -399,7 +410,7 @@ export function PaymentModal({
         </div>
 
         {/* Karta */}
-        {method === "card" ? (
+        {method === "card" ? (!secureBankPay && (
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200 p-5 text-center">
             {cardState === "idle" ? (
               <>
@@ -431,7 +442,7 @@ export function PaymentModal({
               </>
             )}
           </div>
-        ) : (
+        )) : (
           <div className="rounded-2xl border border-slate-200 p-5">
             <Field label="Otrzymano od klienta (gotówka)">
               <Input

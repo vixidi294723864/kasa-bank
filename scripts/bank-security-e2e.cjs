@@ -100,6 +100,7 @@ const mock = require("node:http")
   await db.exec(
     "create role anon;create role authenticated;create role service_role bypassrls",
   );
+  await db.exec(fs.readFileSync(process.env.AUDIT_REPO + "/supabase/schema.sql", "utf8").split("insert into admins")[0]);
   for (const name of ["bank", "bank-cutover"])
     await db.exec(
       fs.readFileSync(
@@ -468,6 +469,41 @@ const mock = require("node:http")
     assert.equal(writes, initial + 1);
     assert.equal((await pos()).status, 200);
     assert.equal(writes, initial + 2);
+    async function checkout(id, command, changes = {}) {
+      const r = await fetch(url + "/api/kasa/checkout", {
+        method: "POST",
+        headers: { "x-bank-key": process.env.BANK_API_KEY, "idempotency-key": id, "Content-Type": "application/json" },
+        body: JSON.stringify({ command, storeId: "s", amount: 100, method: "card", barcode: state.cards[0].barcode, ...changes }),
+      });
+      return { http: r.status, data: await r.json() };
+    }
+    const closed = crypto.randomUUID();
+    assert.equal((await checkout(closed, "status")).data.status, "pending");
+    assert.equal((await checkout(closed, "cancel")).data.status, "cancelled");
+    assert.equal((await checkout(closed, "charge")).data.status, "cancelled");
+    assert.equal((await checkout(closed, "status", { amount: 200 })).http, 403);
+    assert.equal((await checkout(closed, "status", { storeId: "other" })).http, 403);
+    const declined = crypto.randomUUID();
+    assert.equal((await checkout(declined, "charge", { barcode: "invalid" })).data.status, "declined");
+    assert.equal((await checkout(declined, "charge")).data.status, "declined");
+    const failedResponse = crypto.randomUUID();
+    const beforeCheckout = writes;
+    await checkout(failedResponse, "charge");
+    assert.equal((await checkout(failedResponse, "status")).data.status, "paid");
+    assert.equal((await checkout(failedResponse, "cancel")).data.status, "paid");
+    assert.equal((await checkout(failedResponse, "charge")).data.status, "paid");
+    assert.equal(writes, beforeCheckout + 1);
+    const race = crypto.randomUUID();
+    arrivals = 0;
+    const competing = new Promise((r) => (release = r));
+    gate = { promise: competing, release };
+    const raceResults = await Promise.all([checkout(race, "charge"), checkout(race, "cancel")]);
+    gate = null;
+    assert.deepEqual(raceResults.map(r => r.http).sort(), [200, 409]);
+    const winner = raceResults.find(r => r.http === 200).data.status;
+    assert.equal((await checkout(race, "charge")).data.status, winner);
+    assert.equal((await checkout(race, "cancel")).data.status, winner);
+    console.log("Checkout journal: cancellation fence, lost response, decline and CAS race OK");
     const sale = await browser.newPage({
       viewport: { width: 1180, height: 820 },
     });

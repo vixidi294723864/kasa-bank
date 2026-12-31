@@ -304,6 +304,12 @@ export interface BankClock {
   speed: number;
 }
 
+export interface CheckoutOrder {
+  storeId: string;
+  amount: number;
+  status: "paid" | "declined" | "cancelled";
+}
+
 export interface BankState {
   version: number;
   admin: BankAdmin;
@@ -319,6 +325,7 @@ export interface BankState {
   salaries: SalaryOrder[];
   kasaLinks: KasaLink[];
   payoutOrders: PayoutOrder[];
+  checkoutOrders?: Record<string, CheckoutOrder>;
   invoices: Invoice[];
   scheduled: ScheduledTransfer[];
   standing: StandingOrder[];

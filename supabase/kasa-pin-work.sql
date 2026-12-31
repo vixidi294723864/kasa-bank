@@ -63,6 +63,7 @@ begin
  else
    if next_shift.id is distinct from expected->'shift'->>'id' then return 'denied'; end if;
    if next_shift.closed_at is not null then
+     if kasa_private.checkout_pending(actor.store_id) then return 'conflict'; end if;
      if not (p_before ? 'close_receipts') or actor.role not in ('owner','manager')
         or next_shift.closed_by_id is distinct from actor.staff_id or next_shift.report is null then return 'denied'; end if;
      update public.shifts set work=next_shift.work,closed_at=next_shift.closed_at,

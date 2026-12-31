@@ -25,6 +25,7 @@ declare item record;
 declare current_snapshot jsonb;
 begin
  perform 1 from public.stores where id=p_store for update;
+ if kasa_private.checkout_pending(p_store) then return false; end if;
  current_snapshot := public.kasa_pin_cron_read(p_store);
  if current_snapshot is null or current_snapshot is distinct from p_before then return false; end if;
  if exists(select 1 from jsonb_populate_recordset(null::public.promotions,p_promos) p where p.store_id<>p_store or p.source<>'auto')

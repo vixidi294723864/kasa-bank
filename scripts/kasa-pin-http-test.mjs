@@ -9,7 +9,7 @@ await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into 
 await db.exec(
   "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy'),('m','s','Manager','manager','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron","kasa-pin-bank-checkout"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
 await db.exec(`
   insert into categories(id,store_id,name) values ('food','s','Żywność');
@@ -18,6 +18,24 @@ await db.exec(`
   insert into app_settings(store_id,key,value) values('s','work_settings','{"weeklyOvertimePoolMinutes":120}'::jsonb);
   insert into pay_bonuses(id,store_id,staff_id,name,amount,kind) values ('bonus','s','p','Premia',400,'bonus'),('penalty','s','p','Kara',100,'penalty');
 `);
+for (const migration of ["bank", "bank-cutover"])
+  await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
+const stamp = new Date().toISOString();
+const number = "5160000011112222";
+const state = {
+  version: 2, seq: 1000, clients: [{ id: "buyer", name: "Test Buyer", email: "buyer@example.invalid", pin: "", password: "", phone: "" }], staff: [],
+  accounts: [
+    { id: "buyer-account", ownerType: "client", ownerId: "buyer", balance: 10000, name: "Kupujący", number: "test", status: "active", kind: "checking" },
+    { id: "shop-account", ownerType: "store", ownerId: "s", balance: 0, name: "Sklep", number: "test-shop", status: "active", kind: "business" },
+  ],
+  cards: [{ accountId: "buyer-account", clientId: "buyer", number, pin: "pin1:synthetic", active: true, limitSingle: 4999, limitDaily: 9999 }],
+  clock: { at: stamp, realAt: stamp, speed: 0 },
+  txs: [], codes: [], deposits: [], loans: [], taxes: [], salaries: [], kasaLinks: [],
+  payoutOrders: [], invoices: [], scheduled: [], standing: [],
+};
+await db.query("insert into bank_records(id,data,updated_at) values('demo',$1,$2)", [state, stamp]);
+let dropBankResponse = false;
+let failReceipt = false;
 let forwarded = 0;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
@@ -25,7 +43,46 @@ const server = http.createServer(async (req, res) => {
     if (req.url.startsWith("/api/kasa/")) {
       assert.equal(req.headers["x-bank-key"], process.env.BANK_API_KEY);
       forwarded++;
-      return res.end('{"ok":true}');
+      if (req.url !== "/api/kasa/checkout") return res.end('{"ok":true}');
+      const chunks = [];
+      for await (const data of req) chunks.push(data);
+      const body = Buffer.concat(chunks);
+      const out = await fetch("http://127.0.0.1:4312/api/kasa/checkout", {
+        method: "POST", body,
+        headers: {"Content-Type":"application/json","x-bank-key":req.headers["x-bank-key"],"idempotency-key":req.headers["idempotency-key"]},
+      });
+      const result = await out.text();
+      if (out.status >= 500) console.error("Synthetic bank request failed", JSON.parse(body).command, out.status);
+      if (dropBankResponse && JSON.parse(body).command === "charge") {
+        dropBankResponse = false;
+        return res.destroy();
+      }
+      res.statusCode = out.status;
+      return res.end(result);
+    }
+    if (req.headers.apikey === process.env.BANK_SUPABASE_SERVICE_KEY) {
+      const path = new URL(req.url,"http://127.0.0.1");
+      const endpoints = {
+        "/rest/v1/staff": "select id,name,role,store_id from staff",
+        "/rest/v1/stores": "select id,name from stores",
+        "/rest/v1/receipts": "select id,total,created_at from receipts",
+      };
+      if (endpoints[path.pathname]) return res.end(JSON.stringify((await db.query(endpoints[path.pathname])).rows));
+      if (path.pathname === "/rest/v1/rpc/bank_payment_allowed") {
+        return res.end(JSON.stringify((await db.query("select bank_payment_allowed() as allowed")).rows[0].allowed));
+      }
+      assert.equal(path.pathname, "/rest/v1/bank_records");
+      if (req.method === "GET") {
+        return res.end(JSON.stringify((await db.query("select data,updated_at::text from bank_records where id='demo'")).rows));
+      }
+      assert.equal(req.method, "PATCH");
+      let raw = "";
+      for await (const data of req) raw += data;
+      const payload = JSON.parse(raw), revision = path.searchParams.get("updated_at").slice(3);
+      return res.end(JSON.stringify((await db.query(
+        "update bank_records set data=$1,updated_at=$2 where id='demo' and updated_at=$3 returning id",
+        [payload.data,payload.updated_at,revision],
+      )).rows));
     }
     assert.equal(req.headers.apikey, process.env.KASA_SUPABASE_SERVICE_KEY);
     if (req.url.startsWith("/rest/v1/staff?"))
@@ -39,11 +96,16 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const params = JSON.parse(raw || "{}");
+    if (fn === "kasa_pin_checkout_finish" && failReceipt) {
+      failReceipt = false;
+      res.statusCode = 503;
+      return res.end("{}");
+    }
     const args = Object.entries(params);
     for (const [key] of args) assert.match(key, /^p_[a-z_]+$/);
     const query =
@@ -135,6 +197,36 @@ try {
   }
   assert.equal((await db.query("select count(distinct number)::integer as n from receipts")).rows[0].n,3);
   assert.equal((await db.query("select count(*)::integer as n from refunds")).rows[0].n,1);
+  const operation=crypto.randomUUID();
+  const checkout={action:"checkout-reserve",operation,lines:[{productId:"item",qty:1,price:1}],
+    expectedTotal:500,customerId:"customer",pointsCents:0};
+  assert.equal((await sale({...checkout,expectedTotal:1})).status,400);
+  assert.equal((await sale({...baseSale,method:"card",operation:crypto.randomUUID()})).status,400);
+  const reserved=await(await sale(checkout)).json();
+  assert.equal(reserved.checkout.amount,500);
+  assert.equal(reserved.checkout.status,"pending");
+  assert.equal((await sale({...baseSale,operation:crypto.randomUUID()})).status,409);
+  assert.equal((await post("/api/kasa-work",{action:"close"},owner)).status,409);
+  const charge={action:"checkout-charge",operation,method:"card",cardNumber:number,pin:"",amount:1};
+  assert.equal((await sale(charge,owner)).status,403);
+  dropBankResponse=true;
+  assert.equal((await(await sale(charge)).json()).checkout.status,"pending");
+  const lookup={action:"checkout-status",operation};
+  failReceipt=true;
+  assert.equal((await(await sale(lookup,owner)).json()).checkout.status,"pending");
+  const outcomes=await Promise.all([sale(lookup,owner),sale({...lookup,action:"checkout-cancel"})]);
+  const [checked,cancelled]=await Promise.all(outcomes.map(r=>r.json()));
+  assert.equal(checked.checkout.status,"paid");
+  assert.deepEqual(checked,cancelled);
+  assert.equal(checked.checkout.receipt.total,500);
+  assert.equal((await db.query("select count(*)::int n from receipts where id=$1",[checked.checkout.receipt.id])).rows[0].n,1);
+  const balance=async()=> (await db.query("select data from bank_records")).rows[0].data.accounts.find(x=>x.id==="buyer-account").balance;
+  assert.equal(await balance(),9500);
+  const stopped=crypto.randomUUID();
+  assert.equal((await sale({...checkout,operation:stopped})).status,200);
+  assert.equal((await(await sale({action:"checkout-cancel",operation:stopped})).json()).checkout.status,"cancelled");
+  assert.equal((await(await sale({...charge,operation:stopped})).json()).checkout.status,"cancelled");
+  assert.equal(await balance(),9500);
   const openedScan=await (await post("/api/kasa-scan",{action:"open"},owner)).json();
   assert.ok(openedScan.pair);
   assert.equal((await post("/api/kasa-scan",{action:"join",code:openedScan.code},seller)).status,403);
@@ -172,6 +264,16 @@ try {
     await page.getByPlaceholder("np. 50,00").fill("10");
     await page.getByRole("button",{name:/Zapłacone gotówką/}).click();
     await page.getByRole("button",{name:"Gotowe",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Gotowe",exact:true}).click();
+    await page.getByRole("button",{name:/Produkt testowy/}).click();
+    await page.getByRole("button",{name:"Do płatności"}).click();
+    await page.getByPlaceholder("Numer karty lub kod kreskowy").fill(number);
+    dropBankResponse=true;
+    await page.getByRole("button",{name:/Zapłać przez bank/}).click();
+    await page.getByText(/Oczekująca płatność BankSawrk/).waitFor();
+    await page.reload();
+    await page.getByRole("button",{name:"Gotowe",exact:true}).click();
+    assert.equal(await balance(),9000);
     await page.goto(origin + "/skaner");
     await page.getByText("Sesja PIN działa.", { exact: false }).waitFor();
     await page.goto(origin + "/admin");
@@ -221,7 +323,7 @@ try {
   const manager=managerResponse.headers.get("set-cookie").split(";")[0];
   assert.equal((await pay({action:"summary"},manager)).status,403);
   assert.ok(summary.rows.every(r=>Number.isFinite(r.total)));
-  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, raporty, płace, nadgodziny i import katalogu, cron, CSRF i blokada banku");
+  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, BankSawrk z utratą odpowiedzi i awarią zapisu, zwrot, skaner, raporty, płace, nadgodziny i import katalogu, cron, CSRF i blokada banku");
 } finally {
   server.close();
   await db.close();
