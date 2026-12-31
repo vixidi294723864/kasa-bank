@@ -1,5 +1,8 @@
 "use client";
 
+import ProtectedSurface from "@/components/kasa-pin/ProtectedSurface";
+import {pinMode} from "@/components/kasa-pin/request";
+
 // Skaner na telefonie (/skaner): logowanie sklepu, PIN, kod 6-cyfrowy z kasy i skanowanie kodów kamerą.
 // Parowanie jest zapamiętane (localStorage): po zamknięciu i ponownym otwarciu strony skaner łączy się sam.
 import Link from "next/link";
@@ -33,7 +36,7 @@ interface LogEntry {
 const QTY_CHOICES = [1, 2, 3, 6, 12];
 const ROLE_ORDER = { owner: 0, manager: 1, seller: 2, viewer: 3 } as const;
 
-export default function ScannerPage() {
+function LegacyScannerPage() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [store, setStore] = useState<Store | null>(null);
@@ -554,4 +557,8 @@ export default function ScannerPage() {
       </div>
     </main>
   );
+}
+
+export default function ScannerPage() {
+  return pinMode ? <ProtectedSurface scanner /> : <LegacyScannerPage />;
 }

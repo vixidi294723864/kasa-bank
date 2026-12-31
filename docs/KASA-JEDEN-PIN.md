@@ -38,3 +38,24 @@ Po wgraniu addytywnego kasa-pin.sql, w uzgodnionym oknie blokady zapisów użyj 
 ### Weryfikacja
 
 Uruchom testy w osobnym katalogu z pakietem @electric-sql/pglite 0.6.4. Skopiuj tam scripts/kasa-pin-test.mjs i uruchom z katalogu repozytorium. Test HTTP wymaga lokalnego builda kasy i uruchomienia serwera Next.js na porcie 4310 oraz testu scripts/kasa-pin-http-test.mjs z tego samego katalogu zależności. Ustaw zmienne według konfiguracji izolowanej oraz KASA_SUPABASE_URL i BANK_APP_URL na http://127.0.0.1:4311, właściciela na o, sklep na s i generowane wartości testowe dla kluczy. Test uruchamia PGlite, imitację HTTP PostgREST i atrapę docelowego banku na porcie 4311. Przed wdrożeniem potrzebna jest próba na izolowanym Supabase z prawdziwym PostgREST oraz pełną sprzedażą, wypłatą, zwrotem, skanerem i odtworzeniem danych kasy.
+
+## Checkpoint następnego etapu
+
+W buildzie z `NEXT_PUBLIC_KASA_BANK_AUTH_MODE=pin` istniejące adresy /sklep, /kasa i /skaner korzystają z tej samej sesji serwerowej. W /sklep logowanie używa identyfikatorów sklepu i pracownika oraz PIN-u. W /kasa działa ewidencja pracy. W /skaner działa kontrola sesji, parowanie i skanowanie pozostają niedostępne. /admin korzysta z oddzielnego dostępu systemowego, nigdy z PIN-u pracownika. Build bez tego przełącznika zachowuje dotychczasowe ekrany.
+
+Na stagingu zastosuj `kasa-pin.sql`, potem `kasa-pin-management.sql` i `kasa-pin-work.sql`. Dla /admin dodaj niezależny losowy `KASA_SYSTEM_ADMIN_SECRET` o co najmniej 32 znakach. Usuwanie ciasteczka wylogowuje przeglądarkę. Rotacja sekretu unieważnia wszystkie podpisane ciasteczka administratora. Do prób wyłącz prawa anon i authenticated wyłącznie na syntetycznych tabelach. Produkcyjny backend legacy wciąż potrzebuje swoich uprawnień.
+
+Gotowe w tym etapie:
+
+- Właściciel ustawia profil sklepu i tworzy lub edytuje pracowników w swoim sklepie. Zmiana roli, PIN-u lub stanu unieważnia sesje. Ewidencja pracownika pozostaje pod tym samym ID. Administrator systemu widzi listę sklepów i może je blokować oraz odblokować. Tworzenie sklepów, import i pozostałe ustawienia administratora pozostają w trybie legacy.
+- Otwarcie zmiany, rozpoczęcie i koniec pracy, przerwa oraz powrót. Reguły pracy są wspólne z dotychczasową kasą. Serwer bierze aktora, sklep i czas z sesji i zegara. Baza pod blokadą odrzuca zapis po zmianie odczytanego stanu. Odpowiedź udostępnia tylko status własnej osoby.
+- Tryb PIN sprawdza rolę, sklep, publiczne granty i stan pracy przed dostępem do banku. Zapis przez przekaźnik wciąż jest zamknięty. Otwarcie grantów nie jest obejściem, a ich zamknięcie nie włącza przeliczania paragonów ani listy płac.
+
+Minimalna dalsza ścieżka:
+
+1. Zbudować serwerowy odczyt katalogu, klientów, kuponów i historii po sklepie oraz roli. Główny POS ma pobierać te dane pod istniejące widoki. Skonfigurować serwerowe tworzenie sklepów, import, automat i kontrolowane operacje na katalogu.
+2. Przyjąć polecenie koszyka z identyfikatorami produktów i ilościami. Serwer liczy kwotę, rabaty, kupony, punkty i resztę z aktualnych danych. Rozliczenie gotówką, anulowanie i zwrot wymagają stałego identyfikatora operacji oraz transakcji obejmującej numer paragonu, wpisy księgowe i punkty. Dla banku przygotować prywatne zlecenie z kwotą policzoną przez serwer, idempotentnym obciążeniem i procedurą wznowienia po błędzie paragonu.
+3. Zamknąć zmianę z raportem wyliczonym z zapisanych danych. Przenieść nadgodziny, stawki, kary, premie i zlecenia wypłat. Zlecenia wypłaty powinny zawierać kwoty policzone na serwerze dla potwierdzonego okresu.
+4. Dodać kanał skanera związany z sesją sklepu i jednorazowym parowaniem. Sprawdzić wszystkie ścieżki z prawdziwym, izolowanym PostgREST, porównać kopię i przećwiczyć odtworzenie. Dopiero po przejściu tych testów uzgodnić wyłączenie publicznego dostępu na produkcji.
+
+Przebiegi `scripts/kasa-pin-test.mjs` i `scripts/kasa-pin-http-test.mjs` obejmują kopię, konflikty zapisu, role, sesje i blokadę banku. Drugi uruchamia Chromium i wymaga dodatkowo playwright-core oraz @sparticuz/chromium w tymczasowym katalogu zależności, builda PIN i testowego KASA_SYSTEM_ADMIN_SECRET. HTTP nadal imituje PostgREST i bank. Próby nie sprawdzają rozliczenia sprzedaży w trybie PIN.

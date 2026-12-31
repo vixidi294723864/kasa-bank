@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   bootstrapAuthorized,
@@ -73,14 +74,65 @@ export async function POST(req: NextRequest) {
       case "profile": {
         const person = await identity(req);
         if (!person) return reply({ error: "Zaloguj się PIN-em." }, 401);
-        if (person.role !== "owner") return reply({ person });
+        const store = await kasaDb()
+          .from("stores")
+          .select("id,name,address,points_percent,paper_width")
+          .eq("id", person.store_id)
+          .maybeSingle();
+        if (store.error || !store.data) throw Error("Brak sklepu.");
+        if (person.role !== "owner") return reply({ person, store: store.data });
         const { data, error } = await kasaDb()
           .from("staff")
           .select("id,name,role")
           .eq("store_id", person.store_id)
           .order("name");
         if (error) throw error;
-        return reply({ person, staff: data });
+        return reply({ person, store: store.data, staff: data });
+      }
+      case "manage_staff": {
+        if (
+          !token ||
+          typeof input.create !== "boolean" ||
+          typeof input.active !== "boolean" ||
+          typeof input.name !== "string" ||
+          input.name.length > 100 ||
+          !["manager", "seller", "viewer"].includes(input.role)
+        )
+          return reply({ error: "Sprawdź dane pracownika." }, 400);
+        const id = input.create ? "staff_" + randomUUID() : input.staff;
+        if (!validIdentifier(id)) return reply({ error: "Wybierz pracownika." }, 400);
+        const pin = pinHash(id, input.pin);
+        if (!pin) return reply({ error: "Wymagany czterocyfrowy PIN." }, 400);
+        const ok = await rpc("kasa_pin_manage_staff", {
+          p_token: token,
+          p_id: id,
+          p_name: input.name,
+          p_role: input.role,
+          p_pin: pin,
+          p_active: input.active,
+          p_create: input.create,
+        });
+        return ok ? reply({ ok: true }) : reply({ error: "Brak uprawnień do zmiany pracownika." }, 403);
+      }
+      case "store_settings": {
+        if (
+          !token ||
+          typeof input.name !== "string" ||
+          input.name.length > 100 ||
+          typeof input.address !== "string" ||
+          input.address.length > 250 ||
+          !Number.isFinite(input.points) ||
+          ![58, 80].includes(input.paper)
+        )
+          return reply({ error: "Sprawdź dane sklepu." }, 400);
+        const ok = await rpc("kasa_pin_store_settings", {
+          p_token: token,
+          p_name: input.name,
+          p_address: input.address,
+          p_points: input.points,
+          p_paper: input.paper,
+        });
+        return ok ? reply({ ok: true }) : reply({ error: "Brak uprawnień do zmiany sklepu." }, 403);
       }
       case "issue": {
         if (!token || !validIdentifier(input.staff) || typeof input.active !== "boolean")

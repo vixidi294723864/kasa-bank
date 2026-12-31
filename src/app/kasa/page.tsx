@@ -1,5 +1,8 @@
 "use client";
 
+import ProtectedSurface from "@/components/kasa-pin/ProtectedSurface";
+import {pinMode} from "@/components/kasa-pin/request";
+
 import { endOperatorSession } from "@/lib/bank-integration";
 
 // Strona kasy: brama sklepu (sesja), logowanie PIN-em i główny panel kasy.
@@ -32,7 +35,7 @@ interface Bundle {
 
 const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "auto", "kupony", "klienci", "pracownicy", "zmiana", "place", "wyplaty", "raporty", "karty", "podatki", "ustawienia"];
 
-export default function KasaPage() {
+function LegacyKasaPage() {
   const router = useRouter();
   const [backend, setBackend] = useState<Backend | null>(null);
   const [bundle, setBundle] = useState<Bundle | null>(null);
@@ -211,4 +214,8 @@ export default function KasaPage() {
       onExitStore={exitStore}
     />
   );
+}
+
+export default function KasaPage() {
+  return pinMode ? <ProtectedSurface /> : <LegacyKasaPage />;
 }

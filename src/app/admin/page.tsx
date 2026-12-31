@@ -1,5 +1,8 @@
 "use client";
 
+import SystemAdmin from "@/components/kasa-pin/SystemAdmin";
+import {pinMode} from "@/components/kasa-pin/request";
+
 // Panel administratora systemu: logowanie konta admina i zarządzanie sklepami (login, hasło, blokada).
 import Link from "next/link";
 import { ArrowLeft, Ban, CheckCircle2, KeyRound, Lock, Pencil, Plus, ShieldCheck, Store as StoreIcon } from "lucide-react";
@@ -25,7 +28,7 @@ interface StoreForm {
 
 const EMPTY_FORM: StoreForm = { name: "", address: "", login: "", password: "", pointsPercent: "5", paperWidth: 58 };
 
-export default function AdminPage() {
+function LegacyAdminPage() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [authed, setAuthed] = useState(false);
   const [login, setLogin] = useState("");
@@ -417,4 +420,8 @@ export default function AdminPage() {
       </Modal>
     </main>
   );
+}
+
+export default function AdminPage() {
+  return pinMode ? <SystemAdmin /> : <LegacyAdminPage />;
 }

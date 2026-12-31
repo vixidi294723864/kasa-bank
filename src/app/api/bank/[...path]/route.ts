@@ -1,4 +1,5 @@
-import { identity, rpc, useOnePin, requestAllowed } from "@/lib/kasa-pin-server";
+import { loadWork } from "@/lib/kasa-work-server";
+import { identity, rpc, useOnePin, requestAllowed, sessionHash } from "@/lib/kasa-pin-server";
 import { openOperatorSession, operatorRole, operatorCookie } from "@/lib/bank-operator-server";
 // Przekaźnik kasy do API banku (BankSawrk). Klucz BANK_API_KEY zostaje na serwerze (nie w przeglądarce).
 // Zmienne środowiskowe: BANK_APP_URL, BANK_API_KEY.
@@ -60,7 +61,11 @@ async function forward(req: NextRequest, path: string[]) {
     try {
       const person = await identity(req);
       if (!person) return NextResponse.json({ ok: false, error: "Zaloguj się PIN-em kasy." }, { status: 401 });
-      if (person.store_id !== process.env.KASA_BANK_STORE_ID || person.role === "viewer") {
+      if (
+        person.store_id !== process.env.KASA_BANK_STORE_ID ||
+        person.role === "viewer" ||
+        (person.role === "seller" && action !== "pay" && action !== "ping")
+      ) {
         return NextResponse.json(
           { ok: false, error: "Brak dostępu do banku dla tej roli lub sklepu." },
           { status: 403 },
@@ -69,6 +74,18 @@ async function forward(req: NextRequest, path: string[]) {
       if (!(await rpc("kasa_pin_ready"))) {
         return NextResponse.json(
           { ok: false, error: "Integracja oczekuje na zamknięcie publicznego dostępu do danych kasy." },
+          { status: 503 },
+        );
+      }
+      if ((action === "pay" || person.role === "manager") && action !== "ping") {
+        const work = await loadWork(sessionHash(req)!);
+        if (!work || !(await work.status()).maySell) {
+          return NextResponse.json({ ok: false, error: "Najpierw sprawdź zmianę i status pracy." }, { status: 403 });
+        }
+      }
+      if (req.method === "POST") {
+        return NextResponse.json(
+          { ok: false, error: "Płatności i rozliczenia w trybie PIN wymagają serwerowej obsługi POS." },
           { status: 503 },
         );
       }
