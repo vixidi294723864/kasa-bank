@@ -30,7 +30,7 @@ function identity(s: State, type: string, id: string) {
 }
 export function login(s: State, role: string, email: string, password: string, pin: string) {
   if (role === "admin") {
-    requireAccess((process.env.BANK_ADMIN_PASSWORD?.length ?? 0) >= 16);
+    requireAccess((process.env.BANK_ADMIN_PASSWORD?.length ?? 0) > 0);
     requireAccess(
       email.trim().toLowerCase() === s.admin.login.toLowerCase() &&
         matches(password, process.env.BANK_ADMIN_PASSWORD ?? ""),
