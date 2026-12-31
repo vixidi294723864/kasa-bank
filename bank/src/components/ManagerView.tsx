@@ -1,24 +1,13 @@
 "use client";
 
+import { command } from "@/lib/command";
 import { Administration, Clock, Assessment } from "./Administration";
 import { Entry, Form, Pin } from "./Operations";
 import { TellerView } from "./TellerView";
 import { useState } from "react";
-import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
+import { Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
 import type { BankCtx } from "./ctx";
-import { loadKasaReceipts } from "@/lib/db";
-import {
-  LOAN_LABEL,
-  decideLoan,
-  orderSalary,
-  payTax,
-  runAutomation,
-  bankOperatingAccount,
-  createBankEmployee,
-  syncTaxes,
-  vatFromReceipts,
-  monthKey,
-} from "@/lib/bank";
+import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, parsePln } from "@/lib/format";
 
 type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki";
@@ -32,7 +21,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const [salaryStaff, setSalaryStaff] = useState(state.staff[0]?.id ?? "");
   const [salaryAmount, setSalaryAmount] = useState("");
   const [salaryTitle, setSalaryTitle] = useState("Wynagrodzenie");
-  const [vatSummary, setVatSummary] = useState<string>("");
+
 
   const pending = state.loans.filter((l) => l.status === "pending");
   const approved = state.loans.filter((l) => l.status === "approved" || l.status === "paid");
@@ -191,17 +180,13 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                       disabled={busy}
                       onClick={() =>
                         void run((s, now) =>
-                          decideLoan(
-                            s,
-                            {
-                              managerId: actor.id,
-                              loanId: l.id,
-                              approve: true,
-                              finalRatePercent: Number(rates[l.id] ?? l.ratePercent),
-                              reason: reasons[l.id] ?? "",
-                            },
-                            now,
-                          ),
+                          command("decideLoan", {
+                            managerId: actor.id,
+                            loanId: l.id,
+                            approve: true,
+                            finalRatePercent: Number(rates[l.id] ?? l.ratePercent),
+                            reason: reasons[l.id] ?? "",
+                          }),
                         )
                       }
                     >
@@ -212,11 +197,12 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                       disabled={busy}
                       onClick={() =>
                         void run((s, now) =>
-                          decideLoan(
-                            s,
-                            { managerId: actor.id, loanId: l.id, approve: false, reason: reasons[l.id] ?? "" },
-                            now,
-                          ),
+                          command("decideLoan", {
+                            managerId: actor.id,
+                            loanId: l.id,
+                            approve: false,
+                            reason: reasons[l.id] ?? "",
+                          }),
                         )
                       }
                     >
@@ -265,8 +251,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
             disabled={busy}
             onClick={() =>
               void run((s, now) => {
-                const notes = runAutomation(s);
-                return notes.length ? notes.join(" ") : "Brak nowych zaległych rat.";
+                return command("runAutomation", {});
               })
             }
           >
@@ -283,11 +268,11 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
               ctx={ctx}
               label="Dodaj pracownika"
               action={(s, n, get) =>
-                createBankEmployee(
-                  s,
-                  { name: get("name"), role: get("role") === "manager" ? "manager" : "teller", pin: get("pin") },
-                  n,
-                )
+                command("createBankEmployee", {
+                  name: get("name"),
+                  role: get("role") === "manager" ? "manager" : "teller",
+                  pin: get("pin"),
+                })
               }
             >
               <Entry label="Imię i nazwisko" name="name" />
@@ -341,11 +326,12 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   const amount = parsePln(salaryAmount);
                   void run((s, now) => {
                     if (amount === null) throw new Error("Podaj poprawną kwotę wynagrodzenia, np. 7000,00.");
-                    const msg = orderSalary(
-                      s,
-                      { managerId: actor.id, staffId: salaryStaff || s.staff[0]?.id, amount, title: salaryTitle },
-                      now,
-                    );
+                    const msg = command("orderSalary", {
+                      managerId: actor.id,
+                      staffId: salaryStaff || s.staff[0]?.id,
+                      amount,
+                      title: salaryTitle,
+                    });
                     setSalaryAmount("");
                     return msg;
                   });
@@ -434,13 +420,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 disabled={busy}
                 onClick={() =>
                   void run(async (s, now) => {
-                    const receipts = await loadKasaReceipts();
-                    const msg = syncTaxes(s, receipts, now);
-                    const v = vatFromReceipts(receipts, monthKey(now));
-                    setVatSummary(
-                      `Paragony kasy w tym miesiącu: ${v.count}, sprzedaż ${fmtPln(v.gross)}, VAT ${fmtPln(v.vat)}.`,
-                    );
-                    return msg;
+                    return command("syncTaxes", {});
                   })
                 }
               >
@@ -450,11 +430,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 Dane pochodzą z tabeli paragonów kasy (Supabase), bez zmiany tabel kasy.
               </span>
             </div>
-            {vatSummary ? (
-              <div className="mt-3">
-                <Alert tone="info">{vatSummary}</Alert>
-              </div>
-            ) : null}
+
           </Card>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-slate-100">
@@ -473,7 +449,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                     <Btn
                       size="sm"
                       disabled={busy}
-                      onClick={() => void run((s, now) => payTax(s, { taxId: t.id }, now))}
+                      onClick={() => void run((s, now) => command("payTax", { taxId: t.id }))}
                     >
                       Zapłać z konta firmowego
                     </Btn>

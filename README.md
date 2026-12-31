@@ -1,5 +1,8 @@
 # KasaSklep – symulator kasy fiskalnej do nauki i zabawy
 
+> **Aktualizacja bezpieczeństwa na gałęzi** — właściciel wybrał zachowanie i migrację wszystkich danych, również dawnych wpisów demo. Bieżący kod banku korzysta z sesji serwerowej i prywatnej konfiguracji. Wcześniejsze opisy dostępu anon, logowania administratora, kluczy publicznych banku i resetu dotyczą starszego kodu. Obowiązuje [procedura przełączenia](docs/BANK-CUTOVER.md). Zmiany wymagają weryfikacji na stagingu i zgody przed produkcją.
+
+
 Aplikacja webowa dla Sawrka: kasa sklepowa na iPada (przeglądarka), telefon jako skaner kodów kreskowych i komputer do raportów.
 Interfejs jest po polsku, przyciski i kafelki są duże, a układ dobrze wygląda na iPadzie w orientacji poziomej.
 

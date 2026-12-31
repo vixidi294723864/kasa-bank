@@ -1,16 +1,18 @@
-// Połączenie z Supabase (PostgREST) bez dodatkowej biblioteki.
-// Klucz publikowalny jest kluczem publicznym (bezpiecznym w przeglądarce) – można go trzymać w kodzie.
+import "server-only";
 import type { BankState } from "./bank";
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const SUPABASE_URL = process.env.BANK_SUPABASE_URL;
+const SUPABASE_KEY = process.env.BANK_SUPABASE_SERVICE_KEY;
 const DOC_ID = "demo";
 
 function headers(extra?: Record<string, string>): Record<string, string> {
+  if (process.env.VERCEL_ENV === "preview" && SUPABASE_URL?.includes("abusaimjedrkcxfcocuq")) {
+    throw new Error("Podgląd wymaga osobnej bazy.");
+  }
   if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error("Brak konfiguracji połączenia banku z bazą.");
   return {
     apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
+    ...(SUPABASE_KEY.startsWith("sb_secret_") ? {} : { Authorization: `Bearer ${SUPABASE_KEY}` }),
     "Content-Type": "application/json",
     ...extra,
   };
@@ -32,10 +34,10 @@ interface Snapshot {
 }
 
 export async function loadBankState(): Promise<Snapshot | null> {
-  const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/bank_records?id=eq.${DOC_ID}&select=data,updated_at`,
-    { headers: headers(), cache: "no-store" },
-  );
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/bank_records?id=eq.${DOC_ID}&select=data,updated_at`, {
+    headers: headers(),
+    cache: "no-store",
+  });
   if (!res.ok) await fail(res, "Nie udało się wczytać danych banku");
   const rows = (await res.json()) as Snapshot[];
   if (Array.isArray(rows) && rows.length === 0) return null;
@@ -51,12 +53,15 @@ export async function saveBankState(state: BankState, revision: string | null): 
   const previous = revision === null ? 0 : Date.parse(revision);
   const updated_at = new Date(Math.max(Date.now(), previous + 1)).toISOString();
   const table = `${SUPABASE_URL}/rest/v1/bank_records`;
-  const url = revision === null
-    ? `${table}?on_conflict=id&select=id`
-    : `${table}?id=eq.${DOC_ID}&updated_at=eq.${encodeURIComponent(revision)}&select=id`;
+  const url =
+    revision === null
+      ? `${table}?on_conflict=id&select=id`
+      : `${table}?id=eq.${DOC_ID}&updated_at=eq.${encodeURIComponent(revision)}&select=id`;
   const res = await fetch(url, {
     method: revision === null ? "POST" : "PATCH",
-    headers: headers({ Prefer: revision === null ? "resolution=ignore-duplicates,return=representation" : "return=representation" }),
+    headers: headers({
+      Prefer: revision === null ? "resolution=ignore-duplicates,return=representation" : "return=representation",
+    }),
     body: JSON.stringify({ ...(revision === null ? { id: DOC_ID } : {}), data: state, updated_at }),
   });
   if (!res.ok) await fail(res, "Nie udało się zapisać danych banku");
@@ -85,8 +90,8 @@ export async function loadKasaStaff(): Promise<{ staff: KasaStaffRow[]; stores: 
   ]);
   if (!staffRes.ok) await fail(staffRes, "Nie udało się odczytać pracowników kasy");
   if (!storesRes.ok) await fail(storesRes, "Nie udało się odczytać sklepów");
-  const staff = ((await staffRes.json()) as { id: string; name: string; role: string; store_id: string }[]);
-  const stores = ((await storesRes.json()) as { id: string; name: string }[]);
+  const staff = (await staffRes.json()) as { id: string; name: string; role: string; store_id: string }[];
+  const stores = (await storesRes.json()) as { id: string; name: string }[];
   return {
     staff: staff.map((s) => ({ id: s.id, name: s.name, role: s.role, storeId: s.store_id })),
     stores: stores.map((s) => ({ id: s.id, name: s.name })),
@@ -108,4 +113,16 @@ export async function loadKasaReceipts(): Promise<KasaReceipt[]> {
   if (!res.ok) await fail(res, "Nie udało się odczytać paragonów kasy");
   const rows = (await res.json()) as { id: string; total: number; created_at: string }[];
   return rows.map((r) => ({ id: r.id, total: Number(r.total) || 0, createdAt: r.created_at }));
+}
+
+// Wspólny licznik dla wszystkich instancji serwera, również po zimnym starcie.
+export async function loginAllowed(): Promise<boolean> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/bank_login_allowed`, {
+    method: "POST",
+    headers: headers(),
+    body: "{}",
+    cache: "no-store",
+  });
+  if (!res.ok) throw Error("Brak ochrony logowania.");
+  return (await res.json()) === true;
 }

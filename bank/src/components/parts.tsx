@@ -61,10 +61,6 @@ export function CardView({ card, accountName, onToggle, busy }: { card: BankCard
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-xl bg-slate-50 p-3 text-sm">
-          <div className="text-xs font-semibold text-slate-500">PIN karty</div>
-          <div className="font-mono text-lg font-extrabold tracking-widest text-slate-900">{card.pin}</div>
-        </div>
-        <div className="rounded-xl bg-slate-50 p-3 text-sm">
           <div className="text-xs font-semibold text-slate-500">Limity</div>
           <div className="font-bold text-slate-900">
             {fmtPln(card.limitSingle)} / transakcja

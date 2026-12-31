@@ -1,3 +1,4 @@
+import { command } from "@/lib/command";
 import { useState } from "react";
 import { Btn, Card, Field, Select, SectionTitle } from "./ui";
 import { Entry, Form, money, Pin } from "./Operations";
@@ -26,19 +27,13 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
             ctx={ctx}
             label="Dodaj klienta"
             action={(s, n, get) => {
-              const result = bank.createClient(
-                s,
-                {
-                  name: get("name"),
-                  email: get("email"),
-                  phone: get("phone"),
-                  password: get("password"),
-                  pin: get("pin"),
-                },
-                n,
-              );
-              select(result.client.id);
-              return "Dodano klienta. Login · " + result.client.email;
+              return command("createClient", {
+                name: get("name"),
+                email: get("email"),
+                phone: get("phone"),
+                password: get("password"),
+                pin: get("pin"),
+              });
             }}
           >
             <Entry name="name" label="Imię i nazwisko" />
@@ -68,7 +63,7 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                 ctx={ctx}
                 label="Zapisz dane"
                 action={(s, n, get) =>
-                  bank.updateClient(s, {
+                  command("updateClient", {
                     clientId: client.id,
                     name: get("name"),
                     email: get("email"),
@@ -91,16 +86,12 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                 ctx={ctx}
                 label="Otwórz konto"
                 action={(s, n, get) =>
-                  bank.openAccount(
-                    s,
-                    {
-                      clientId: client.id,
-                      kind: get("kind") as bank.Account["kind"],
-                      name: get("name"),
-                      parentId: get("parent") || null,
-                    },
-                    n,
-                  ).message
+                  command("openAccount", {
+                    clientId: client.id,
+                    kind: get("kind") as bank.Account["kind"],
+                    name: get("name"),
+                    parentId: get("parent") || null,
+                  })
                 }
               >
                 <Field label="Rodzaj">
@@ -146,7 +137,7 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                       disabled={busy}
                       onClick={() => {
                         if (status !== "closed" || confirm("Zamknąć rachunek " + a.name + "?"))
-                          void run((s) => bank.setAccountStatus(s, { accountId: a.id, status }));
+                          void run((s) => command("setAccountStatus", { accountId: a.id, status }));
                       }}
                     >
                       {{ active: "Aktywuj", blocked: "Zablokuj", closed: "Zamknij konto" }[status]}
@@ -158,7 +149,7 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                   ctx={ctx}
                   label="Zapisz limit"
                   action={(s, n, get) =>
-                    bank.setAccountDailyLimit(s, { accountId: a.id, dailyLimit: money(get("limit")) || null })
+                    command("setAccountDailyLimit", { accountId: a.id, dailyLimit: money(get("limit")) || null })
                   }
                 >
                   <Entry label="Limit dzienny (0 bez limitu)" name="limit" defaultValue={(a.dailyLimit ?? 0) / 100} />
@@ -168,11 +159,11 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                     ctx={ctx}
                     label="Wydaj kartę"
                     action={(s, n, get) =>
-                      bank.openCardForAccount(
-                        s,
-                        { accountId: a.id, pin: get("pin"), virtual: get("kind") === "virtual" },
-                        n,
-                      )
+                      command("openCardForAccount", {
+                        accountId: a.id,
+                        pin: get("pin"),
+                        virtual: get("kind") === "virtual",
+                      })
                     }
                   >
                     <Field label="Rodzaj karty">
@@ -202,8 +193,7 @@ export function Clock({ ctx }: { ctx: BankCtx }) {
         ctx={ctx}
         label="Ustaw tempo"
         action={(s, n, get) => {
-          bank.setClockSpeed(s, Number(get("speed")));
-          return "Tempo zegara · " + bank.SPEED_LABEL(s.clock.speed);
+          return command("setClockSpeed", Number(get("speed")));
         }}
       >
         <Field label="Tempo">
@@ -220,8 +210,7 @@ export function Clock({ ctx }: { ctx: BankCtx }) {
         ctx={ctx}
         label="Przesuń zegar"
         action={(s, n, get) => {
-          bank.advanceClock(s, Number(get("count")) * Number(get("unit")));
-          return "Przesunięto zegar. " + bank.runAutomation(s).join(" ");
+          return command("advanceClock", Number(get("count")) * Number(get("unit")));
         }}
       >
         <Entry name="count" label="Przesunięcie w przód" type="number" min={1} max={3650} defaultValue={1} />

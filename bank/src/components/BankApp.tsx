@@ -7,110 +7,88 @@ import { ClientView } from "./ClientView";
 import { TellerView } from "./TellerView";
 import { ManagerView } from "./ManagerView";
 import type { Actor } from "./ctx";
-import { BankWriteConflict, loadBankState, saveBankState, loadKasaStaff } from "@/lib/db";
-import {
-  bankNow,
-  clientAccounts,
-  ensureBankExtras,
-  loginAdmin,
-  SPEED_LABEL,
-  syncKasaStaff,
-  loginClient,
-  loginClientPin,
-  loginStaff,
-  runAutomation,
-  type BankState,
-} from "@/lib/bank";
-import { buildInitialState } from "@/lib/initial";
+import { bankNow, clientAccounts, SPEED_LABEL, type BankState } from "@/lib/bank";
 import { fmtPln } from "@/lib/format";
 import type { BankCtx } from "./ctx";
-
-async function latest(initialize = false) {
-  const snapshot = await loadBankState();
-  const saved = snapshot?.data;
-  if (!saved && !initialize) throw Error("Brak aktualnego zapisu banku. Odśwież stronę.");
-  const s = saved ?? buildInitialState();
-  const before = JSON.stringify(saved);
-  ensureBankExtras(s);
-  const kasa = await loadKasaStaff().catch(() => null);
-  if (kasa) syncKasaStaff(s, kasa.staff, kasa.stores, bankNow(s));
-  runAutomation(s);
-  return { s, revision: snapshot?.updated_at ?? null, changed: before !== JSON.stringify(s) };
+type Result = { state: BankState; actor: Actor; message: string };
+async function request(body: object): Promise<Result> {
+  const res = await fetch("/api/bank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status });
+  return data;
 }
-
-type Notice = { tone: "info" | "error" | "success"; text: string } | null;
-
-function clientActor(s: BankState, id: string): Actor | null {
-  const c = s.clients.find((x) => x.id === id);
-  return c ? { type: "client", id: c.id, name: c.name, role: "client", storeOwner: c.kasaRole === "owner" } : null;
-}
-
-function staffActor(s: BankState, id: string): Actor | null {
-  const st = s.staff.find((x) => x.id === id);
-  return st ? { type: "staff", id: st.id, name: st.name, role: st.role } : null;
-}
-
 export function BankApp() {
-  const [state, setState] = useState<BankState | null>(null);
-  const [actor, setActor] = useState<Actor | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [data, setData] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
   const [selected, setSelected] = useState("");
+  const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [real, setReal] = useState(() => new Date());
+  const [loadError, setLoadError] = useState("");
   const pending = useRef(false);
-  const refresh = useCallback(async (showSpinner: boolean) => {
+  const refresh = useCallback(async (_spinner: boolean) => {
     if (pending.current) return;
     pending.current = true;
-    if (showSpinner) setLoading(true);
+    setBusy(true);
     try {
-      const { s, changed, revision } = await latest(true);
-      if (changed) await saveBankState(s, revision);
-      setState(s);
+      setData(await request({ action: "refresh" }));
       setLoadError("");
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Błąd połączenia.");
+      if (e instanceof Error && "status" in e && e.status === 401) setData(null);
+      else setLoadError("Odświeżenie danych nie powiodło się.");
     } finally {
       pending.current = false;
-      setLoading(false);
+      setBusy(false);
     }
   }, []);
   useEffect(() => {
-    void refresh(true);
+    if (!data) return;
     const timer = setInterval(() => void refresh(false), 15000);
     const tick = setInterval(() => setReal(new Date()), 1000);
     return () => {
       clearInterval(timer);
       clearInterval(tick);
     };
-  }, [refresh]);
+  }, [!!data, refresh]);
+  if (!data)
+    return (
+      <LoginScreen
+        onLogin={(result, firm) => {
+          setSelected(firm ? (result.state.accounts.find((a) => a.kind === "business")?.id ?? "") : "");
+          setData(result);
+          setNotice(null);
+          setLoadError("");
+        }}
+      />
+    );
+  const { actor, state } = data;
+  const loading = busy;
   const run: BankCtx["run"] = async (fn) => {
     if (pending.current) {
-      setNotice({ tone: "info", text: "Trwa odświeżanie. Spróbuj ponownie." });
+      setNotice({ tone: "error", text: "Trwa odświeżanie. Spróbuj ponownie." });
       return;
     }
     pending.current = true;
     setBusy(true);
     try {
-      const { s, revision } = await latest();
-      if (actor?.type === "client") {
-        const c = s.clients.find((x) => x.id === actor.id);
-        if (!c || !clientAccounts(s, c).some((a) => a.id === activeAccountId && a.status !== "closed"))
-          throw Error("Brak dostępu do rachunku.");
-      }
-      const msg = await fn(s, bankNow(s));
-      await saveBankState(s, revision);
-      setState(s);
-      setLoadError("");
-      setNotice({ tone: "success", text: msg });
+      const command = await fn(state, bankNow(state));
+      const body = { action: "run", id: crypto.randomUUID(), command };
+      const result = await request(body).catch((e) => {
+        if (e instanceof TypeError) return request(body);
+        throw e;
+      });
+      setData(result);
+      setNotice({ tone: "success", text: result.message });
     } catch (e) {
-      if (e instanceof BankWriteConflict) {
-        const snapshot = await loadBankState().catch(() => null);
-        if (snapshot) {
-          ensureBankExtras(snapshot.data);
-          setState(snapshot.data);
-        }
+      if (e instanceof Error && "status" in e) {
+        if (e.status === 401) setData(null);
+        if (e.status === 409)
+          await request({ action: "refresh" })
+            .then(setData)
+            .catch(() => setData(null));
       }
       setNotice({ tone: "error", text: e instanceof Error ? e.message : "Błąd operacji." });
     } finally {
@@ -118,39 +96,6 @@ export function BankApp() {
       setBusy(false);
     }
   };
-  if (loading && !state) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
-        <RefreshCw className="mr-2 h-5 w-5 animate-spin" /> Wczytuję BankSawrk…
-      </div>
-    );
-  }
-
-  if (loadError && !state) {
-    return (
-      <div className="mx-auto max-w-xl p-6">
-        <Alert tone="error">{loadError}</Alert>
-        <div className="mt-4">
-          <Btn onClick={() => void refresh(true)}>Spróbuj ponownie</Btn>
-        </div>
-      </div>
-    );
-  }
-
-  if (!state) return null;
-
-  if (!actor) {
-    return (
-      <LoginScreen
-        state={state}
-        onLogin={(a, id) => {
-          setSelected(id ?? "");
-          setActor(a);
-        }}
-      />
-    );
-  }
-
   const client = actor.type === "client" ? state.clients.find((c) => c.id === actor.id) : undefined;
   const accounts = client ? clientAccounts(state, client).filter((a) => a.status !== "closed") : [];
   const active =
@@ -204,9 +149,20 @@ export function BankApp() {
               size="sm"
               disabled={busy}
               variant="secondary"
-              onClick={() => {
-                setActor(null);
-                setNotice(null);
+              onClick={async () => {
+                if (pending.current) return;
+                pending.current = true;
+                setBusy(true);
+                try {
+                  await request({ action: "logout" });
+                  setData(null);
+                  setNotice(null);
+                } catch {
+                  setNotice({tone:"error", text:"Wylogowanie nie powiodło się. Spróbuj ponownie."});
+                } finally {
+                  pending.current = false;
+                  setBusy(false);
+                }
               }}
             >
               <LogOut className="h-4 w-4" /> Wyloguj
@@ -257,44 +213,21 @@ export function BankApp() {
   );
 }
 
-function LoginScreen({ state, onLogin }: { state: BankState; onLogin: (a: Actor, accountId?: string) => void }) {
+function LoginScreen({ onLogin }: { onLogin: (result: Result, firm: boolean) => void }) {
   const [role, setRole] = useState<"client" | "staff" | "manager" | "admin" | "business">("client");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
 
-  function submit() {
+  async function submit() {
     setErr("");
     try {
-      if (role === "admin") {
-        const a = loginAdmin(state, email, password);
-        onLogin({ type: "admin", role: "admin", name: a.name, id: a.id });
-      } else if (role === "client" || role === "business") {
-        const usePin = pin.trim().length > 0 && !email.trim();
-        const c = usePin ? loginClientPin(state, pin) : loginClient(state, email, password);
-        const a = clientActor(state, c.id);
-        if (!a) throw new Error("Nie znaleziono klienta.");
-        if (role === "business") {
-          const account = clientAccounts(state, c).find((x) => x.kind === "business" && x.status !== "closed");
-          if (!account) throw Error("Brak rachunku firmowego.");
-          onLogin(a, account.id);
-        } else onLogin(a);
-      } else {
-        const st = loginStaff(state, pin);
-        const a = staffActor(state, st.id);
-        if (!a) throw new Error("Nie znaleziono pracownika.");
-        if (role === "manager" && a.role !== "manager")
-          throw new Error("Ten PIN należy do pracownika. Wybierz „Pracownik banku”.");
-        if (role === "staff" && a.role !== "teller")
-          throw new Error("Ten PIN należy do menedżera. Wybierz „Menedżer”.");
-        onLogin(a);
-      }
+      onLogin(await request({ action: "login", role, email, password, pin }), role === "business");
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Nie udało się zalogować.");
+      setErr(e instanceof Error ? e.message : "Błąd logowania.");
     }
   }
-
   const roles: {
     id: "client" | "staff" | "manager" | "admin" | "business";
     label: string;

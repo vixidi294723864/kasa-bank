@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "@/lib/command";
 import { useState } from "react";
 import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
 import { Cards, Form, Entry, money, Pin } from "./Operations";
@@ -7,15 +8,11 @@ import type { BankCtx } from "./ctx";
 import {
   LOAN_LABEL,
   LOAN_RATES,
-  payCode,
   clientAccounts as owned,
-  payByCard,
   EMPLOYMENT_LABEL,
   MARITAL_LABEL,
   type EmploymentType,
   type MaritalStatus,
-  submitLoan,
-  tellerCash,
   type LoanKind,
 } from "@/lib/bank";
 import { fmtDate, fmtPln, groupNumber, parsePln } from "@/lib/format";
@@ -172,11 +169,12 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                   const amount = parsePln(cashAmount);
                   void run((s, now) => {
                     if (amount === null) throw new Error("Podaj poprawną kwotę, np. 200,00.");
-                    const msg = tellerCash(
-                      s,
-                      { tellerId: actor.id, accountId: cashAccount, amount, kind: cashKind },
-                      now,
-                    );
+                    const msg = command("tellerCash", {
+                      tellerId: actor.id,
+                      accountId: cashAccount,
+                      amount,
+                      kind: cashKind,
+                    });
                     setCashAmount("");
                     return msg;
                   });
@@ -199,28 +197,24 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               ctx={ctx}
               label="Złóż wniosek"
               action={(s, n, get) =>
-                submitLoan(
-                  s,
-                  {
-                    tellerId: actor.id,
-                    clientId: client?.id,
-                    accountId: get("account"),
-                    kind: loanKind,
-                    amount: money(get("amount")),
-                    purpose: get("purpose"),
-                    months: Number(get("months")),
-                    requestedRatePercent: Number(get("rate")),
-                    monthlyIncome: money(get("income")),
-                    otherObligations: money(get("other")),
-                    maritalStatus: get("marital") as MaritalStatus,
-                    age: Number(get("age")),
-                    dependents: Number(get("dependents")),
-                    employmentType: get("job") as EmploymentType,
-                    employmentYears: Number(get("years")),
-                    assetsValue: money(get("assets")),
-                  },
-                  n,
-                )
+                command("submitLoan", {
+                  tellerId: actor.id,
+                  clientId: client?.id,
+                  accountId: get("account"),
+                  kind: loanKind,
+                  amount: money(get("amount")),
+                  purpose: get("purpose"),
+                  months: Number(get("months")),
+                  requestedRatePercent: Number(get("rate")),
+                  monthlyIncome: money(get("income")),
+                  otherObligations: money(get("other")),
+                  maritalStatus: get("marital") as MaritalStatus,
+                  age: Number(get("age")),
+                  dependents: Number(get("dependents")),
+                  employmentType: get("job") as EmploymentType,
+                  employmentYears: Number(get("years")),
+                  assetsValue: money(get("assets")),
+                })
               }
             >
               <Field label="Klient">
@@ -377,7 +371,7 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                 disabled={busy}
                 onClick={() =>
                   void run((s, now) => {
-                    const msg = payCode(s, { code: payCodeValue, pin: payPin, merchantNumber: merchant }, now);
+                    const msg = command("payCode", { code: payCodeValue, pin: payPin, merchantNumber: merchant });
                     setPayCodeValue("");
                     setPayPin("");
                     return msg;
@@ -394,11 +388,12 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               ctx={ctx}
               label="Pobierz z karty"
               action={(s, n, get) =>
-                payByCard(
-                  s,
-                  { cardNumber: get("number"), barcode: get("number"), pin: get("pin"), amount: money(get("amount")) },
-                  n,
-                ).message
+                command("payByCard", {
+                  cardNumber: get("number"),
+                  barcode: get("number"),
+                  pin: get("pin"),
+                  amount: money(get("amount")),
+                })
               }
             >
               <Entry name="number" label="Numer karty lub kod kreskowy" />

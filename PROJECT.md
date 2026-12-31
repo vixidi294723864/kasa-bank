@@ -1,5 +1,8 @@
 # KasaSklep + BankSawrk – projekt
 
+> **Aktualizacja bezpieczeństwa na gałęzi** — właściciel wybrał zachowanie i migrację wszystkich danych, również dawnych wpisów demo. Bieżący kod banku korzysta z sesji serwerowej i prywatnej konfiguracji. Wcześniejsze opisy dostępu anon, logowania administratora, kluczy publicznych banku i resetu dotyczą starszego kodu. Obowiązuje [procedura przełączenia](docs/BANK-CUTOVER.md). Zmiany wymagają weryfikacji na stagingu i zgody przed produkcją.
+
+
 Dwie aplikacje do nauki i zabawy, w jednym repozytorium, na jednej bazie Supabase (projekt **Kasa2**):
 
 | Aplikacja | Adres produkcji | Folder | Vercel (projekt) |

@@ -38,15 +38,39 @@ export interface BankTaxBill {
   paidAt: string | null;
 }
 
-async function callBank<T>(action: string, body?: unknown): Promise<T & { ok: boolean; error?: string; message?: string }> {
+function authorizeOperator(): Promise<string> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "m-auto rounded-2xl p-5 shadow-xl backdrop:bg-black/30";
+    dialog.innerHTML =
+      '<form method="dialog" class="grid gap-3"><label>Kod operatora BankSawrk<input type="password" autocomplete="off" required class="block rounded-lg border p-2"></label><button class="rounded-lg bg-emerald-700 p-2 text-white" value="ok">Potwierdź</button><button formnovalidate value="cancel">Anuluj</button></form>';
+    document.body.append(dialog);
+    dialog.onclose = () => {
+      const token = dialog.querySelector("input")!.value;
+      dialog.remove();
+      resolve(dialog.returnValue === "ok" ? token : "");
+    };
+    dialog.showModal();
+  });
+}
+
+async function callBank<T>(
+  action: string,
+  body?: unknown,
+): Promise<T & { ok: boolean; error?: string; message?: string }> {
+  const operator = await authorizeOperator();
+  if (!operator) throw Error("Anulowano dostęp do banku.");
+  const operationId = crypto.randomUUID();
   let res: Response;
   try {
-    res = await fetch(`/api/bank/${action}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json" },
-      cache: "no-store",
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const send = () =>
+      fetch(`/api/bank/${action}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json", "x-operator": operator, "idempotency-key": operationId },
+        cache: "no-store",
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    res = await send().catch(() => send());
   } catch {
     throw new Error("Brak połączenia z bankiem. Sprawdź internet i spróbuj ponownie.");
   }

@@ -20,5 +20,5 @@ export interface BankCtx {
   activeAccountId: string;
   setActiveAccountId: (id: string) => void;
   /** Wykonuje operację na najnowszym stanie z bazy (z zegarem banku) i zapisuje wynik. */
-  run: (fn: (s: BankState, now: Date) => string | Promise<string>) => Promise<void>;
+  run: (fn: (s: BankState, now: Date) => import("@/lib/command").Command | Promise<import("@/lib/command").Command>) => Promise<void>;
 }

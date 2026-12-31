@@ -1,3 +1,4 @@
+import { command, type Command } from "@/lib/command";
 import type { ReactNode, InputHTMLAttributes } from "react";
 import { Btn, Card, Field, Input, Select } from "./ui";
 import { parsePln, fmtPln, groupNumber } from "@/lib/format";
@@ -14,7 +15,7 @@ export function Form({
   ctx: BankCtx;
   label: string;
   children: ReactNode;
-  action: (s: bank.BankState, now: Date, get: (name: string) => string) => string;
+  action: (s: bank.BankState, now: Date, get: (name: string) => string) => Command;
 }) {
   return (
     <form
@@ -62,7 +63,7 @@ export function Cards({ ctx, accountId }: { ctx: BankCtx; accountId?: string }) 
           <Form
             ctx={ctx}
             label="Utwórz kartę"
-            action={(s, n, get) => bank.createVirtualCard(s, { clientId: actor.id, accountId, pin: get("pin") }, n)}
+            action={(s, n, get) => command("createVirtualCard", { clientId: actor.id, accountId, pin: get("pin") })}
           >
             <Pin />
           </Form>
@@ -77,7 +78,7 @@ export function Cards({ ctx, accountId }: { ctx: BankCtx; accountId?: string }) 
             }
             busy={busy}
             onToggle={() =>
-              void run((s) => bank.setCardActive(s, { cardId: c.id, active: !c.active, actorId: actor.id }))
+              void run((s) => command("setCardActive", { cardId: c.id, active: !c.active, actorId: actor.id }))
             }
           />
           <details className="rounded-xl bg-white p-3">
@@ -86,7 +87,7 @@ export function Cards({ ctx, accountId }: { ctx: BankCtx; accountId?: string }) 
               ctx={ctx}
               label="Zapisz limity"
               action={(s, n, get) =>
-                bank.setCardLimits(s, {
+                command("setCardLimits", {
                   cardId: c.id,
                   limitSingle: money(get("single")),
                   limitDaily: money(get("daily")),
@@ -120,8 +121,8 @@ export function Orders({ ctx }: { ctx: BankCtx }) {
             title: get("title"),
           };
           return get("mode") === "once"
-            ? bank.createScheduledTransfer(s, { ...input, dueDate: get("date") }, n)
-            : bank.createStandingOrder(s, { ...input, firstDate: get("date") }, n);
+            ? command("createScheduledTransfer", { ...input, dueDate: get("date") })
+            : command("createStandingOrder", { ...input, firstDate: get("date") });
         }}
       >
         <Entry label="Konto odbiorcy" name="to" />
@@ -147,7 +148,7 @@ export function Orders({ ctx }: { ctx: BankCtx }) {
                 size="sm"
                 disabled={busy}
                 variant="secondary"
-                onClick={() => void run((s) => bank.cancelScheduledTransfer(s, { scheduledId: x.id }))}
+                onClick={() => void run((s) => command("cancelScheduledTransfer", { scheduledId: x.id }))}
               >
                 Anuluj
               </Btn>
@@ -166,7 +167,7 @@ export function Orders({ ctx }: { ctx: BankCtx }) {
                   size="sm"
                   disabled={busy}
                   variant="secondary"
-                  onClick={() => void run((s) => bank.cancelStandingOrder(s, { standingId: x.id }))}
+                  onClick={() => void run((s) => command("cancelStandingOrder", { standingId: x.id }))}
                 >
                   Anuluj stałe
                 </Btn>
@@ -188,20 +189,16 @@ export function Invoices({ ctx }: { ctx: BankCtx }) {
         ctx={ctx}
         label="Dodaj fakturę"
         action={(s, n, get) =>
-          bank.createInvoice(
-            s,
-            {
-              accountId,
-              clientId: actor.id,
-              number: get("number"),
-              contractor: get("name"),
-              contractorNumber: get("to"),
-              amountNet: money(get("net")),
-              vatRate: Number(get("vat")),
-              dueDate: get("due"),
-            },
-            n,
-          )
+          command("createInvoice", {
+            accountId,
+            clientId: actor.id,
+            number: get("number"),
+            contractor: get("name"),
+            contractorNumber: get("to"),
+            amountNet: money(get("net")),
+            vatRate: Number(get("vat")),
+            dueDate: get("due"),
+          })
         }
       >
         <Entry label="Numer (domyślnie automatyczny)" name="number" required={false} />
@@ -231,7 +228,7 @@ export function Invoices({ ctx }: { ctx: BankCtx }) {
               <Btn
                 size="sm"
                 disabled={busy || !x.contractorNumber}
-                onClick={() => void run((s, n) => bank.payInvoice(s, { invoiceId: x.id }, n))}
+                onClick={() => void run((s, n) => command("payInvoice", { invoiceId: x.id }))}
               >
                 Zapłać fakturę
               </Btn>

@@ -1,21 +1,12 @@
 "use client";
 
+import { command } from "@/lib/command";
 import { useState } from "react";
 import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
 import { Cards, Orders, Invoices, Entry, Form, money } from "./Operations";
 import { TxRow } from "./parts";
 import type { BankCtx } from "./ctx";
-import {
-  DEPOSIT_RATES,
-  LOAN_LABEL,
-  closeDeposit,
-  depositInterest,
-  generateCode,
-  openDeposit,
-  payCode,
-  repayLoan,
-  transfer,
-} from "@/lib/bank";
+import { DEPOSIT_RATES, LOAN_LABEL, depositInterest } from "@/lib/bank";
 import { fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
 
 type Sub = "faktury" | "konta" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia";
@@ -168,11 +159,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                       throw new Error("Podaj poprawną kwotę, np. 150,00.");
                     });
                   void run((s, now) => {
-                    const msg = transfer(
-                      s,
-                      { fromAccountId: transferFrom, toNumber, amount, title: transferTitle },
-                      now,
-                    );
+                    const msg = command("transfer", {
+                      fromAccountId: transferFrom,
+                      toNumber,
+                      amount,
+                      title: transferTitle,
+                    });
                     setTransferAmount("");
                     setTransferTitle("");
                     return msg;
@@ -237,9 +229,9 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                     const amount = parsePln(codeAmount);
                     void run((s, now) => {
                       if (amount === null) throw new Error("Podaj poprawną kwotę, np. 25,00.");
-                      const c = generateCode(s, { clientId: actor.id, accountId: codeAccount, amount }, now);
+                      const c = command("generateCode", { clientId: actor.id, accountId: codeAccount, amount });
                       setCodeAmount("");
-                      return `Kod ${c.code} gotowy. Ważny 10 minut.`;
+                      return c;
                     });
                   }}
                 >
@@ -299,7 +291,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   disabled={busy}
                   onClick={() =>
                     void run((s, now) => {
-                      const msg = payCode(s, { code: payCodeValue, pin: payPin }, now);
+                      const msg = command("payCode", { code: payCodeValue, pin: payPin });
                       setPayCodeValue("");
                       setPayPin("");
                       return msg;
@@ -358,11 +350,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                     const amount = parsePln(depAmount);
                     void run((s, now) => {
                       if (amount === null) throw new Error("Podaj poprawną kwotę lokaty, np. 1000,00.");
-                      const msg = openDeposit(
-                        s,
-                        { clientId: actor.id, accountId: depAccount, amount, months: depMonths },
-                        now,
-                      );
+                      const msg = command("openDeposit", {
+                        clientId: actor.id,
+                        accountId: depAccount,
+                        amount,
+                        months: depMonths,
+                      });
                       setDepAmount("");
                       return msg;
                     });
@@ -419,7 +412,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                             size="sm"
                             disabled={busy}
                             onClick={() =>
-                              void run((s, now) => closeDeposit(s, { depositId: d.id, breakEarly: false }, now))
+                              void run((s, now) => command("closeDeposit", { depositId: d.id, breakEarly: false }))
                             }
                           >
                             Zamknij i odbierz z odsetkami
@@ -430,7 +423,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                           variant="secondary"
                           disabled={busy}
                           onClick={() =>
-                            void run((s, now) => closeDeposit(s, { depositId: d.id, breakEarly: true }, now))
+                            void run((s, now) => command("closeDeposit", { depositId: d.id, breakEarly: true }))
                           }
                         >
                           Zerwij lokatę
@@ -553,7 +546,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                           ctx={ctx}
                           label="Spłać część kapitału"
                           action={(s, n, get) =>
-                            repayLoan(s, { loanId: l.id, mode: "partial", amount: money(get("amount")) }, n)
+                            command("repayLoan", { loanId: l.id, mode: "partial", amount: money(get("amount")) })
                           }
                         >
                           <Entry name="amount" label="Kapitał (zł)" inputMode="decimal" />
@@ -562,7 +555,9 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                           onSubmit={(e) => {
                             e.preventDefault();
                             const installmentNos = new FormData(e.currentTarget).getAll("no").map(Number);
-                            void run((s, n) => repayLoan(s, { loanId: l.id, mode: "installments", installmentNos }, n));
+                            void run((s, n) =>
+                              command("repayLoan", { loanId: l.id, mode: "installments", installmentNos }),
+                            );
                           }}
                         >
                           <div className="my-2 grid max-h-40 overflow-auto sm:grid-cols-3">
@@ -578,7 +573,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                         </form>
                         <Btn
                           disabled={busy}
-                          onClick={() => void run((s, n) => repayLoan(s, { loanId: l.id, mode: "full" }, n))}
+                          onClick={() => void run((s, n) => command("repayLoan", { loanId: l.id, mode: "full" }))}
                         >
                           Spłać cały kapitał
                         </Btn>{" "}
