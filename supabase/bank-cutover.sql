@@ -26,6 +26,9 @@ revoke all on public.bank_records from public, anon, authenticated;
 alter table public.bank_records enable row level security;
 drop policy if exists bank_anon_all on public.bank_records;
 grant select, insert, update on public.bank_records to service_role;
+-- Produkcja może mieć odebrane domyślne uprawnienia roli serwisowej do tabel kasy.
+-- Bank wymaga wyłącznie odczytu tych tabel; nie zmieniamy uprawnień anon kasy.
+grant select on public.staff, public.stores, public.receipts to service_role;
 create table if not exists bank_private.login_window (
   singleton boolean primary key check(singleton), started timestamptz not null, attempts integer not null
 );
