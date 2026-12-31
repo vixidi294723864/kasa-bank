@@ -1,7 +1,9 @@
 "use client";
 
-// Zakładka „Zmiana”: otwieranie/zamykanie zmiany, start/koniec pracy, przerwy, raport zmiany,
-// oddawanie raportu przez menedżera i zatwierdzanie/odrzucanie przez właściciela.
+// Zakładka „Zmiana”: otwieranie/zamykanie zmiany, start/koniec pracy, przerwy, dzienny limit,
+// nadgodziny z tygodniowej puli, raport zmiany, oddawanie raportu przez menedżera
+// i zatwierdzanie/odrzucanie przez właściciela.
+// Właściciel nie ma płacy: nie zaczyna pracy, nie ma przerw ani limitu i nie trafia do raportu godzin.
 import {
   AlarmClock,
   CalendarClock,
@@ -13,17 +15,20 @@ import {
   LogIn,
   Play,
   Square,
+  Timer,
   Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Badge, Btn, Card, EmptyState, Spinner, cx } from "@/components/ui";
+import { Alert, Badge, Btn, Card, EmptyState, Spinner } from "@/components/ui";
 import { fmtDateTime, fmtPln, fmtTime } from "@/lib/money";
 import {
   canEditPay,
+  canManageOvertime,
   canManageShift,
   canOperateWork,
   canReviewShiftReport,
+  canTrackWork,
   canViewPayRow,
   canViewReports,
 } from "@/lib/permissions";
@@ -33,31 +38,42 @@ import {
   breaksLeft,
   canStartWork,
   canTakeBreak,
+  dayKeyOf,
   entryBreakMs,
+  entryBreakdown,
   entryWorkMs,
-  bonusesTotalFor,
   fmtDuration,
   fmtHours,
   isOnBreak,
+  isPaidRole,
   isWorking,
-  payForHours,
+  overtimeGrantedMinutes,
+  overtimeUsedMsForDay,
+  payForWork,
+  poolRemainingMinutes,
+  poolUsedMinutes,
   reportDisplayStatus,
   reportStatusLabel,
   roleLabel,
+  roleRateFor,
   type ReportDisplayStatus,
 } from "@/lib/work";
 import {
+  addOvertimeGrantFor,
   closeShiftFor,
   endBreakFor,
   endWorkFor,
+  loadOvertimeGrants,
+  loadPayBonusesView,
   loadWorkSettings,
   openShiftFor,
+  removeOvertimeGrantFor,
   reviewReportFor,
   startBreakFor,
   startWorkFor,
   submitReportFor,
 } from "@/lib/work-actions";
-import type { PayBonus, PayRate, Shift, ShiftReport, ShiftStaffReport, WorkSettings } from "@/lib/types";
+import type { OvertimeGrant, Shift, ShiftReport, ShiftStaffReport, WorkSettings } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
 const STATUS_COLOR: Record<ReportDisplayStatus, "slate" | "blue" | "amber" | "emerald" | "rose"> = {
@@ -89,57 +105,79 @@ function parseHoursText(text: string): number {
   return Number(s);
 }
 
+function multLabel(percent: number): string {
+  return String(Math.round(percent) / 100).replace(".", ",");
+}
+
+function rowRegular(row: ShiftStaffReport): number {
+  return row.regularHours ?? row.hours;
+}
+
+function rowOvertime(row: ShiftStaffReport): number {
+  return row.overtimeHours ?? 0;
+}
+
+function rowSkipped(row: ShiftStaffReport): number {
+  return row.skippedHours ?? 0;
+}
+
 /* ------------------------------ raport zmiany (karta) ------------------------------ */
 
 function ReportCard({
   pos,
   shift,
-  payRates,
-  payBonuses,
+  settings,
+  bonusTotals,
   nowMs,
   onChanged,
 }: {
   pos: PosCtx;
   shift: Shift;
-  payRates: PayRate[];
-  payBonuses: PayBonus[];
+  settings: WorkSettings;
+  bonusTotals: Record<string, number>;
   nowMs: number;
   onChanged: () => Promise<void>;
 }) {
-  const { backend, store, staff, toast } = pos;
+  const { backend, staff } = pos;
   const report = shift.report;
   const editable = canManageShift(staff) && Boolean(report) && (report!.status === "draft" || report!.status === "rejected");
   const canReview = canReviewShiftReport(staff);
-  const [hoursText, setHoursText] = useState<Record<string, string>>({});
+  const [regularText, setRegularText] = useState<Record<string, string>>({});
+  const [overtimeText, setOvertimeText] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
 
-  // Po zmianie stanu raportu (oddanie / odrzucenie) wczytaj godziny i notatkę z raportu.
   useEffect(() => {
     if (!report) return;
-    const next: Record<string, string> = {};
-    for (const row of report.staff) next[row.staffId] = String(row.hours).replace(".", ",");
-    setHoursText(next);
+    const nextRegular: Record<string, string> = {};
+    const nextOvertime: Record<string, string> = {};
+    for (const row of report.staff) {
+      nextRegular[row.staffId] = String(rowRegular(row)).replace(".", ",");
+      nextOvertime[row.staffId] = String(rowOvertime(row)).replace(".", ",");
+    }
+    setRegularText(nextRegular);
+    setOvertimeText(nextOvertime);
     setNote(report.note ?? "");
   }, [report?.status, report?.submittedAt, report?.reviewedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!report) return null;
 
   const status = reportDisplayStatus(report, nowMs);
-  const hourValue = (row: ShiftStaffReport): number => {
-    if (!editable) return row.hours;
-    const n = parseHoursText(hoursText[row.staffId] ?? "");
+  const valueOf = (row: ShiftStaffReport, kind: "regular" | "overtime"): number => {
+    if (!editable) return kind === "regular" ? rowRegular(row) : rowOvertime(row);
+    const n = parseHoursText((kind === "regular" ? regularText : overtimeText)[row.staffId] ?? "");
     return Number.isFinite(n) && n >= 0 ? n : 0;
   };
   const hoursValid = report.staff.every((row) => {
     if (!editable) return true;
-    const n = parseHoursText(hoursText[row.staffId] ?? "");
-    return Number.isFinite(n) && n >= 0 && n <= 48;
+    const r = parseHoursText(regularText[row.staffId] ?? "");
+    const o = parseHoursText(overtimeText[row.staffId] ?? "");
+    return Number.isFinite(r) && r >= 0 && r <= 48 && Number.isFinite(o) && o >= 0 && o <= 48;
   });
-  const previewTotal = report.staff.reduce((s, row) => s + hourValue(row), 0);
+  const previewTotal = report.staff.reduce((s, row) => s + valueOf(row, "regular") + valueOf(row, "overtime"), 0);
 
   async function runAction(fn: () => Promise<void>, okMsg: string) {
     if (busy) return;
@@ -148,7 +186,8 @@ function ReportCard({
     try {
       await fn();
       await onChanged();
-      toast(okMsg);
+      // toast przez pos
+      pos.toast(okMsg);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Nie udało się wykonać operacji.");
     } finally {
@@ -158,9 +197,13 @@ function ReportCard({
 
   const submit = () =>
     runAction(async () => {
-      const hours: Record<string, number> = {};
-      for (const row of report.staff) hours[row.staffId] = parseHoursText(hoursText[row.staffId] ?? "");
-      await submitReportFor(staff, backend, shift, { hours, note });
+      const regular: Record<string, number> = {};
+      const overtime: Record<string, number> = {};
+      for (const row of report.staff) {
+        regular[row.staffId] = parseHoursText(regularText[row.staffId] ?? "");
+        overtime[row.staffId] = parseHoursText(overtimeText[row.staffId] ?? "");
+      }
+      await submitReportFor(staff, backend, shift, { regular, overtime, note });
     }, report.status === "rejected" ? "Raport poprawiony i oddany ponownie." : "Raport oddany właścicielowi.");
 
   const approve = () => runAction(async () => void (await reviewReportFor(staff, backend, shift, "approved")), "Raport zatwierdzony.");
@@ -214,11 +257,12 @@ function ReportCard({
 
         {/* Pracownicy */}
         <div className="overflow-x-auto rounded-2xl border border-slate-200/80">
-          <table className="w-full min-w-[620px] text-left text-sm">
+          <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-2.5">Pracownik</th>
-                <th className="px-4 py-2.5">Godziny pracy</th>
+                <th className="px-4 py-2.5">Godziny zwykłe</th>
+                <th className="px-4 py-2.5">Nadgodziny</th>
                 <th className="px-4 py-2.5">Przerwy</th>
                 <th className="px-4 py-2.5 text-right">Wypłata</th>
               </tr>
@@ -226,16 +270,23 @@ function ReportCard({
             <tbody className="divide-y divide-slate-100">
               {report.staff.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-4 py-6 text-center text-sm text-slate-500">
+                  <td colSpan={5} className="px-4 py-6 text-center text-sm text-slate-500">
                     Nikt nie pracował w tej zmianie.
                   </td>
                 </tr>
               ) : (
                 report.staff.map((row) => {
                   const visible = canViewPayRow(staff, { id: row.staffId, role: row.role });
-                  const rate = payRates.find((r) => r.staffId === row.staffId)?.hourlyRate ?? 0;
-                  const bonuses = bonusesTotalFor(payBonuses, row.staffId);
-                  const pay = payForHours(hourValue(row), rate, bonuses);
+                  const rate = roleRateFor(settings, row.role);
+                  const bonusesNet = bonusTotals[row.staffId] ?? 0;
+                  const pay = payForWork({
+                    regularHours: valueOf(row, "regular"),
+                    overtimeHours: valueOf(row, "overtime"),
+                    hourlyRate: rate,
+                    multiplierPercent: settings.overtimeMultiplierPercent,
+                    bonusesNet,
+                  });
+                  const skipped = rowSkipped(row);
                   return (
                     <tr key={row.staffId} className="align-middle">
                       <td className="px-4 py-3">
@@ -248,17 +299,37 @@ function ReportCard({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={hoursText[row.staffId] ?? ""}
-                              onChange={(e) => setHoursText((h) => ({ ...h, [row.staffId]: e.target.value }))}
+                              value={regularText[row.staffId] ?? ""}
+                              onChange={(e) => setRegularText((h) => ({ ...h, [row.staffId]: e.target.value.replace(/[^\d.,]/g, "") }))}
                               className="h-10 w-20 rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm font-bold text-slate-900 outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
-                              aria-label={`Godziny: ${row.staffName}`}
+                              aria-label={`Godziny zwykłe: ${row.staffName}`}
                             />
                             <span className="text-xs font-semibold text-slate-500">godz.</span>
                           </div>
                         ) : (
-                          <span className="font-bold text-slate-900">{fmtHours(row.hours)}</span>
+                          <span className="font-bold text-slate-900">{fmtHours(rowRegular(row))}</span>
                         )}
                         <div className="text-xs font-medium text-slate-500">wg zegara: {fmtDuration(row.workMs)}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        {editable ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={overtimeText[row.staffId] ?? ""}
+                              onChange={(e) => setOvertimeText((h) => ({ ...h, [row.staffId]: e.target.value.replace(/[^\d.,]/g, "") }))}
+                              className="h-10 w-20 rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm font-bold text-slate-900 outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
+                              aria-label={`Nadgodziny: ${row.staffName}`}
+                            />
+                            <span className="text-xs font-semibold text-slate-500">godz.</span>
+                          </div>
+                        ) : (
+                          <span className="font-bold text-slate-900">{fmtHours(rowOvertime(row))}</span>
+                        )}
+                        {skipped > 0 ? (
+                          <div className="text-xs font-semibold text-amber-700">ponad limit bez zlecenia: {fmtHours(skipped)} (nie liczone)</div>
+                        ) : null}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-semibold text-slate-800">{fmtDuration(row.breakMs)}</div>
@@ -269,7 +340,8 @@ function ReportCard({
                           <>
                             <div className="font-extrabold text-slate-900">{fmtPln(pay.total)}</div>
                             <div className="text-xs font-medium text-slate-500">
-                              {fmtPln(rate)}/h · premie {fmtPln(pay.bonuses)}
+                              {fmtPln(rate)}/h{pay.overtimePay > 0 ? ` · nadgodziny ×${multLabel(settings.overtimeMultiplierPercent)}` : ""}
+                              {pay.bonuses !== 0 ? ` · premie i kary ${pay.bonuses > 0 ? "+" : "−"}${fmtPln(Math.abs(pay.bonuses))}` : ""}
                             </div>
                           </>
                         ) : (
@@ -289,7 +361,7 @@ function ReportCard({
         {/* Podsumowanie */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <StatTile label="Pracownicy" value={String(report.staff.length)} />
-          <StatTile label="Suma godzin" value={fmtHours(previewTotal)} sub={editable ? "na podstawie wpisanych godzin" : undefined} />
+          <StatTile label="Suma godzin" value={fmtHours(previewTotal)} sub={editable ? "zwykłe + nadgodziny" : undefined} />
           <StatTile label="Paragony" value={String(report.receiptsCount)} />
           <StatTile label="Zarobek" value={fmtPln(report.salesTotal)} sub={`gotówka ${fmtPln(report.salesCash)} · karta ${fmtPln(report.salesCard)}`} />
           <StatTile label="Rabaty" value={fmtPln(report.discountsTotal)} />
@@ -320,7 +392,7 @@ function ReportCard({
         {editable ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs font-medium text-slate-500">
-              Możesz poprawić godziny pracy i dodać notatkę. Po oddaniu raport trafi do właściciela (ma 3 dni na decyzję).
+              Możesz poprawić godziny zwykłe, nadgodziny i notatkę. Po oddaniu raport trafi do właściciela (ma 3 dni na decyzję).
             </div>
             <Btn onClick={submit} disabled={busy || !hoursValid}>
               {busy ? <Spinner className="h-4 w-4" /> : <Check className="h-4 w-4" />}
@@ -388,41 +460,44 @@ function ReportCard({
 /* ------------------------------ panel ------------------------------ */
 
 export function ZmianaPanel({ pos }: { pos: PosCtx }) {
-  const { backend, store, staff, toast } = pos;
-  const canOperate = canOperateWork(staff);
+  const { backend, store, staff, staffList, toast } = pos;
+  const isOwner = staff.role === "owner";
+  const canTrack = canTrackWork(staff);
   const canManage = canManageShift(staff);
+  const canOvertime = canManageOvertime(staff);
   const canSeeReports = canViewReports(staff);
 
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [workSettings, setWorkSettings] = useState<WorkSettings | null>(null);
-  const [payRates, setPayRates] = useState<PayRate[]>([]);
-  const [payBonuses, setPayBonuses] = useState<PayBonus[]>([]);
+  const [grants, setGrants] = useState<OvertimeGrant[]>([]);
+  const [bonusTotals, setBonusTotals] = useState<Record<string, number>>({});
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [grantMinutes, setGrantMinutes] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
-      const [s, ws, rates, bonuses] = await Promise.all([
+      const [s, ws, gs, bonuses] = await Promise.all([
         backend.listShifts(store.id),
         loadWorkSettings(backend, store.id),
-        backend.listPayRates(store.id),
-        backend.listPayBonuses(store.id),
+        loadOvertimeGrants(backend, store.id),
+        loadPayBonusesView(staff, backend, store.id, staffList),
       ]);
       setShifts([...s].sort((a, b) => b.openedAt.localeCompare(a.openedAt)));
       setWorkSettings(ws);
-      setPayRates(rates);
-      setPayBonuses(bonuses);
+      setGrants(gs);
+      setBonusTotals(bonuses.totals);
       setLoadError("");
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać danych zmiany.");
     } finally {
       setLoaded(true);
     }
-  }, [backend, store.id]);
+  }, [backend, store.id, staff, staffList]);
 
   useEffect(() => {
     void load();
@@ -452,8 +527,10 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
   const openShift = useMemo(() => shifts.find((s) => !s.closedAt) ?? null, [shifts]);
   const closedShifts = useMemo(() => shifts.filter((s) => s.closedAt), [shifts]);
   const myEntry = openShift?.work.find((w) => w.staffId === staff.id) ?? null;
-  const myRate = payRates.find((r) => r.staffId === staff.id)?.hourlyRate ?? 0;
-  const myBonuses = bonusesTotalFor(payBonuses, staff.id);
+  const paidStaff = useMemo(
+    () => staffList.filter((s) => isPaidRole(s.role)).sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name, "pl") : a.role === "seller" ? -1 : 1)),
+    [staffList],
+  );
 
   if (!loaded) {
     return (
@@ -464,18 +541,31 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
   }
   if (loadError) return <Alert tone="error">{loadError}</Alert>;
 
-  const settings = workSettings ?? { maxBreaksPerShift: 2, maxBreakMinutes: 30, splitWorkEnabled: false };
+  const settings = workSettings ?? {
+    maxBreaksPerShift: 2,
+    maxBreakMinutes: 30,
+    splitWorkEnabled: false,
+    dailyMaxMinutes: 480,
+    overtimeMultiplierPercent: 150,
+    weeklyOvertimePoolMinutes: 600,
+    roleRates: { seller: 0, manager: 0 },
+  };
   const onBreak = isOnBreak(myEntry);
   const working = isWorking(myEntry);
   const myWorkMs = myEntry ? entryWorkMs(myEntry, nowMs) : 0;
   const myBreakMs = myEntry ? entryBreakMs(myEntry, nowMs) : 0;
+  const myBreakdown = myEntry ? entryBreakdown(myEntry, settings, grants, nowMs) : { workMs: 0, regularMs: 0, overtimeMs: 0, skippedMs: 0 };
+  const today = dayKeyOf(nowMs);
   const startCheck = canStartWork(openShift, staff.id, settings);
   const breakReason = breakBlockedReason(myEntry, settings, nowMs);
   const canBreak = canTakeBreak(myEntry, settings, nowMs);
   const openSegments = myEntry ? myEntry.segments.filter((s) => !s.end).length : 0;
+  const dailyLimitMs = settings.dailyMaxMinutes * 60_000;
+  const todayWorkMs = myEntry ? entryBreakdown(myEntry, settings, grants, nowMs).regularMs : 0;
+  const grantedToday = overtimeGrantedMinutes(grants, staff.id, today);
 
-  const myStatusLabel = !canOperate
-    ? "Podgląd – brak pracy na zmianie"
+  const myStatusLabel = !canTrack
+    ? "Właściciel – bez płacy"
     : onBreak
       ? `Przerwa od ${fmtTime(myEntry!.breaks[myEntry!.breaks.length - 1].start)}`
       : working
@@ -490,7 +580,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Zmiana i praca</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Otwieranie i zamykanie zmiany, start i koniec pracy, przerwy oraz raport zmiany.
+            Otwieranie i zamykanie zmiany, start i koniec pracy, przerwy, nadgodziny oraz raport zmiany.
           </p>
         </div>
         <div className="text-xs font-semibold text-slate-500">
@@ -582,6 +672,8 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                   {openShift.work.map((w) => {
                     const onB = isOnBreak(w);
                     const workNow = isWorking(w);
+                    const b = entryBreakdown(w, settings, grants, nowMs);
+                    const otToday = overtimeUsedMsForDay(w, settings, grants, today, nowMs);
                     return (
                       <li key={w.staffId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
                         <div className="flex flex-wrap items-center gap-2">
@@ -592,8 +684,11 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                           </Badge>
                         </div>
                         <div className="text-xs font-semibold text-slate-600">
-                          Czas pracy: <span className="text-slate-900">{fmtDuration(entryWorkMs(w, nowMs))}</span> · przerwy:{" "}
-                          {fmtDuration(entryBreakMs(w, nowMs))} ({w.breaks.length} z {settings.maxBreaksPerShift})
+                          Praca: <span className="text-slate-900">{fmtDuration(b.regularMs + b.overtimeMs)}</span>
+                          {dailyLimitMs > 0 ? ` (zwykłe ${fmtDuration(b.regularMs)}${b.overtimeMs > 0 ? `, nadgodziny ${fmtDuration(b.overtimeMs)}` : ""})` : ""}
+                          {b.skippedMs > 0 ? ` · ponad limit: ${fmtDuration(b.skippedMs)}` : ""}
+                          {" "}· przerwy: {fmtDuration(entryBreakMs(w, nowMs))} ({w.breaks.length} z {settings.maxBreaksPerShift})
+                          {otToday > 0 ? ` · dziś nadgodziny ${fmtDuration(otToday)}` : ""}
                         </div>
                       </li>
                     );
@@ -605,8 +700,24 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
         )}
       </Card>
 
+      {/* Właściciel – bez płacy */}
+      {isOwner ? (
+        <Card className="flex items-start gap-3 p-5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+            <Timer className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-base font-extrabold text-slate-900">Właściciel nie ma płacy</div>
+            <div className="text-sm text-slate-500">
+              Nie musisz rozpoczynać pracy ani brać przerw – kasa działa od razu po otwarciu zmiany. Twój czas nie jest liczony,
+              a godziny właściciela nie trafiają do raportu godzin ani do wypłat.
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
       {/* Moja praca */}
-      {canOperate ? (
+      {canTrack ? (
         <Card className="p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -618,12 +729,17 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                 <span>
                   Czas pracy: <span className="font-extrabold text-slate-900">{fmtDuration(myWorkMs)}</span>
                 </span>
+                {dailyLimitMs > 0 ? (
+                  <span>
+                    Dziś zwykłe: <span className="font-extrabold text-slate-900">{fmtDuration(todayWorkMs)}</span> z limitu {settings.dailyMaxMinutes} min
+                  </span>
+                ) : null}
                 <span>
                   Przerwy:{" "}
                   <span className="font-extrabold text-slate-900">
                     {myEntry ? myEntry.breaks.length : 0} z {settings.maxBreaksPerShift}
                   </span>{" "}
-                  · zostało <span className="font-bold text-slate-800">{fmtDuration(myBreakMs)}</span> z {settings.maxBreakMinutes} min
+                  · zostało <span className="font-bold text-slate-800">{fmtDuration(Math.max(0, settings.maxBreakMinutes * 60_000 - myBreakMs))}</span> z {settings.maxBreakMinutes} min
                 </span>
                 {onBreak ? (
                   <span className="font-semibold text-amber-700">
@@ -631,6 +747,16 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                   </span>
                 ) : null}
               </div>
+              {myBreakdown.overtimeMs > 0 || myBreakdown.skippedMs > 0 ? (
+                <div className="mt-1 flex flex-wrap gap-x-5 gap-y-0.5 text-xs font-semibold text-slate-600">
+                  <span>
+                    Nadgodziny: <span className="text-slate-900">{fmtDuration(myBreakdown.overtimeMs)}</span> (zlecone dziś: {grantedToday} min, płatne ×{multLabel(settings.overtimeMultiplierPercent)})
+                  </span>
+                  {myBreakdown.skippedMs > 0 ? (
+                    <span className="text-amber-700">Ponad limit bez zlecenia: {fmtDuration(myBreakdown.skippedMs)} (nie liczone)</span>
+                  ) : null}
+                </div>
+              ) : null}
               {(myEntry?.segments.length ?? 0) > 0 ? (
                 <div className="mt-1 text-xs font-medium text-slate-500">
                   Odcinki pracy: {myEntry!.segments.length} (zakończone: {myEntry!.segments.filter((s) => s.end).length}
@@ -641,10 +767,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
 
             <div className="flex flex-wrap items-center gap-2">
               {!openShift ? null : onBreak ? (
-                <Btn
-                  onClick={() => run(async () => void (await endBreakFor(staff, backend, store.id)), "Wróciłeś z przerwy.")}
-                  disabled={busy}
-                >
+                <Btn onClick={() => run(async () => void (await endBreakFor(staff, backend, store.id)), "Wróciłeś z przerwy.")} disabled={busy}>
                   {busy ? <Spinner className="h-4 w-4" /> : <Play className="h-4 w-4" />} Wracam
                 </Btn>
               ) : working ? (
@@ -700,12 +823,110 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
         </Card>
       ) : null}
 
+      {/* Nadgodziny (menedżer/właściciel) */}
+      {canOvertime && openShift ? (
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4">
+            <div>
+              <div className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Timer className="h-4 w-4 text-slate-400" /> Nadgodziny (pula tygodniowa)
+              </div>
+              <div className="text-xs font-medium text-slate-500">
+                Dzienny limit: {settings.dailyMaxMinutes > 0 ? `${settings.dailyMaxMinutes} min (${String(Math.round((settings.dailyMaxMinutes / 60) * 100) / 100).replace(".", ",")} godz.)` : "bez limitu"}
+                {" "}· pula: {settings.weeklyOvertimePoolMinutes} min/tydzień na osobę (tydzień od poniedziałku)
+                {" "}· mnożnik: ×{multLabel(settings.overtimeMultiplierPercent)}
+              </div>
+            </div>
+            {!canEditPay(staff) ? (
+              <div className="text-xs font-medium text-slate-500">Limit, mnożnik i pulę ustawia właściciel w zakładce „Płace”.</div>
+            ) : null}
+          </div>
+          {settings.weeklyOvertimePoolMinutes <= 0 ? (
+            <div className="px-5 py-4 text-sm text-slate-500">Właściciel ustawił pulę nadgodzin na 0 – zlecanie nadgodzin jest wyłączone.</div>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {paidStaff.map((s) => {
+                const entry = openShift.work.find((w) => w.staffId === s.id) ?? null;
+                const used = poolUsedMinutes(grants, s.id, today);
+                const remaining = poolRemainingMinutes(grants, s.id, today, settings);
+                const granted = overtimeGrantedMinutes(grants, s.id, today);
+                const usedToday = entry ? overtimeUsedMsForDay(entry, settings, grants, today, nowMs) : 0;
+                const todayGrants = grants.filter((g) => g.staffId === s.id && g.day === today);
+                const text = grantMinutes[s.id] ?? "";
+                return (
+                  <li key={s.id} className="space-y-2.5 px-5 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900">{s.name}</span>
+                        <Badge color={s.role === "seller" ? "blue" : "violet"}>{roleLabel(s.role)}</Badge>
+                        {s.id === staff.id ? <Badge color="amber">Ty</Badge> : null}
+                      </div>
+                      <div className="text-xs font-semibold text-slate-600">
+                        Pula tygodnia: <span className="text-slate-900">{used} / {settings.weeklyOvertimePoolMinutes} min</span> · zostało{" "}
+                        <span className="text-slate-900">{remaining} min</span> · dziś zlecone: <span className="text-slate-900">{granted} min</span> · wykorzystane dziś:{" "}
+                        <span className="text-slate-900">{fmtDuration(usedToday)}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={text}
+                        onChange={(e) => setGrantMinutes((m) => ({ ...m, [s.id]: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                        placeholder="min, np. 60"
+                        aria-label={`Minuty nadgodzin: ${s.name}`}
+                        className="h-10 w-28 rounded-lg border border-slate-300 bg-white px-3 text-right text-sm font-bold text-slate-900 outline-none placeholder:font-normal placeholder:text-slate-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
+                      />
+                      <Btn
+                        size="sm"
+                        className="h-10"
+                        disabled={busy || remaining <= 0}
+                        onClick={() => {
+                          const minutes = Math.round(Number(text));
+                          void run(async () => {
+                            await addOvertimeGrantFor(staff, backend, store.id, { staffId: s.id, minutes, day: today });
+                            setGrantMinutes((m) => ({ ...m, [s.id]: "" }));
+                          }, `Nadgodziny zlecone: ${s.name} (${minutes} min).`);
+                        }}
+                      >
+                        <Check className="h-4 w-4" /> Zleć nadgodziny
+                      </Btn>
+                      {todayGrants.length === 0 ? (
+                        <span className="text-xs font-medium text-slate-500">Dziś brak zleconych nadgodzin.</span>
+                      ) : (
+                        todayGrants.map((g) => (
+                          <span key={g.id} className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 py-1 pl-3 pr-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">
+                            +{g.minutes} min ({g.grantedByName})
+                            <button
+                              type="button"
+                              onClick={() => run(async () => void (await removeOvertimeGrantFor(staff, backend, store.id, g.id)), "Zlecenie nadgodzin cofnięte.")}
+                              disabled={busy}
+                              className="grid h-5 w-5 cursor-pointer place-items-center rounded-full text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                              aria-label="Cofnij nadgodziny"
+                              title="Cofnij"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      ) : null}
+
       {/* Sprzedawca: tylko swoje zmiany i swoja wypłata */}
       {!canSeeReports ? (
         <Card className="overflow-hidden">
           <div className="border-b border-slate-100 bg-slate-50/60 px-5 py-4">
             <div className="text-base font-extrabold text-slate-900">Moje zmiany i wypłata</div>
-            <div className="text-xs font-medium text-slate-500">Widzisz tylko siebie. Stawki i premie ustala właściciel.</div>
+            <div className="text-xs font-medium text-slate-500">
+              Widzisz tylko siebie. Stawkę dla kasjerów oraz premie i kary ustala właściciel.
+            </div>
           </div>
           <div className="divide-y divide-slate-100">
             {closedShifts.filter((s) => s.work.some((w) => w.staffId === staff.id && w.segments.length > 0)).length === 0 ? (
@@ -715,22 +936,34 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                 .filter((s) => s.work.some((w) => w.staffId === staff.id && w.segments.length > 0))
                 .map((s) => {
                   const row = s.report?.staff.find((r) => r.staffId === staff.id);
-                  const hours = row ? row.hours : 0;
-                  const pay = payForHours(hours, myRate, myBonuses);
+                  const regular = row ? rowRegular(row) : 0;
+                  const overtime = row ? rowOvertime(row) : 0;
+                  const myRate = roleRateFor(settings, staff.role);
+                  const myBonuses = bonusTotals[staff.id] ?? 0;
+                  const pay = payForWork({
+                    regularHours: regular,
+                    overtimeHours: overtime,
+                    hourlyRate: myRate,
+                    multiplierPercent: settings.overtimeMultiplierPercent,
+                    bonusesNet: myBonuses,
+                  });
                   const counted = s.report && (s.report.status === "submitted" || s.report.status === "approved");
                   return (
                     <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
                       <div>
                         <div className="text-sm font-bold text-slate-900">{fmtDateTime(s.openedAt)} – {s.closedAt ? fmtDateTime(s.closedAt) : ""}</div>
                         <div className="text-xs font-medium text-slate-500">
-                          Czas pracy: {row ? fmtHours(row.hours) : "—"} · przerwy: {row ? `${fmtDuration(row.breakMs)} (${row.breaks})` : "—"}
+                          Zwykłe: {row ? fmtHours(regular) : "—"} · nadgodziny: {row ? fmtHours(overtime) : "—"} · przerwy:{" "}
+                          {row ? `${fmtDuration(row.breakMs)} (${row.breaks})` : "—"}
                           {s.report ? ` · raport: ${reportStatusLabel(s.report, nowMs).toLowerCase()}` : ""}
                         </div>
                       </div>
                       <div className="text-right">
                         <div className="text-sm font-extrabold text-slate-900">{fmtPln(pay.total)}</div>
                         <div className="text-xs font-medium text-slate-500">
-                          {fmtHours(hours)} × {fmtPln(myRate)}/h + premie {fmtPln(myBonuses)}
+                          {fmtHours(regular)} × {fmtPln(myRate)}/h
+                          {overtime > 0 ? ` + ${fmtHours(overtime)} × ${fmtPln(myRate)}/h × ${multLabel(settings.overtimeMultiplierPercent)}` : ""}
+                          {myBonuses !== 0 ? ` ${myBonuses > 0 ? "+" : "−"} premie/kary ${fmtPln(Math.abs(myBonuses))}` : ""}
                           {counted ? "" : " · nie liczy się do wypłaty (raport nieoddany)"}
                         </div>
                       </div>
@@ -749,7 +982,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
               <p className="text-xs font-medium text-slate-500">
                 {canReviewShiftReport(staff)
                   ? "Masz 3 dni na sprawdzenie każdego oddanego raportu. Odrzucony raport wraca do menedżera do poprawy."
-                  : "Raporty oddajesz właścicielowi przyciskiem „Oddaj raport”. Możesz poprawić godziny i dodać notatkę."}
+                  : "Raporty oddajesz właścicielowi przyciskiem „Oddaj raport”. Możesz poprawić godziny zwykłe, nadgodziny i dodać notatkę."}
               </p>
             </div>
           </div>
@@ -760,7 +993,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
           ) : (
             <div className="space-y-4">
               {closedShifts.map((s) => (
-                <ReportCard key={s.id} pos={pos} shift={s} payRates={payRates} payBonuses={payBonuses} nowMs={nowMs} onChanged={load} />
+                <ReportCard key={s.id} pos={pos} shift={s} settings={settings} bonusTotals={bonusTotals} nowMs={nowMs} onChanged={load} />
               ))}
             </div>
           )}
@@ -772,12 +1005,15 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
           <Coffee className="h-3.5 w-3.5" /> Limity przerw: {settings.maxBreaksPerShift} na zmianę, łącznie {settings.maxBreakMinutes} min
         </span>
         <span>Praca w odcinkach: {settings.splitWorkEnabled ? "włączona" : "wyłączona"}</span>
+        <span>
+          Dzienny limit: {settings.dailyMaxMinutes > 0 ? `${settings.dailyMaxMinutes} min` : "bez limitu"} · nadgodziny ×{multLabel(settings.overtimeMultiplierPercent)}
+        </span>
         {canEditPay(staff) ? (
           <span className="inline-flex items-center gap-1 text-emerald-700">
-            <Undo2 className="h-3.5 w-3.5" /> Limity, stawki i premie ustawisz w zakładce „Płace”.
+            <Undo2 className="h-3.5 w-3.5" /> Limity, nadgodziny, stawki i premie ustawisz w zakładce „Płace”.
           </span>
         ) : (
-          <span>Limity przerw, stawki i premie ustala właściciel w zakładce „Płace”.</span>
+          <span>Limity, nadgodziny, stawki i premie ustala właściciel w zakładce „Płace”.</span>
         )}
       </div>
     </div>

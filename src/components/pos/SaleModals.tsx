@@ -44,7 +44,6 @@ export function WeightModal({
             value={value}
             onChange={(e) => setValue(e.target.value.replace(/[^\d.,]/g, ""))}
             placeholder="np. 0,35"
-            autoFocus
             className="h-14 text-center text-2xl font-bold"
           />
         </Field>
@@ -152,7 +151,6 @@ export function CustomerModal({
               setError("");
             }}
             placeholder="Numer identyfikatora (ciąg cyfr)"
-            autoFocus
             className="font-mono"
           />
           <Btn type="submit" disabled={!number}>

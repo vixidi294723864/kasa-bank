@@ -1,0 +1,236 @@
+"use client";
+
+// Zakładka „Wypłaty”: czysta tabela do odczytu (osoba, stawka, godziny zwykłe i nadgodziny,
+// suma premii/dodatków/kar, wypłata). Dostęp: właściciel i menedżer. Menedżer widzi tylko sumy
+// (bez opisów premii i kar) oraz pracowników i siebie. Właściciel nie ma płacy i nie jest na liście.
+import { CalendarDays } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Badge, Card, EmptyState, Spinner, cx } from "@/components/ui";
+import { fmtPln } from "@/lib/money";
+import { canOpenPayouts, canViewPayRow } from "@/lib/permissions";
+import {
+  calcPeriodPay,
+  fmtHours,
+  isPaidRole,
+  normalizeWorkSettings,
+  PAY_PERIOD_LABEL,
+  payPeriodBounds,
+  roleLabel,
+  roleRateFor,
+  type PayPeriodKind,
+} from "@/lib/work";
+import { loadPayBonusesView, loadWorkSettings } from "@/lib/work-actions";
+import type { Shift, Staff, WorkSettings } from "@/lib/types";
+import type { PosCtx } from "../ctx";
+
+const PERIOD_ORDER: PayPeriodKind[] = ["all", "currentMonth", "prevMonth", "week", "day", "range"];
+
+export function WyplatyPanel({ pos }: { pos: PosCtx }) {
+  const { backend, store, staff, staffList } = pos;
+  const allowed = canOpenPayouts(staff);
+
+  const [shifts, setShifts] = useState<Shift[]>([]);
+  const [settings, setSettings] = useState<WorkSettings>(() => normalizeWorkSettings(null));
+  const [bonusTotals, setBonusTotals] = useState<Record<string, number>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+
+  const todayKey = useMemo(() => {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }, []);
+  const [period, setPeriod] = useState<PayPeriodKind>("currentMonth");
+  const [rangeFrom, setRangeFrom] = useState(todayKey);
+  const [rangeTo, setRangeTo] = useState(todayKey);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, ws, bonuses] = await Promise.all([
+        backend.listShifts(store.id),
+        loadWorkSettings(backend, store.id),
+        loadPayBonusesView(staff, backend, store.id, staffList),
+      ]);
+      setShifts(s);
+      setSettings(ws);
+      setBonusTotals(bonuses.totals);
+      setLoadError("");
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać wypłat.");
+    } finally {
+      setLoaded(true);
+    }
+  }, [backend, store.id, staff, staffList]);
+
+  useEffect(() => {
+    if (allowed) void load();
+  }, [allowed, load]);
+
+  const bounds = useMemo(
+    () => payPeriodBounds(period, new Date(), { from: rangeFrom, to: rangeTo }),
+    [period, rangeFrom, rangeTo],
+  );
+
+  const rows = useMemo(() => {
+    if (!allowed) return [];
+    const list = staffList
+      .filter((s) => isPaidRole(s.role) && canViewPayRow(staff, s))
+      .sort((a, b) => {
+        const order: Record<Staff["role"], number> = { owner: 0, manager: 1, seller: 2, viewer: 3 };
+        return order[a.role] - order[b.role] || a.name.localeCompare(b.name, "pl");
+      });
+    return list.map((s) => {
+      const rate = roleRateFor(settings, s.role);
+      const bonusesNet = bonusTotals[s.id] ?? 0;
+      const calc = calcPeriodPay({
+        staffId: s.id,
+        hourlyRate: rate,
+        overtimeMultiplierPercent: settings.overtimeMultiplierPercent,
+        bonusesNet,
+        shifts,
+        fromIso: bounds.fromIso,
+        toIso: bounds.toIso,
+      });
+      return { staff: s, rate, calc, bonusesNet };
+    });
+  }, [allowed, staffList, staff, settings, bonusTotals, shifts, bounds]);
+
+  if (!allowed) {
+    return (
+      <Card>
+        <EmptyState icon={<CalendarDays className="h-10 w-10" />} title="Brak dostępu do wypłat" text="Wypłaty widzi tylko właściciel i menedżer." />
+      </Card>
+    );
+  }
+
+  if (!loaded) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-16 text-slate-500">
+        <Spinner /> Wczytuję wypłaty…
+      </div>
+    );
+  }
+  if (loadError) return <Alert tone="error">{loadError}</Alert>;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Wypłaty</h1>
+          <p className="mt-0.5 text-sm text-slate-500">
+            {staff.role === "owner"
+              ? "Tabela do odczytu. Właściciel nie ma płacy. Premie, dodatki i kary ustawiasz w zakładce „Płace”."
+              : "Tabela do odczytu. Widzisz pracowników i siebie; premie i kary tylko jako sumę."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+          {PERIOD_ORDER.map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setPeriod(k)}
+              className={cx(
+                "h-9 cursor-pointer rounded-xl px-3 text-sm font-bold transition",
+                period === k ? "bg-emerald-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100",
+              )}
+            >
+              {PAY_PERIOD_LABEL[k]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {period === "range" ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm">
+          <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+            <CalendarDays className="h-4 w-4 text-slate-400" /> Zakres dat
+          </span>
+          <label className="flex items-center gap-2 text-slate-600">
+            od
+            <input
+              type="date"
+              value={rangeFrom}
+              onChange={(e) => setRangeFrom(e.target.value)}
+              className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-emerald-500"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-slate-600">
+            do
+            <input
+              type="date"
+              value={rangeTo}
+              onChange={(e) => setRangeTo(e.target.value)}
+              className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-emerald-500"
+            />
+          </label>
+        </div>
+      ) : null}
+
+      <Card className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-sm">
+            <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Osoba</th>
+                <th className="px-4 py-3 text-right">Stawka</th>
+                <th className="px-4 py-3 text-right">Godziny zwykłe</th>
+                <th className="px-4 py-3 text-right">Nadgodziny</th>
+                <th className="px-4 py-3 text-right">Premie, dodatki i kary (suma)</th>
+                <th className="px-4 py-3 text-right">Wypłata</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
+                    Brak osób do rozliczenia.
+                  </td>
+                </tr>
+              ) : (
+                rows.map(({ staff: s, rate, calc, bonusesNet }) => (
+                  <tr key={s.id} className="align-middle">
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900">{s.name}</span>
+                        <Badge color={s.role === "seller" ? "blue" : "violet"}>{roleLabel(s.role)}</Badge>
+                        {s.id === staff.id ? <Badge color="amber">Ty</Badge> : null}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                      {rate > 0 ? `${fmtPln(rate)}/h` : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-800">{fmtHours(calc.regularHours)}</td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                      {calc.overtimeHours > 0 ? (
+                        <>
+                          {fmtHours(calc.overtimeHours)}
+                          <div className="text-xs font-medium text-slate-500">{fmtPln(calc.overtimePay)}</div>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td
+                      className={cx(
+                        "px-4 py-3 text-right font-semibold tabular-nums",
+                        bonusesNet < 0 ? "text-rose-600" : bonusesNet > 0 ? "text-emerald-700" : "text-slate-500",
+                      )}
+                    >
+                      {bonusesNet === 0 ? "—" : `${bonusesNet > 0 ? "+" : "−"}${fmtPln(Math.abs(bonusesNet))}`}
+                    </td>
+                    <td className="px-4 py-3 text-right text-base font-extrabold tabular-nums text-slate-900">{fmtPln(calc.total)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <div className="px-1 text-xs font-medium text-slate-500">
+        Godziny z raportów oddanych i zatwierdzonych (okres wg daty zamknięcia zmiany). Nadgodziny płatne stawką ×{" "}
+        {String(settings.overtimeMultiplierPercent / 100).replace(".", ",")}. Premie, dodatki i kary rozliczane są kwotą netto.
+      </div>
+    </div>
+  );
+}

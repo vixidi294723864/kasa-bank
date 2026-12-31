@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CameraModal } from "@/components/CameraModal";
-import { Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
+import { Alert, Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
 import {
   addToCart,
   appliedFromDiscount,
@@ -45,6 +45,9 @@ import { scannerPairing } from "@/lib/scan-session";
 import { activeCouponsFor, couponIsActive, couponToPromotion } from "@/lib/coupons";
 import { isPromoUsable, productsWithPromo, tilePromo } from "@/lib/promotions";
 import { isManagerRole, managerCardCode } from "@/lib/staff-card";
+import { normalizeWorkSettings, workGate } from "@/lib/work";
+import { loadOvertimeGrants, loadWorkSettings } from "@/lib/work-actions";
+import type { OvertimeGrant, Shift, WorkSettings } from "@/lib/types";
 import {
   ROLE_LABEL,
   type AppliedDiscount,
@@ -78,6 +81,10 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const [showCoupons, setShowCoupons] = useState(false);
   // Zegar do wygasania promocji i kuponów w trakcie pracy kasy.
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // Stan zmiany i pracy – brama kasy: kto może teraz korzystać z kasy.
+  const [workShift, setWorkShift] = useState<Shift | null>(null);
+  const [workSettings, setWorkSettings] = useState<WorkSettings>(() => normalizeWorkSettings(null));
+  const [overtimeGrants, setOvertimeGrants] = useState<OvertimeGrant[]>([]);
   const [qty, setQty] = useState(1);
   const [tab, setTab] = useState<string>("popularne");
   const [search, setSearch] = useState("");
@@ -137,8 +144,54 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const customer = customers.find((c) => c.id === customerId) ?? null;
 
   useEffect(() => {
-    const t = setInterval(() => setNowMs(Date.now()), 20000);
+    const t = setInterval(() => setNowMs(Date.now()), 10000);
     return () => clearInterval(t);
+  }, []);
+
+  const loadWorkState = useCallback(async () => {
+    try {
+      const [shifts, ws, grants] = await Promise.all([
+        backend.listShifts(store.id),
+        loadWorkSettings(backend, store.id),
+        loadOvertimeGrants(backend, store.id),
+      ]);
+      const open = shifts.filter((s) => !s.closedAt).sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0] ?? null;
+      setWorkShift(open);
+      setWorkSettings(ws);
+      setOvertimeGrants(grants);
+      setNowMs(Date.now());
+    } catch {
+      // błąd odczytu nie może zablokować ekranu sprzedaży
+    }
+  }, [backend, store.id]);
+
+  useEffect(() => {
+    void loadWorkState();
+    const t = setInterval(() => void loadWorkState(), 15000);
+    const onFocus = () => void loadWorkState();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [loadWorkState]);
+
+  const gate = useMemo(
+    () => workGate(workShift, staff, workSettings, overtimeGrants, nowMs),
+    [workShift, staff, workSettings, overtimeGrants, nowMs],
+  );
+  const gateRef = useRef(gate);
+  gateRef.current = gate;
+
+  const showFlashRef = useRef<(ok: boolean, text: string) => void>(() => {});
+  /** Zwraca true, gdy akcja jest zablokowana (i pokazuje czytelny komunikat). */
+  const blockIfCannotUse = useCallback((okMsg?: string) => {
+    const g = gateRef.current;
+    if (g.ok) return false;
+    const reason = g.reason ?? "Nie możesz teraz korzystać z kasy.";
+    showFlashRef.current(false, reason);
+    if (okMsg) showFlashRef.current(false, `${reason} ${okMsg}`);
+    return true;
   }, []);
 
   // Promocje działające teraz (włączone, nie wygasłe, z niewyczerpanym limitem) + kupon na ten paragon.
@@ -199,14 +252,16 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     if (flashTimer.current) clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => setFlash(null), 2600);
   }, []);
+  showFlashRef.current = showFlash;
 
   /* ------------------------------ koszyk ------------------------------ */
 
   const addProduct = useCallback((product: Product, count: number) => {
+    if (blockIfCannotUse()) return;
     const next = addToCart(linesRef.current, product, count);
     linesRef.current = next;
     setLines(next);
-  }, []);
+  }, [blockIfCannotUse]);
 
   // Wybór klienta: jeśli ma aktywne kupony, od razu pokazujemy okno kuponów (bez kuponów – nic nie wyskakuje).
   const selectCustomer = useCallback((c: Customer | null) => {
@@ -222,6 +277,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }, []);
 
   function applyCoupon(c: Coupon) {
+    if (blockIfCannotUse()) return;
     const prod = c.productId ? products.find((p) => p.id === c.productId) ?? null : null;
     const needsProduct = c.type !== "percent" && c.type !== "amount";
     if (needsProduct && !prod) {
@@ -243,6 +299,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   function tapProduct(p: Product) {
+    if (blockIfCannotUse()) return;
     if (p.byWeight) {
       setWeightProduct(p);
       return;
@@ -251,6 +308,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   function onWeightAdd(kg: number) {
+    if (blockIfCannotUse()) return;
     if (!weightProduct) return;
     addProduct(weightProduct, kg);
     setWeightProduct(null);
@@ -259,10 +317,12 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const subtotalNow = totals.subtotal;
 
   function applyDiscount(d: (typeof discounts)[number]) {
+    if (blockIfCannotUse()) return;
     setApplied((prev) => (prev.some((a) => a.key === d.id) ? prev : [...prev, appliedFromDiscount(d)]));
   }
 
   function addCustomDiscount(name: string, type: "percent" | "amount", value: number) {
+    if (blockIfCannotUse()) return;
     setApplied((prev) => [...prev, { key: newId("cus"), name, type, value }]);
   }
 
@@ -310,6 +370,11 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   const handleScan = useCallback(
     (raw: string, phoneQty: number) => {
+      if (blockIfCannotUse()) {
+        const reason = gateRef.current.reason ?? "Nie możesz teraz korzystać z kasy.";
+        pushAck({ ok: false, kind: "unknown", text: reason });
+        return;
+      }
       const code = normalizeScanned(raw);
       if (!code) return;
       const effective = phoneQty > 0 ? Math.floor(phoneQty) : Math.max(1, Math.floor(qtyRef.current));
@@ -348,7 +413,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       pushAck({ ok: false, kind: "unknown", text });
       showFlash(false, text);
     },
-    [addProduct, pushAck, showFlash, finishManagerLogin, selectCustomer],
+    [addProduct, pushAck, showFlash, finishManagerLogin, selectCustomer, blockIfCannotUse],
   );
 
   const handleScanRef = useRef(handleScan);
@@ -407,6 +472,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }, [qty, scannerCode, store.name, staff.name]);
 
   function openScanner() {
+    if (blockIfCannotUse()) return;
     if (!scannerCode) {
       const code = sixDigitCode();
       scannerPairing.setPos(store.id, code);
@@ -424,6 +490,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   /* ------------------------------ logowanie menedżera, punkty, zwrot po zapłacie ------------------------------ */
 
   function submitManagerCode(raw: string): boolean {
+    if (blockIfCannotUse()) return true;
     const code = normalizeScanned(raw).replace(/\D/g, "");
     if (!code) return false;
     const found = staffList.find((s) => isManagerRole(s.role) && managerCardCode(s) === code) ?? null;
@@ -433,6 +500,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   function openManagerLogin(mode: "cart" | "receipt") {
+    if (blockIfCannotUse()) return;
     setManagerCamera(false);
     setManagerLogin(mode);
   }
@@ -462,7 +530,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   function togglePromoForReceipt(id: string) {
-    if (!canCustom) return;
+    if (!canCustom || blockIfCannotUse()) return;
     setPromoOff((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -472,6 +540,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   async function saveCustomerPoints(c: Customer, newPoints: number) {
+    const g = gateRef.current;
+    if (!g.ok) throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
     const next = { ...c, points: round2(newPoints) };
     await backend.saveCustomer(next);
     setCustomers((l) => l.map((x) => (x.id === next.id ? next : x)));
@@ -489,6 +559,8 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   }
 
   async function refundFromReceipt(picks: Record<number, number>, method: "points" | "cash"): Promise<void> {
+    const g = gateRef.current;
+    if (!g.ok) throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
     const receipt = doneReceiptRef.current;
     if (!receipt) return;
     // Zwrot liczony od kwoty zapłaconej po rabatach; cały paragon = dokładnie suma zapłacona.
@@ -540,6 +612,12 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   /* ------------------------------ płatność ------------------------------ */
 
   async function handlePayment(result: PaymentResult) {
+    const g = gateRef.current;
+    if (!g.ok) {
+      setShowPayment(false);
+      showFlash(false, g.reason ?? "Nie możesz teraz korzystać z kasy.");
+      throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
+    }
     const now = new Date();
     const counter = store.receiptCounter + 1;
     const number = `${String(counter).padStart(4, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
@@ -667,7 +745,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
           <Btn
             variant="dark"
-            onClick={openScanner}
+            onClick={() => openScanner()}
             className={cx("relative h-12", scannerConnected && "ring-2 ring-emerald-400 ring-offset-2")}
             title={scannerConnected ? "Skaner połączony" : "Połącz skaner"}
           >
@@ -677,6 +755,15 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             ) : null}
           </Btn>
         </div>
+
+        {!gate.ok ? (
+          <Alert tone="warn">
+            <span className="font-bold">{gate.reason}</span>{" "}
+            {staff.role !== "owner" && staff.role !== "viewer" ? (
+              <span>Przejdź do zakładki „Zmiana”, żeby rozpocząć pracę albo wrócić z przerwy.</span>
+            ) : null}
+          </Alert>
+        ) : null}
 
         {/* kategorie */}
         <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
@@ -738,7 +825,11 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                 return (
                   <button
                     key={d.id}
-                    onClick={() => (active ? setApplied((p) => p.filter((a) => a.key !== d.id)) : applyDiscount(d))}
+                    onClick={() => {
+                      if (blockIfCannotUse()) return;
+                      if (active) setApplied((p) => p.filter((a) => a.key !== d.id));
+                      else applyDiscount(d);
+                    }}
                     className={cx(
                       "flex cursor-pointer flex-col justify-between gap-4 rounded-3xl border-2 p-5 text-left transition active:scale-[0.98]",
                       active ? "border-emerald-500 bg-emerald-50 shadow-md shadow-emerald-500/10" : "border-amber-200 bg-gradient-to-br from-amber-50 to-white hover:border-amber-300 hover:shadow-md",
@@ -805,7 +896,9 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             {totalQty > 0 ? <Badge color="emerald">{totalQty} szt.</Badge> : null}
           </div>
           <button
-            onClick={() => setShowCustomer(true)}
+            onClick={() => {
+              if (!blockIfCannotUse()) setShowCustomer(true);
+            }}
             className={cx(
               "flex h-10 cursor-pointer items-center gap-2 rounded-xl px-3 text-sm font-bold transition",
               customer ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "bg-slate-100 text-slate-600 hover:bg-slate-200",
@@ -823,11 +916,21 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             </span>
             <span className="flex shrink-0 items-center gap-3">
               {canCustom ? (
-                <button onClick={() => setPointsFor(customer)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
+                <button
+                  onClick={() => {
+                    if (!blockIfCannotUse()) setPointsFor(customer);
+                  }}
+                  className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline"
+                >
                   punkty
                 </button>
               ) : null}
-              <button onClick={() => setShowCustomer(true)} className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline">
+              <button
+                onClick={() => {
+                  if (!blockIfCannotUse()) setShowCustomer(true);
+                }}
+                className="cursor-pointer text-xs font-bold text-emerald-700 hover:underline"
+              >
                 zmień
               </button>
             </span>
@@ -850,9 +953,18 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                   total={c.total}
                   paidTotal={c.paidTotal}
                   discountShare={c.discountShare}
-                  onInc={() => setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty + 1))}
-                  onDec={() => setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty - 1))}
-                  onRemove={() => setLines((ls) => removeLine(ls, c.line.productId))}
+                  onInc={() => {
+                    if (blockIfCannotUse()) return;
+                    setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty + 1));
+                  }}
+                  onDec={() => {
+                    if (blockIfCannotUse()) return;
+                    setLines((ls) => setLineQty(ls, c.line.productId, c.line.qty - 1));
+                  }}
+                  onRemove={() => {
+                    if (blockIfCannotUse()) return;
+                    setLines((ls) => removeLine(ls, c.line.productId));
+                  }}
                 />
               ))}
             </ul>
@@ -899,7 +1011,14 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                     {applied.map((a) => (
                       <span key={a.key} className="inline-flex items-center gap-1 rounded-full bg-amber-100 py-0.5 pl-2 pr-0.5 text-[11px] font-bold text-amber-900">
                         {a.name}
-                        <button onClick={() => setApplied((p) => p.filter((x) => x.key !== a.key))} className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-amber-200" aria-label="Usuń rabat">
+                        <button
+                          onClick={() => {
+                            if (blockIfCannotUse()) return;
+                            setApplied((p) => p.filter((x) => x.key !== a.key));
+                          }}
+                          className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-amber-200"
+                          aria-label="Usuń rabat"
+                        >
                           <X className="h-3 w-3" />
                         </button>
                       </span>
@@ -913,7 +1032,10 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
                       {appliedCoupon.name}
                       {!totals.appliedPromotions.some((a) => a.id === appliedCoupon.id) ? <span className="font-medium">(dodaj produkt z kuponu)</span> : null}
                       <button
-                        onClick={() => setAppliedCoupon(null)}
+                        onClick={() => {
+                          if (blockIfCannotUse()) return;
+                          setAppliedCoupon(null);
+                        }}
                         className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-white/60"
                         aria-label="Usuń kupon"
                       >
@@ -952,17 +1074,35 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           </div>
 
           <div className="mt-2 grid grid-cols-3 gap-1.5">
-            <Btn variant="secondary" size="sm" className="px-2" onClick={() => setShowDiscount(true)}>
+            <Btn
+              variant="secondary"
+              size="sm"
+              className="px-2"
+              onClick={() => {
+                if (!blockIfCannotUse()) setShowDiscount(true);
+              }}
+            >
               <BadgePercent className="h-4 w-4" /> Rabaty
             </Btn>
-            <Btn variant="secondary" size="sm" className="px-2" onClick={() => setShowCustomer(true)}>
+            <Btn
+              variant="secondary"
+              size="sm"
+              className="px-2"
+              onClick={() => {
+                if (!blockIfCannotUse()) setShowCustomer(true);
+              }}
+            >
               <UserRound className="h-4 w-4" /> Klient
             </Btn>
             <Btn
               variant={customerCoupons.length > 0 ? "amber" : "secondary"}
               size="sm"
               className="relative px-2"
-              onClick={() => (customer ? setShowCoupons(true) : setShowCustomer(true))}
+              onClick={() => {
+                if (blockIfCannotUse()) return;
+                if (customer) setShowCoupons(true);
+                else setShowCustomer(true);
+              }}
               title={customer ? (customerCoupons.length > 0 ? `Kupony klienta: ${customerCoupons.length}` : "Klient nie ma aktywnych kuponów") : "Dodaj klienta, aby sprawdzić kupony"}
             >
               <Ticket className="h-4 w-4" /> Kupony
@@ -976,7 +1116,14 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
               <KeyRound className="h-4 w-4" /> Logowanie menedżera
             </Btn>
           ) : null}
-          <Btn size="md" className="mt-2 w-full text-base" disabled={lines.length === 0} onClick={() => setShowPayment(true)}>
+          <Btn
+            size="md"
+            className="mt-2 w-full text-base"
+            disabled={lines.length === 0}
+            onClick={() => {
+              if (!blockIfCannotUse()) setShowPayment(true);
+            }}
+          >
             Do płatności <ArrowRight className="h-5 w-5" />
           </Btn>
         </div>
@@ -1003,11 +1150,13 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           current={customer}
           canBrowse={canBrowse}
           onSelect={(c) => {
+            if (blockIfCannotUse()) return;
             selectCustomer(c);
             setShowCustomer(false);
             showFlash(true, `Dodano klienta: ${c.firstName} ${c.lastName}`);
           }}
           onClear={() => {
+            if (blockIfCannotUse()) return;
             selectCustomer(null);
             setShowCustomer(false);
           }}
@@ -1057,6 +1206,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
             onManagerLogin={() => openManagerLogin("receipt")}
             onRefund={refundFromReceipt}
             onEditPoints={() => {
+              if (blockIfCannotUse()) return;
               if (doneReceiptCustomer) setPointsFor(doneReceiptCustomer);
             }}
           />

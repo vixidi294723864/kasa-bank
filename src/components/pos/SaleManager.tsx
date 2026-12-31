@@ -131,7 +131,6 @@ export function ManagerLoginModal({
                 setError("");
               }}
               placeholder="np. 812345678"
-              autoFocus
               className="text-center font-mono text-xl font-bold tracking-[0.25em]"
             />
           </Field>
@@ -215,7 +214,6 @@ export function PointsModal({
               setError("");
             }}
             placeholder="np. 25,50"
-            autoFocus
             className="h-14 text-center text-2xl font-bold"
           />
         </Field>

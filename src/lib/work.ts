@@ -1,11 +1,14 @@
-// Zmiana i praca: liczenie czasu pracy z przerwami i odcinkami, limity przerw, raport zmiany, płace.
+// Zmiana i praca: liczenie czasu pracy z przerwami i odcinkami, limity przerw, dzienny limit godzin,
+// nadgodziny z tygodniową pulą, raport zmiany, płace (stawki ról, premie, dodatki, kary).
 // Czyste funkcje – łatwe do testowania.
 import { round2 } from "./money";
 import type {
   Coupon,
+  OvertimeGrant,
   PayBonus,
   Receipt,
   Refund,
+  RolePayRates,
   Shift,
   ShiftReport,
   ShiftStaffReport,
@@ -19,16 +22,31 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   maxBreaksPerShift: 2,
   maxBreakMinutes: 30,
   splitWorkEnabled: false,
+  dailyMaxMinutes: 480,
+  overtimeMultiplierPercent: 150,
+  weeklyOvertimePoolMinutes: 600,
+  roleRates: { seller: 0, manager: 0 },
 };
 
 export const REPORT_REVIEW_DAYS = 3;
 const MS_HOUR = 3_600_000;
 const MS_DAY = 86_400_000;
+const MS_MIN = 60_000;
 
 function int(v: unknown, min: number, max: number, fallback: number): number {
   const n = Math.floor(Number(v));
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+export function normalizeRoleRates(raw: unknown): RolePayRates {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rate = (v: unknown): number => {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(100_000_000, n);
+  };
+  return { seller: rate(r.seller), manager: rate(r.manager) };
 }
 
 export function normalizeWorkSettings(raw: unknown): WorkSettings {
@@ -37,7 +55,62 @@ export function normalizeWorkSettings(raw: unknown): WorkSettings {
     maxBreaksPerShift: int(r.maxBreaksPerShift, 0, 20, DEFAULT_WORK_SETTINGS.maxBreaksPerShift),
     maxBreakMinutes: int(r.maxBreakMinutes, 0, 720, DEFAULT_WORK_SETTINGS.maxBreakMinutes),
     splitWorkEnabled: Boolean(r.splitWorkEnabled),
+    dailyMaxMinutes: int(r.dailyMaxMinutes, 0, 1440, DEFAULT_WORK_SETTINGS.dailyMaxMinutes),
+    overtimeMultiplierPercent: int(r.overtimeMultiplierPercent, 100, 500, DEFAULT_WORK_SETTINGS.overtimeMultiplierPercent),
+    weeklyOvertimePoolMinutes: int(r.weeklyOvertimePoolMinutes, 0, 10_000, DEFAULT_WORK_SETTINGS.weeklyOvertimePoolMinutes),
+    roleRates: normalizeRoleRates(r.roleRates),
   };
+}
+
+/** Stawka godzinowa (grosze) dla roli pracownika. Właściciel nie ma płacy (0). */
+export function roleRateFor(settings: Pick<WorkSettings, "roleRates">, role: Staff["role"]): number {
+  if (role === "seller") return Math.max(0, Math.round(settings.roleRates.seller || 0));
+  if (role === "manager") return Math.max(0, Math.round(settings.roleRates.manager || 0));
+  return 0;
+}
+
+/** Czy rola jest płatna (właściciel nie ma płacy). */
+export function isPaidRole(role: Staff["role"]): boolean {
+  return role === "seller" || role === "manager";
+}
+
+/* ------------------------------ dni i tygodnie (czas lokalny) ------------------------------ */
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Klucz dnia (YYYY-MM-DD) w czasie lokalnym. */
+export function dayKeyOf(isoOrMs: string | number): string {
+  const d = new Date(isoOrMs);
+  if (!Number.isFinite(d.getTime())) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** Początek dnia (czas lokalny) w ms. */
+export function dayStartMs(day: string): number {
+  const [y, m, d] = day.split("-").map((x) => Number(x));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return NaN;
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
+/** Klucz dnia przesunięty o n dni. */
+export function addDays(day: string, n: number): string {
+  const s = dayStartMs(day);
+  if (!Number.isFinite(s)) return day;
+  const d = new Date(s);
+  d.setDate(d.getDate() + n);
+  return dayKeyOf(d.getTime());
+}
+
+/** Poniedziałek tygodnia, w którym jest podany dzień. */
+export function weekStartDay(day: string): string {
+  const s = dayStartMs(day);
+  if (!Number.isFinite(s)) return day;
+  const d = new Date(s);
+  const dow = (d.getDay() + 6) % 7; // 0 = poniedziałek
+  d.setDate(d.getDate() - dow);
+  return dayKeyOf(d.getTime());
 }
 
 /* ------------------------------ czas pracy ------------------------------ */
@@ -48,6 +121,21 @@ function dur(start: string, end: string | null, nowMs: number): number {
   const e = end ? Date.parse(end) : nowMs;
   if (!Number.isFinite(e)) return 0;
   return Math.max(0, e - s);
+}
+
+/** Rozbija przedział czasu [startMs, endMs) na dni lokalne i dodaje do mapy. */
+function splitByDay(startMs: number, endMs: number, out: Record<string, number>): void {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
+  let cur = startMs;
+  let guard = 0;
+  while (cur < endMs && guard < 400) {
+    guard += 1;
+    const day = dayKeyOf(cur);
+    const nextDayStart = dayStartMs(addDays(day, 1));
+    const end = Math.min(endMs, nextDayStart);
+    out[day] = (out[day] ?? 0) + Math.max(0, end - cur);
+    cur = end;
+  }
 }
 
 export function isOnBreak(entry: ShiftWorkEntry | null | undefined): boolean {
@@ -74,9 +162,29 @@ export function entryWorkMs(entry: ShiftWorkEntry, nowMs: number = Date.now()): 
   return Math.max(0, seg - entryBreakMs(entry, nowMs));
 }
 
+/** Czas pracy pracownika w podziale na dni lokalne (ms). */
+export function entryWorkByDay(entry: ShiftWorkEntry, nowMs: number = Date.now()): Record<string, number> {
+  const seg: Record<string, number> = {};
+  const brk: Record<string, number> = {};
+  for (const g of entry.segments) {
+    const s = Date.parse(g.start);
+    const e = g.end ? Date.parse(g.end) : nowMs;
+    splitByDay(s, e, seg);
+  }
+  for (const b of entry.breaks) {
+    const s = Date.parse(b.start);
+    const e = b.end ? Date.parse(b.end) : nowMs;
+    splitByDay(s, e, brk);
+  }
+  const out: Record<string, number> = {};
+  for (const day of Object.keys(seg)) out[day] = Math.max(0, (seg[day] ?? 0) - (brk[day] ?? 0));
+  for (const day of Object.keys(brk)) if (!(day in out)) out[day] = 0;
+  return out;
+}
+
 /** Ile milisekund przerw jeszcze zostało (wg limitu minut). */
 export function breakRemainingMs(entry: ShiftWorkEntry | null | undefined, settings: WorkSettings, nowMs: number = Date.now()): number {
-  const limit = Math.max(0, settings.maxBreakMinutes) * 60_000;
+  const limit = Math.max(0, settings.maxBreakMinutes) * MS_MIN;
   const used = entry ? entryBreakMs(entry, nowMs) : 0;
   return Math.max(0, limit - used);
 }
@@ -153,6 +261,150 @@ export function fmtHours(hours: number): string {
   return `${String(round2(hours)).replace(".", ",")} godz.`;
 }
 
+/* ------------------------------ dzienny limit i nadgodziny ------------------------------ */
+
+/** Suma zleconych nadgodzin (min) pracownika na dany dzień. */
+export function overtimeGrantedMinutes(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
+  return grants
+    .filter((g) => g.staffId === staffId && g.day === day)
+    .reduce((s, g) => s + Math.max(0, Math.round(g.minutes || 0)), 0);
+}
+
+/** Ile minut nadgodzin zlecono na dany dzień (alias czytelny w UI). */
+export function grantedOvertimeMs(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
+  return overtimeGrantedMinutes(grants, staffId, day) * MS_MIN;
+}
+
+/** Wykorzystana pula nadgodzin (min) w tygodniu, w którym jest podany dzień. */
+export function poolUsedMinutes(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
+  const start = weekStartDay(day);
+  const end = addDays(start, 7);
+  return grants
+    .filter((g) => g.staffId === staffId && g.day >= start && g.day < end)
+    .reduce((s, g) => s + Math.max(0, Math.round(g.minutes || 0)), 0);
+}
+
+/** Ile minut puli nadgodzin zostało pracownikowi w tygodniu podanego dnia. */
+export function poolRemainingMinutes(
+  grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[],
+  staffId: string,
+  day: string,
+  settings: Pick<WorkSettings, "weeklyOvertimePoolMinutes">,
+): number {
+  const pool = Math.max(0, settings.weeklyOvertimePoolMinutes || 0);
+  return Math.max(0, pool - poolUsedMinutes(grants, staffId, day));
+}
+
+/** Podział czasu pracy pracownika jednej zmiany na zwykły, nadgodziny i niepoliczony. */
+export interface WorkBreakdown {
+  workMs: number;
+  regularMs: number;
+  overtimeMs: number;
+  skippedMs: number;
+}
+
+/**
+ * Dzienny limit godzin liczy się na osobę i na dzień (czas lokalny). Czas ponad limit
+ * to nadgodziny — ale tylko do wysokości nadgodzin zleconych na ten dzień.
+ * Reszta ponad limit (bez zleconych nadgodzin) nie jest liczona do pracy i płacy.
+ */
+export function entryBreakdown(
+  entry: ShiftWorkEntry,
+  settings: Pick<WorkSettings, "dailyMaxMinutes">,
+  grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[],
+  nowMs: number = Date.now(),
+): WorkBreakdown {
+  const byDay = entryWorkByDay(entry, nowMs);
+  const limitMs = Math.max(0, settings.dailyMaxMinutes || 0) * MS_MIN;
+  let workMs = 0;
+  let regularMs = 0;
+  let overtimeMs = 0;
+  let skippedMs = 0;
+  for (const [day, w] of Object.entries(byDay)) {
+    workMs += w;
+    if (limitMs <= 0) {
+      regularMs += w;
+      continue;
+    }
+    const reg = Math.min(w, limitMs);
+    const extra = w - reg;
+    const granted = grantedOvertimeMs(grants, entry.staffId, day);
+    const ot = Math.min(extra, granted);
+    regularMs += reg;
+    overtimeMs += ot;
+    skippedMs += extra - ot;
+  }
+  return { workMs, regularMs, overtimeMs, skippedMs };
+}
+
+/** Ile nadgodzin (ms) wykorzystano danego dnia (ponad dzienny limit, w ramach zleconych). */
+export function overtimeUsedMsForDay(
+  entry: ShiftWorkEntry,
+  settings: Pick<WorkSettings, "dailyMaxMinutes">,
+  grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[],
+  day: string,
+  nowMs: number = Date.now(),
+): number {
+  const limitMs = Math.max(0, settings.dailyMaxMinutes || 0) * MS_MIN;
+  if (limitMs <= 0) return 0;
+  const w = entryWorkByDay(entry, nowMs)[day] ?? 0;
+  const extra = Math.max(0, w - limitMs);
+  return Math.min(extra, grantedOvertimeMs(grants, entry.staffId, day));
+}
+
+export const WORK_GATE_MESSAGES = {
+  noShift: "Brak otwartej zmiany – otwórz zmianę w zakładce „Zmiana”, żeby korzystać z kasy.",
+  notStarted: "Rozpocznij pracę w zakładce „Zmiana”, żeby korzystać z kasy.",
+  ended: "Zakończyłeś pracę na tej zmianie. Kasa jest zablokowana.",
+  onBreak: "Jesteś na przerwie – kliknij „Wracam” w zakładce „Zmiana”, żeby korzystać z kasy.",
+  dailyLimit: "Osiągnięto dzienny limit godzin pracy. Poproś menedżera o nadgodziny.",
+  noAccess: "Brak uprawnień do korzystania z kasy.",
+} as const;
+
+export interface WorkGate {
+  ok: boolean;
+  reason?: string;
+  /** Limit dzienny osiągnięty (praca zatrzymana, chyba że są zlecone nadgodziny). */
+  dailyLimitReached?: boolean;
+}
+
+/**
+ * Brama kasy: kto może teraz korzystać z kasy.
+ * - właściciel: bez startu pracy i bez płacy (wystarczy otwarta zmiana),
+ * - menedżer i sprzedawca: otwarta zmiana + rozpoczęta praca + nie na przerwie + dzienny limit z nadgodzinami.
+ */
+export function workGate(
+  shift: Pick<Shift, "closedAt" | "work"> | null | undefined,
+  actor: Pick<Staff, "id" | "role"> | null | undefined,
+  settings: Pick<WorkSettings, "dailyMaxMinutes">,
+  grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[],
+  nowMs: number = Date.now(),
+): WorkGate {
+  if (!actor) return { ok: false, reason: WORK_GATE_MESSAGES.noAccess };
+  if (actor.role === "viewer") return { ok: false, reason: WORK_GATE_MESSAGES.noAccess };
+  if (!shift || shift.closedAt) return { ok: false, reason: WORK_GATE_MESSAGES.noShift };
+  if (actor.role === "owner") return { ok: true };
+  const entry = shift.work.find((w) => w.staffId === actor.id) ?? null;
+  if (!entry || entry.segments.length === 0) return { ok: false, reason: WORK_GATE_MESSAGES.notStarted };
+  if (entry.ended) return { ok: false, reason: WORK_GATE_MESSAGES.ended };
+  if (!hasOpenSegment(entry)) return { ok: false, reason: WORK_GATE_MESSAGES.notStarted };
+  if (isOnBreak(entry)) return { ok: false, reason: WORK_GATE_MESSAGES.onBreak };
+  const limitMs = Math.max(0, settings.dailyMaxMinutes || 0) * MS_MIN;
+  if (limitMs > 0) {
+    const today = dayKeyOf(nowMs);
+    const todayWork = entryWorkByDay(entry, nowMs)[today] ?? 0;
+    if (todayWork >= limitMs) {
+      const extra = todayWork - limitMs;
+      const granted = grantedOvertimeMs(grants, actor.id, today);
+      const overtimeLeft = granted - Math.min(extra, granted);
+      if (overtimeLeft <= 0) {
+        return { ok: false, reason: WORK_GATE_MESSAGES.dailyLimit, dailyLimitReached: true };
+      }
+    }
+  }
+  return { ok: true };
+}
+
 /* ------------------------------ raport zmiany ------------------------------ */
 
 /** Buduje raport zmiany na podstawie pracy pracowników, paragonów, zwrotów i kuponów z okresu zmiany. */
@@ -162,6 +414,8 @@ export function computeShiftReport(input: {
   receipts: Pick<Receipt, "createdAt" | "total" | "payment" | "discountTotal">[];
   refunds: Pick<Refund, "createdAt" | "amount">[];
   coupons: Pick<Coupon, "status" | "usedAt">[];
+  settings?: Pick<WorkSettings, "dailyMaxMinutes">;
+  grants?: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[];
 }): ShiftReport {
   const from = Date.parse(input.shift.openedAt);
   const to = Date.parse(input.closedAt);
@@ -170,24 +424,33 @@ export function computeShiftReport(input: {
     const t = Date.parse(iso);
     return Number.isFinite(t) && t >= from && t <= to;
   };
+  const settings = input.settings ?? DEFAULT_WORK_SETTINGS;
+  const grants = input.grants ?? [];
 
   const receipts = input.receipts.filter((r) => inRange(r.createdAt));
   const refunds = input.refunds.filter((r) => inRange(r.createdAt));
   const couponsUsed = input.coupons.filter((c) => c.status === "used" && inRange(c.usedAt)).length;
 
+  // Właściciel nie ma płacy – nie trafia do raportu godzin.
   const staff: ShiftStaffReport[] = input.shift.work
-    .filter((e) => e.segments.length > 0)
+    .filter((e) => e.segments.length > 0 && e.role !== "owner")
     .map((e) => {
-      const workMs = entryWorkMs(e, to);
+      const b = entryBreakdown(e, settings, grants, to);
       const breakMs = entryBreakMs(e, to);
+      const regularHours = round2(b.regularMs / MS_HOUR);
+      const overtimeHours = round2(b.overtimeMs / MS_HOUR);
+      const skippedHours = round2(b.skippedMs / MS_HOUR);
       return {
         staffId: e.staffId,
         staffName: e.staffName,
         role: e.role,
-        workMs,
+        workMs: b.workMs,
         breakMs,
         breaks: e.breaks.length,
-        hours: round2(workMs / MS_HOUR),
+        hours: round2(regularHours + overtimeHours),
+        regularHours,
+        overtimeHours,
+        skippedHours,
       };
     })
     .sort((a, b) => b.workMs - a.workMs || a.staffName.localeCompare(b.staffName, "pl"));
@@ -271,6 +534,35 @@ export function payForHours(hours: number, hourlyRate: number, bonusesTotal: num
   return { base, bonuses, total: base + bonuses };
 }
 
+export interface ShiftPayCalc {
+  regularPay: number;
+  overtimePay: number;
+  bonuses: number;
+  total: number;
+}
+
+/**
+ * Wyliczenie wypłaty za pracę: godziny zwykłe × stawka roli + nadgodziny × stawka × mnożnik
+ * + premie, dodatki i kary (netto, w groszach).
+ */
+export function payForWork(input: {
+  regularHours: number;
+  overtimeHours: number;
+  hourlyRate: number;
+  multiplierPercent: number;
+  bonusesNet?: number;
+}): ShiftPayCalc {
+  const regular = Math.max(0, Number(input.regularHours) || 0);
+  const overtime = Math.max(0, Number(input.overtimeHours) || 0);
+  const rate = Math.max(0, Math.round(Number(input.hourlyRate) || 0));
+  const mult = Math.max(100, Math.round(Number(input.multiplierPercent) || 100));
+  const bonuses = Math.round(Number(input.bonusesNet) || 0);
+  const regularPay = Math.round(regular * rate);
+  const overtimePay = Math.round((overtime * rate * mult) / 100);
+  const total = Math.max(0, regularPay + overtimePay + bonuses);
+  return { regularPay, overtimePay, bonuses, total };
+}
+
 /** Granice miesiąca w czasie lokalnym (od początku miesiąca do początku następnego). */
 export function periodBounds(year: number, month: number): { fromIso: string; toIso: string } {
   const from = new Date(year, month - 1, 1, 0, 0, 0, 0);
@@ -278,21 +570,89 @@ export function periodBounds(year: number, month: number): { fromIso: string; to
   return { fromIso: from.toISOString(), toIso: to.toISOString() };
 }
 
+export type PayPeriodKind = "all" | "currentMonth" | "prevMonth" | "week" | "day" | "range";
+
+export const PAY_PERIOD_LABEL: Record<PayPeriodKind, string> = {
+  all: "Od początku",
+  currentMonth: "Bieżący miesiąc",
+  prevMonth: "Poprzedni miesiąc",
+  week: "Tydzień",
+  day: "Dzień",
+  range: "Zakres dat",
+};
+
+/** Granice okresu rozliczenia wypłat (czas lokalny). Zakres dat „od–do” włącznie. */
+export function payPeriodBounds(
+  kind: PayPeriodKind,
+  now: Date = new Date(),
+  range?: { from?: string; to?: string },
+): { fromIso: string; toIso: string } {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  if (kind === "all") {
+    return { fromIso: new Date(1970, 0, 1, 0, 0, 0, 0).toISOString(), toIso: new Date(2100, 0, 1, 0, 0, 0, 0).toISOString() };
+  }
+  if (kind === "currentMonth") return periodBounds(y, m + 1);
+  if (kind === "prevMonth") return m === 0 ? periodBounds(y - 1, 12) : periodBounds(y, m);
+  if (kind === "week") {
+    const d = new Date(y, m, now.getDate(), 0, 0, 0, 0);
+    const dow = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - dow);
+    const end = new Date(d);
+    end.setDate(end.getDate() + 7);
+    return { fromIso: d.toISOString(), toIso: end.toISOString() };
+  }
+  if (kind === "day") {
+    const d = new Date(y, m, now.getDate(), 0, 0, 0, 0);
+    const end = new Date(y, m, now.getDate() + 1, 0, 0, 0, 0);
+    return { fromIso: d.toISOString(), toIso: end.toISOString() };
+  }
+  // zakres dat (YYYY-MM-DD, czas lokalny, włącznie)
+  const fromDay = range?.from && /^\d{4}-\d{2}-\d{2}$/.test(range.from) ? range.from : dayKeyOf(now.getTime());
+  const toDay = range?.to && /^\d{4}-\d{2}-\d{2}$/.test(range.to) ? range.to : fromDay;
+  const fromMs = dayStartMs(fromDay);
+  const toMs = dayStartMs(addDays(toDay, 1));
+  const a = Math.min(fromMs, toMs - 1);
+  const b = Math.max(fromMs, toMs - 1);
+  const start = new Date(a);
+  start.setHours(0, 0, 0, 0);
+  const endDay = dayKeyOf(b);
+  const end = new Date(dayStartMs(addDays(endDay, 1)));
+  return { fromIso: start.toISOString(), toIso: end.toISOString() };
+}
+
+export interface PeriodPayBreakdown {
+  shifts: number;
+  regularHours: number;
+  overtimeHours: number;
+  hours: number;
+  regularPay: number;
+  overtimePay: number;
+  base: number;
+  bonuses: number;
+  total: number;
+}
+
 /**
  * Rozliczenie pracownika za okres: bierze raporty oddane i zatwierdzone („submitted”/„approved”)
  * ze zmian zamkniętych w okresie. Godziny pochodzą z raportów (także po korekcie menedżera).
+ * Stawka zależy od roli; nadgodziny są płatne stawką × mnożnik; premie/dodatki/kary to kwota netto.
  */
 export function calcPeriodPay(input: {
   staffId: string;
   hourlyRate: number;
-  bonusesTotal: number;
+  overtimeMultiplierPercent?: number;
+  bonusesNet?: number;
+  /** Starsza nazwa pola (dodatnie premie) – używana, gdy nie ma bonusesNet. */
+  bonusesTotal?: number;
   shifts: Pick<Shift, "closedAt" | "report">[];
   fromIso: string;
   toIso: string;
-}): { hours: number; shifts: number; base: number; bonuses: number; total: number } {
+}): PeriodPayBreakdown {
   const from = Date.parse(input.fromIso);
   const to = Date.parse(input.toIso);
-  let hours = 0;
+  let regularHours = 0;
+  let overtimeHours = 0;
   let shifts = 0;
   for (const s of input.shifts) {
     if (!s.closedAt || !s.report) continue;
@@ -301,16 +661,45 @@ export function calcPeriodPay(input: {
     if (!Number.isFinite(t) || t < from || t >= to) continue;
     const row = s.report.staff.find((r) => r.staffId === input.staffId);
     if (!row) continue;
-    hours += Math.max(0, Number(row.hours) || 0);
+    const total = Math.max(0, Number(row.hours) || 0);
+    const ot = Math.max(0, Math.min(total, Number(row.overtimeHours ?? 0) || 0));
+    const reg = row.regularHours !== undefined && row.regularHours !== null ? Math.max(0, Math.min(total, Number(row.regularHours) || 0)) : Math.max(0, total - ot);
+    regularHours += reg;
+    overtimeHours += ot;
     shifts += 1;
   }
-  hours = round2(hours);
-  const pay = payForHours(hours, input.hourlyRate, input.bonusesTotal);
-  return { hours, shifts, base: pay.base, bonuses: pay.bonuses, total: pay.total };
+  regularHours = round2(regularHours);
+  overtimeHours = round2(overtimeHours);
+  const hours = round2(regularHours + overtimeHours);
+  const bonusesNet = Math.round(Number(input.bonusesNet ?? input.bonusesTotal ?? 0) || 0);
+  const pay = payForWork({
+    regularHours,
+    overtimeHours,
+    hourlyRate: input.hourlyRate,
+    multiplierPercent: input.overtimeMultiplierPercent ?? 150,
+    bonusesNet,
+  });
+  return {
+    shifts,
+    regularHours,
+    overtimeHours,
+    hours,
+    regularPay: pay.regularPay,
+    overtimePay: pay.overtimePay,
+    base: pay.regularPay + pay.overtimePay,
+    bonuses: pay.bonuses,
+    total: pay.total,
+  };
 }
 
-export function bonusesTotalFor(bonuses: Pick<PayBonus, "staffId" | "amount">[], staffId: string): number {
-  return bonuses.filter((b) => b.staffId === staffId).reduce((s, b) => s + Math.max(0, Math.round(b.amount)), 0);
+/** Suma premii, dodatków i kar netto pracownika (kary odejmowane; grosze). */
+export function bonusesTotalFor(bonuses: Pick<PayBonus, "staffId" | "amount" | "kind">[], staffId: string): number {
+  return bonuses
+    .filter((b) => b.staffId === staffId)
+    .reduce((s, b) => {
+      const amount = Math.max(0, Math.round(b.amount));
+      return s + (b.kind === "penalty" ? -amount : amount);
+    }, 0);
 }
 
 /** Etykieta roli pracownika w raporcie (skrót). */
@@ -320,6 +709,12 @@ export function roleLabel(role: Staff["role"]): string {
   if (role === "seller") return "Sprzedawca";
   return "Podgląd";
 }
+
+export const BONUS_KIND_LABEL: Record<PayBonus["kind"], string> = {
+  bonus: "Premia",
+  allowance: "Dodatek",
+  penalty: "Kara",
+};
 
 /** Polska nazwa miesiąca (1-12). */
 export const MONTH_NAMES = [

@@ -125,7 +125,6 @@ export default function StoreLoginPage() {
                       placeholder="np. demo"
                       autoCapitalize="none"
                       autoComplete="username"
-                      autoFocus
                     />
                   </Field>
                   <Field label="Hasło sklepu">

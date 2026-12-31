@@ -399,7 +399,6 @@ export default function ScannerPage() {
                   }}
                   placeholder="000000"
                   className="h-20 w-full rounded-2xl border-2 border-slate-200 bg-slate-50 text-center font-mono text-4xl font-extrabold tracking-[0.35em] text-slate-900 outline-none transition placeholder:text-slate-300 focus:border-emerald-500 focus:bg-white focus:ring-4 focus:ring-emerald-500/15"
-                  autoFocus
                 />
                 {connectError ? <Alert tone="error">{connectError}</Alert> : null}
                 <Btn type="submit" size="xl" disabled={connecting || code.length !== 6}>

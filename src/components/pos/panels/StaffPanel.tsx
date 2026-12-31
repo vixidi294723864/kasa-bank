@@ -198,7 +198,7 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
         {form ? (
           <form onSubmit={save} className="flex flex-col gap-4">
             <Field label="Imię i nazwisko">
-              <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Ola Nowak" autoFocus />
+              <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Ola Nowak" />
             </Field>
             <Field label="Rola" hint={ROLE_DESCRIPTION[form.role]}>
               <div className="grid gap-2 sm:grid-cols-2">

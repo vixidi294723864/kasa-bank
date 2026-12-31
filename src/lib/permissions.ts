@@ -25,8 +25,16 @@ export const WORK_REVIEW_MESSAGE = "Tylko właściciel może zatwierdzić albo o
 export const WORK_OPERATE_MESSAGE = "Brak uprawnień do pracy na zmianie.";
 export const PAY_EDIT_MESSAGE = "Tylko właściciel może zmieniać stawki, premie i ustawienia pracy.";
 export const PAY_VIEW_MESSAGE = "Nie masz uprawnień do podglądu tej części płac.";
+export const PAYOUT_MESSAGE = "Wypłaty widzi tylko właściciel i menedżer.";
+export const OWNER_NO_PAY_MESSAGE = "Właściciel nie ma płacy – nie jest na listach wypłat ani stawek.";
+export const OVERTIME_MANAGE_MESSAGE = "Tylko menedżer lub właściciel może zlecać nadgodziny.";
 
-/** Kto może rozpocząć/kończyć pracę i brać przerwy (właściciel, menedżer, sprzedawca). */
+/** Kto może rozpocząć/kończyć pracę i brać przerwy (menedżer, sprzedawca). Właściciel nie ma płacy i nie musi zaczynać pracy. */
+export function canTrackWork(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "manager" || staff?.role === "seller";
+}
+
+/** Kto może pracować na zmianie (właściciel też jest obsługiwany: kasa działa bez startu pracy). */
 export function canOperateWork(staff: Pick<Staff, "role"> | null | undefined): boolean {
   return staff?.role === "owner" || staff?.role === "manager" || staff?.role === "seller";
 }
@@ -41,9 +49,33 @@ export function canReviewShiftReport(staff: Pick<Staff, "role"> | null | undefin
   return staff?.role === "owner";
 }
 
-/** Kto widzi zakładkę „Płace” (właściciel, menedżer, sprzedawca – każdy w swoim zakresie). */
+/** Kto widzi zakładkę „Płace” z ustawieniami stawek (właściciel – edycja, menedżer – tylko odczyt). */
 export function canOpenPlace(staff: Pick<Staff, "role"> | null | undefined): boolean {
-  return canOperateWork(staff);
+  return staff?.role === "owner" || staff?.role === "manager";
+}
+
+/** Kto widzi zakładkę „Wypłaty” (właściciel i menedżer). */
+export function canOpenPayouts(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner" || staff?.role === "manager";
+}
+
+/** Czy dana osoba widzi stawkę danej roli: właściciel wszystkie; menedżer kasjerów i menedżerów (swoją); sprzedawca kasjerów. */
+export function canViewRoleRate(actor: Pick<Staff, "role"> | null | undefined, role: Staff["role"]): boolean {
+  if (actor?.role === "owner") return true;
+  if (role === "owner" || role === "viewer") return false;
+  if (actor?.role === "manager") return role === "seller" || role === "manager";
+  if (actor?.role === "seller") return role === "seller";
+  return false;
+}
+
+/** Listę premii, dodatków i kar (opisy i kwoty pozycji) widzi tylko właściciel. */
+export function canViewBonusList(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner";
+}
+
+/** Kto może zlecać nadgodziny (właściciel, menedżer). */
+export function canManageOvertime(staff: Pick<Staff, "role"> | null | undefined): boolean {
+  return staff?.role === "owner" || staff?.role === "manager";
 }
 
 /** Stawki, premie i ustawienia pracy zmienia tylko właściciel. */
@@ -90,6 +122,14 @@ export function assertCanReviewShiftReport(staff: Pick<Staff, "role"> | null | u
 
 export function assertCanEditPay(staff: Pick<Staff, "role"> | null | undefined): void {
   if (!canEditPay(staff)) throw new Error(PAY_EDIT_MESSAGE);
+}
+
+export function assertCanOpenPayouts(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canOpenPayouts(staff)) throw new Error(PAYOUT_MESSAGE);
+}
+
+export function assertCanManageOvertime(staff: Pick<Staff, "role"> | null | undefined): void {
+  if (!canManageOvertime(staff)) throw new Error(OVERTIME_MANAGE_MESSAGE);
 }
 
 export function assertCanViewPayRow(

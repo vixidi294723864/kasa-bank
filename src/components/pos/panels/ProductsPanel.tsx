@@ -433,7 +433,7 @@ export function ProductsPanel({ pos }: { pos: PosCtx }) {
                   </div>
                   <div className="grid flex-1 gap-4">
                     <Field label="Nazwa produktu">
-                      <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Sok jabłkowy 1 l" autoFocus />
+                      <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Sok jabłkowy 1 l" />
                     </Field>
                     <div className="grid gap-4 sm:grid-cols-2">
                       <Field label={form.byWeight ? "Cena za kilogram (zł)" : "Cena (zł)"}>
@@ -558,7 +558,7 @@ export function ProductsPanel({ pos }: { pos: PosCtx }) {
             {catForm ? (
               <form onSubmit={saveCategory} className="flex flex-col gap-4">
                 <Field label="Nazwa kategorii">
-                  <Input value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} placeholder="np. Pieczywo" autoFocus />
+                  <Input value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} placeholder="np. Pieczywo" />
                 </Field>
                 <Field label="Ikona (emoji)" hint="Np. 🥖, 🧀, 🍎, 🧃">
                   <Input value={catForm.emoji} onChange={(e) => setCatForm({ ...catForm, emoji: e.target.value })} placeholder="🛒" className="max-w-[120px] text-center text-2xl" />
@@ -617,7 +617,7 @@ export function ProductsPanel({ pos }: { pos: PosCtx }) {
             {discForm ? (
               <form onSubmit={saveDiscount} className="flex flex-col gap-4">
                 <Field label="Nazwa rabatu (widoczna na kasie i paragonie)">
-                  <Input value={discForm.name} onChange={(e) => setDiscForm({ ...discForm, name: e.target.value })} placeholder="np. Karta lojalnościowa -10%" autoFocus />
+                  <Input value={discForm.name} onChange={(e) => setDiscForm({ ...discForm, name: e.target.value })} placeholder="np. Karta lojalnościowa -10%" />
                 </Field>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Rodzaj rabatu">

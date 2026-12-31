@@ -3,6 +3,7 @@
 // Powłoka kasy: pasek górny z zegarem, zakładki zależne od roli, komunikaty.
 import {
   BarChart3,
+  Banknote,
   Clock as ClockIcon,
   CreditCard,
   LogOut,
@@ -36,6 +37,7 @@ import { SettingsPanel } from "./panels/SettingsPanel";
 import { PlacePanel } from "./panels/PlacePanel";
 import { StaffPanel } from "./panels/StaffPanel";
 import { ZmianaPanel } from "./panels/ZmianaPanel";
+import { WyplatyPanel } from "./panels/WyplatyPanel";
 import { SaleTab } from "./SaleTab";
 
 const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
@@ -50,6 +52,7 @@ const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
   pracownicy: UserCog,
   zmiana: ClockIcon,
   place: Wallet,
+  wyplaty: Banknote,
   raporty: BarChart3,
   karty: CreditCard,
   ustawienia: Settings,
@@ -177,6 +180,7 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
             {tab === "pracownicy" ? <StaffPanel pos={ctx} /> : null}
             {tab === "zmiana" ? <ZmianaPanel pos={ctx} /> : null}
             {tab === "place" ? <PlacePanel pos={ctx} /> : null}
+            {tab === "wyplaty" ? <WyplatyPanel pos={ctx} /> : null}
             {tab === "raporty" ? <ReportsPanel pos={ctx} /> : null}
             {tab === "karty" ? <CardsPanel pos={ctx} /> : null}
             {tab === "ustawienia" ? <SettingsPanel pos={ctx} /> : null}

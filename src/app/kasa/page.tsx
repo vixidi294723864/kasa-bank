@@ -28,7 +28,7 @@ interface Bundle {
   refunds: Refund[];
 }
 
-const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "auto", "kupony", "klienci", "pracownicy", "zmiana", "place", "raporty", "karty", "ustawienia"];
+const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "auto", "kupony", "klienci", "pracownicy", "zmiana", "place", "wyplaty", "raporty", "karty", "ustawienia"];
 
 export default function KasaPage() {
   const router = useRouter();

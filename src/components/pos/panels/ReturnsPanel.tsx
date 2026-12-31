@@ -263,7 +263,6 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                 onChange={(e) => setNumberInput(e.target.value)}
                 placeholder="np. 0042/12/2026 albo 42"
                 className="max-w-xs font-mono"
-                autoFocus
               />
               <Btn type="submit" disabled={!numberInput.trim()}>
                 <Search className="h-4 w-4" /> Znajdź paragon
@@ -284,7 +283,6 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                   onChange={(e) => setCardInput(e.target.value.replace(/\D/g, ""))}
                   placeholder="Numer karty klienta (ciąg cyfr)"
                   className="max-w-xs font-mono"
-                  autoFocus
                 />
                 <Btn type="submit" disabled={!cardInput}>
                   <Search className="h-4 w-4" /> Pokaż paragony

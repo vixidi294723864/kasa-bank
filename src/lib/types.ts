@@ -367,8 +367,14 @@ export interface ShiftStaffReport {
   breakMs: number;
   /** Liczba przerw. */
   breaks: number;
-  /** Godziny w raporcie (domyślnie z workMs; menedżer może poprawić). */
+  /** Godziny w raporcie (zwykłe + nadgodziny; domyślnie z workMs; menedżer może poprawić). */
   hours: number;
+  /** Godziny zwykłe (do dziennego limitu). */
+  regularHours: number;
+  /** Godziny nadgodzin (ponad dzienny limit, w ramach zleconych nadgodzin). */
+  overtimeHours: number;
+  /** Godziny ponad limit bez zleconych nadgodzin (nie liczą się do pracy). */
+  skippedHours: number;
 }
 
 export type ShiftReportStatus = "draft" | "submitted" | "approved" | "rejected";
@@ -412,7 +418,13 @@ export interface Shift {
   report: ShiftReport | null;
 }
 
-/** Ustawienia pracy (właściciel): limity przerw i praca w odcinkach. */
+/** Stawki godzinowe ról (grosze za godzinę). Jedna stawka dla wszystkich kasjerów i jedna dla wszystkich menedżerów. */
+export interface RolePayRates {
+  seller: number;
+  manager: number;
+}
+
+/** Ustawienia pracy i płac (właściciel): przerwy, praca w odcinkach, dzienny limit, nadgodziny i stawki ról. */
 export interface WorkSettings {
   /** Maksymalna liczba przerw na zmianę (0 = brak przerw). */
   maxBreaksPerShift: number;
@@ -420,9 +432,30 @@ export interface WorkSettings {
   maxBreakMinutes: number;
   /** Czy praca może być rozbita na kilka odcinków w ciągu zmiany. */
   splitWorkEnabled: boolean;
+  /** Dzienny limit godzin pracy na osobę w minutach (0 = bez limitu). */
+  dailyMaxMinutes: number;
+  /** Mnożnik nadgodzin w procentach (np. 150 = 1,5× stawki zwykłej). */
+  overtimeMultiplierPercent: number;
+  /** Tygodniowa pula nadgodzin na pracownika w minutach (0 = brak nadgodzin). */
+  weeklyOvertimePoolMinutes: number;
+  /** Stawki godzinowe ról (grosze za godzinę). */
+  roleRates: RolePayRates;
 }
 
-/** Stawka godzinowa pracownika (grosze za godzinę). */
+/** Zlecenie nadgodzin dla pracownika na konkretny dzień (z puli tygodniowej). */
+export interface OvertimeGrant {
+  id: string;
+  storeId: string;
+  staffId: string;
+  /** Dzień, którego dotyczą nadgodziny (YYYY-MM-DD, czas lokalny). */
+  day: string;
+  minutes: number;
+  grantedById: string;
+  grantedByName: string;
+  createdAt: string;
+}
+
+/** Stawka godzinowa pracownika (grosze za godzinę; stara tabela – stawki są teraz ustalane dla roli). */
 export interface PayRate {
   id: string;
   storeId: string;
@@ -431,13 +464,15 @@ export interface PayRate {
   updatedAt: string;
 }
 
-/** Premia albo dodatek do wypłaty pracownika (kwota w groszach). */
+export type PayBonusKind = "bonus" | "allowance" | "penalty";
+
+/** Premia, dodatek albo kara finansowa do wypłaty pracownika (kwota dodatnia w groszach; kara jest odejmowana). */
 export interface PayBonus {
   id: string;
   storeId: string;
   staffId: string;
   name: string;
   amount: number;
-  kind: "bonus" | "allowance";
+  kind: PayBonusKind;
   createdAt: string;
 }

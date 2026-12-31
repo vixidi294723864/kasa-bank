@@ -1,16 +1,20 @@
 // Zmiana i praca: operacje zapisu z egzekwowaniem uprawnień po stronie danych.
 // - zmianę otwiera/zamyka i raport oddaje właściciel lub menedżer,
 // - raport zatwierdza/odrzuca tylko właściciel,
-// - pracę i przerwy może rozpocząć/kończyć właściciel, menedżer i sprzedawca (dla siebie),
-// - stawki, premie i ustawienia pracy (limity przerw, praca w odcinkach) zmienia tylko właściciel.
+// - pracę i przerwy może rozpocząć/kończyć menedżer i sprzedawca (dla siebie); właściciel nie ma płacy i nie zaczyna pracy,
+// - stawki ról, premie/dodatki/kary i ustawienia pracy (przerwy, limit dzienny, nadgodziny) zmienia tylko właściciel,
+// - nadgodziny zleca menedżer lub właściciel z tygodniowej puli pracownika,
+// - kasa działa tylko po otwarciu zmiany i po rozpoczęciu pracy (menedżer, sprzedawca); właściciel bez startu pracy.
 import type { Backend } from "./backend";
 import { newId } from "./ids";
 import {
   assertCanEditPay,
+  assertCanManageOvertime,
   assertCanManageShift,
   assertCanOperateWork,
   assertCanReviewShiftReport,
   canViewPayRow,
+  OWNER_NO_PAY_MESSAGE,
   PAY_VIEW_MESSAGE,
 } from "./permissions";
 import { round2 } from "./money";
@@ -19,15 +23,25 @@ import {
   breakBlockedReason,
   canStartWork,
   canTakeBreak,
-  isOnBreak,
   computeShiftReport,
+  dayKeyOf,
+  DEFAULT_WORK_SETTINGS,
+  isOnBreak,
+  isPaidRole,
   normalizeWorkSettings,
   payForHours,
+  payForWork,
+  poolRemainingMinutes,
+  poolUsedMinutes,
   reportDueAt,
+  roleRateFor,
+  workGate,
+  type WorkGate,
 } from "./work";
 import type {
+  OvertimeGrant,
   PayBonus,
-  PayRate,
+  RolePayRates,
   Shift,
   ShiftReport,
   ShiftReportStatus,
@@ -36,6 +50,7 @@ import type {
   WorkSettings,
 } from "./types";
 export const WORK_SETTINGS_KEY = "work_settings";
+export const OVERTIME_GRANTS_KEY = "overtime_grants";
 
 export type WorkActor = Pick<Staff, "id" | "name" | "role">;
 
@@ -43,7 +58,86 @@ export async function loadWorkSettings(backend: Backend, storeId: string): Promi
   return normalizeWorkSettings(await backend.getSetting(storeId, WORK_SETTINGS_KEY));
 }
 
-/** Zapis ustawień pracy (właściciel). */
+/* ------------------------------ nadgodziny (zlecenia) ------------------------------ */
+
+export function normalizeOvertimeGrants(raw: unknown): OvertimeGrant[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((r) => ({
+      id: String(r.id ?? ""),
+      storeId: String(r.storeId ?? ""),
+      staffId: String(r.staffId ?? ""),
+      day: String(r.day ?? ""),
+      minutes: Math.max(0, Math.round(Number(r.minutes) || 0)),
+      grantedById: String(r.grantedById ?? ""),
+      grantedByName: String(r.grantedByName ?? ""),
+      createdAt: String(r.createdAt ?? ""),
+    }))
+    .filter((g) => g.id && g.staffId && /^\d{4}-\d{2}-\d{2}$/.test(g.day) && g.minutes > 0);
+}
+
+export async function loadOvertimeGrants(backend: Backend, storeId: string): Promise<OvertimeGrant[]> {
+  return normalizeOvertimeGrants(await backend.getSetting(storeId, OVERTIME_GRANTS_KEY));
+}
+
+/** Zlecenie nadgodzin (menedżer/właściciel) z tygodniowej puli pracownika. */
+export async function addOvertimeGrantFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  input: { staffId: string; minutes: number; day?: string },
+  now: Date = new Date(),
+): Promise<OvertimeGrant> {
+  assertCanManageOvertime(actor);
+  const staffList = await backend.listStaff(storeId);
+  const target = staffList.find((s) => s.id === input.staffId);
+  if (!target) throw new Error("Nie znaleziono pracownika.");
+  if (!isPaidRole(target.role)) throw new Error(OWNER_NO_PAY_MESSAGE);
+  const minutes = Math.round(Number(input.minutes));
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 720) {
+    throw new Error("Podaj liczbę minut nadgodzin od 1 do 720.");
+  }
+  const day = input.day && /^\d{4}-\d{2}-\d{2}$/.test(input.day) ? input.day : dayKeyOf(now.getTime());
+  const settings = await loadWorkSettings(backend, storeId);
+  if (settings.weeklyOvertimePoolMinutes <= 0) {
+    throw new Error("Właściciel nie ustawił puli nadgodzin (0 min tygodniowo).");
+  }
+  const grants = await loadOvertimeGrants(backend, storeId);
+  const remaining = poolRemainingMinutes(grants, target.id, day, settings);
+  if (remaining <= 0) throw new Error("Pula nadgodzin tego pracownika na ten tydzień jest wyczerpana.");
+  if (minutes > remaining) throw new Error(`Zostało tylko ${remaining} min puli nadgodzin w tym tygodniu.`);
+  const grant: OvertimeGrant = {
+    id: newId("otg"),
+    storeId,
+    staffId: target.id,
+    day,
+    minutes,
+    grantedById: actor.id,
+    grantedByName: actor.name,
+    createdAt: now.toISOString(),
+  };
+  await backend.saveSetting(storeId, OVERTIME_GRANTS_KEY, [...grants, grant]);
+  return grant;
+}
+
+/** Cofnięcie zlecenia nadgodzin (menedżer/właściciel). */
+export async function removeOvertimeGrantFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  grantId: string,
+): Promise<void> {
+  assertCanManageOvertime(actor);
+  const grants = await loadOvertimeGrants(backend, storeId);
+  const next = grants.filter((g) => g.id !== grantId);
+  if (next.length === grants.length) throw new Error("Nie znaleziono zlecenia nadgodzin.");
+  await backend.saveSetting(storeId, OVERTIME_GRANTS_KEY, next);
+}
+
+/* ------------------------------ ustawienia i stawki (właściciel) ------------------------------ */
+
+/** Zapis ustawień pracy i płac (właściciel). */
 export async function saveWorkSettingsForOwner(
   actor: WorkActor,
   backend: Backend,
@@ -56,6 +150,27 @@ export async function saveWorkSettingsForOwner(
   return clean;
 }
 
+/** Ustawia stawkę godzinową dla roli (właściciel). Jedna stawka dla wszystkich kasjerów, jedna dla menedżerów. */
+export async function setRoleRateForOwner(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  role: "seller" | "manager",
+  hourlyRate: number,
+): Promise<WorkSettings> {
+  assertCanEditPay(actor);
+  if (role !== "seller" && role !== "manager") throw new Error("Stawkę można ustawić tylko dla kasjera albo menedżera.");
+  const rate = Math.round(Number(hourlyRate));
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100_000_000) throw new Error("Podaj poprawną stawkę godzinową (0 zł lub więcej).");
+  const current = await loadWorkSettings(backend, storeId);
+  const roleRates: RolePayRates = { ...current.roleRates, [role]: rate };
+  const next: WorkSettings = { ...current, roleRates };
+  await backend.saveSetting(storeId, WORK_SETTINGS_KEY, next);
+  return next;
+}
+
+/* ------------------------------ zmiana ------------------------------ */
+
 async function openShiftOf(backend: Backend, storeId: string): Promise<Shift | null> {
   const shifts = await backend.listShifts(storeId);
   return shifts.filter((s) => !s.closedAt).sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0] ?? null;
@@ -63,6 +178,32 @@ async function openShiftOf(backend: Backend, storeId: string): Promise<Shift | n
 
 function cloneWork(work: ShiftWorkEntry[]): ShiftWorkEntry[] {
   return work.map((e) => ({ ...e, segments: e.segments.map((s) => ({ ...s })), breaks: e.breaks.map((b) => ({ ...b })) }));
+}
+
+/** Brama kasy dla danej osoby na teraz (używana przez UI i strażników). */
+export async function getWorkGateFor(
+  backend: Backend,
+  storeId: string,
+  actor: WorkActor,
+  now: Date = new Date(),
+): Promise<WorkGate> {
+  const [shift, settings, grants] = await Promise.all([
+    openShiftOf(backend, storeId),
+    loadWorkSettings(backend, storeId),
+    loadOvertimeGrants(backend, storeId),
+  ]);
+  return workGate(shift, actor, settings, grants, now.getTime());
+}
+
+/** Strażnik warstwy danych: rzuca czytelny komunikat, gdy osoba nie może teraz korzystać z kasy. */
+export async function assertCanUseRegisterFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const gate = await getWorkGateFor(backend, storeId, actor, now);
+  if (!gate.ok) throw new Error(gate.reason ?? "Nie możesz teraz korzystać z kasy.");
 }
 
 /** Otwiera zmianę (właściciel/menedżer). Jedna otwarta zmiana na raz. */
@@ -91,7 +232,7 @@ export async function openShiftFor(
   return shift;
 }
 
-/** Start pracy (pierwszy odcinek albo kolejny, gdy praca w odcinkach jest włączona). */
+/** Start pracy (pierwszy odcinek albo kolejny, gdy praca w odcinkach jest włączona). Właściciel nie ma płacy. */
 export async function startWorkFor(
   actor: WorkActor,
   backend: Backend,
@@ -99,6 +240,7 @@ export async function startWorkFor(
   now: Date = new Date(),
 ): Promise<Shift> {
   assertCanOperateWork(actor);
+  if (actor.role === "owner") throw new Error(OWNER_NO_PAY_MESSAGE + " Nie musisz rozpoczynać pracy, żeby korzystać z kasy.");
   const shift = await openShiftOf(backend, storeId);
   if (!shift) throw new Error("Brak otwartej zmiany – menedżer musi najpierw otworzyć zmianę.");
   const settings = await loadWorkSettings(backend, storeId);
@@ -135,6 +277,7 @@ export async function startBreakFor(
   now: Date = new Date(),
 ): Promise<Shift> {
   assertCanOperateWork(actor);
+  if (actor.role === "owner") throw new Error(OWNER_NO_PAY_MESSAGE);
   const shift = await openShiftOf(backend, storeId);
   if (!shift) throw new Error("Brak otwartej zmiany – menedżer musi najpierw otworzyć zmianę.");
   const settings = await loadWorkSettings(backend, storeId);
@@ -196,7 +339,7 @@ export async function endWorkFor(
 
 /**
  * Zamyka zmianę (właściciel/menedżer): automatycznie kończy pracę wszystkich obecnych,
- * liczy raport zmiany i zapisuje go jako szkic do oddania.
+ * liczy raport zmiany (z dziennym limitem i nadgodzinami) i zapisuje go jako szkic do oddania.
  */
 export async function closeShiftFor(
   actor: WorkActor,
@@ -209,10 +352,12 @@ export async function closeShiftFor(
   if (!shift) throw new Error("Nie ma otwartej zmiany.");
   const iso = now.toISOString();
   const work = autoCloseWorkAt(shift.work, iso);
-  const [receipts, refunds, coupons] = await Promise.all([
+  const [receipts, refunds, coupons, settings, grants] = await Promise.all([
     backend.listReceipts(storeId),
     backend.listRefunds(storeId),
     backend.listCoupons(storeId),
+    loadWorkSettings(backend, storeId),
+    loadOvertimeGrants(backend, storeId),
   ]);
   const report = computeShiftReport({
     shift: { openedAt: shift.openedAt, work },
@@ -220,6 +365,8 @@ export async function closeShiftFor(
     receipts,
     refunds,
     coupons,
+    settings,
+    grants,
   });
   const next: Shift = {
     ...shift,
@@ -233,12 +380,17 @@ export async function closeShiftFor(
   return next;
 }
 
-/** Oddanie raportu (właściciel/menedżer) z ewentualną korektą godzin i notatki. */
+/** Oddanie raportu (właściciel/menedżer) z ewentualną korektą godzin (zwykłe/nadgodziny) i notatki. */
 export async function submitReportFor(
   actor: WorkActor,
   backend: Backend,
   shift: Shift,
-  edits: { hours?: Record<string, number>; note?: string },
+  edits: {
+    hours?: Record<string, number>;
+    regular?: Record<string, number>;
+    overtime?: Record<string, number>;
+    note?: string;
+  },
   now: Date = new Date(),
 ): Promise<Shift> {
   assertCanManageShift(actor);
@@ -248,16 +400,39 @@ export async function submitReportFor(
     throw new Error("Ten raport został już oddany – nie można go teraz zmienić.");
   }
   const staff = report.staff.map((row) => {
-    const raw = edits.hours?.[row.staffId];
-    let hours = row.hours;
-    if (raw !== undefined) {
-      const n = Number(raw);
-      if (!Number.isFinite(n) || n < 0 || n > 48) {
-        throw new Error(`Godziny pracownika ${row.staffName} muszą być liczbą od 0 do 48.`);
+    const name = row.staffName || "pracownika";
+    const rawRegular = edits.regular?.[row.staffId];
+    const rawOvertime = edits.overtime?.[row.staffId];
+    const rawHours = edits.hours?.[row.staffId];
+    if (rawRegular !== undefined || rawOvertime !== undefined) {
+      const baseRegular = rawRegular !== undefined ? Number(rawRegular) : row.regularHours ?? row.hours;
+      const baseOvertime = rawOvertime !== undefined ? Number(rawOvertime) : row.overtimeHours ?? 0;
+      if (!Number.isFinite(baseRegular) || baseRegular < 0 || baseRegular > 48) {
+        throw new Error(`Godziny zwykłe pracownika ${name} muszą być liczbą od 0 do 48.`);
       }
-      hours = round2(n);
+      if (!Number.isFinite(baseOvertime) || baseOvertime < 0 || baseOvertime > 48) {
+        throw new Error(`Nadgodziny pracownika ${name} muszą być liczbą od 0 do 48.`);
+      }
+      const regularHours = round2(baseRegular);
+      const overtimeHours = round2(baseOvertime);
+      return { ...row, regularHours, overtimeHours, hours: round2(regularHours + overtimeHours) };
     }
-    return { ...row, hours };
+    if (rawHours !== undefined) {
+      const n = Number(rawHours);
+      if (!Number.isFinite(n) || n < 0 || n > 48) {
+        throw new Error(`Godziny pracownika ${name} muszą być liczbą od 0 do 48.`);
+      }
+      const total = round2(n);
+      const overtimeHours = round2(Math.min(row.overtimeHours ?? 0, total));
+      const regularHours = round2(total - overtimeHours);
+      return { ...row, regularHours, overtimeHours, hours: total };
+    }
+    // Starsze raporty bez podziału na zwykłe/nadgodziny.
+    if (row.regularHours === undefined || row.overtimeHours === undefined) {
+      const total = Math.max(0, Number(row.hours) || 0);
+      return { ...row, regularHours: total, overtimeHours: 0, skippedHours: row.skippedHours ?? 0 };
+    }
+    return row;
   });
   const totalHours = round2(staff.reduce((s, r) => s + Math.max(0, r.hours), 0));
   const iso = now.toISOString();
@@ -306,58 +481,39 @@ export async function reviewReportFor(
   return next;
 }
 
-/* ------------------------------ płace ------------------------------ */
+/* ------------------------------ premie, dodatki, kary ------------------------------ */
 
-/** Ustawia stawkę godzinową pracownika (tylko właściciel). Stawka w groszach za godzinę. */
-export async function setPayRateForOwner(
-  actor: WorkActor,
-  backend: Backend,
-  storeId: string,
-  staffId: string,
-  hourlyRate: number,
-  now: Date = new Date(),
-): Promise<PayRate> {
-  assertCanEditPay(actor);
-  const rate = Math.round(Number(hourlyRate));
-  if (!Number.isFinite(rate) || rate < 0 || rate > 100_000_000) throw new Error("Podaj poprawną stawkę godzinową (0 zł lub więcej).");
-  const existing = (await backend.listPayRates(storeId)).find((r) => r.staffId === staffId);
-  const next: PayRate = {
-    id: existing?.id ?? `pay_${storeId}_${staffId}`,
-    storeId,
-    staffId,
-    hourlyRate: rate,
-    updatedAt: now.toISOString(),
-  };
-  await backend.savePayRate(next);
-  return next;
-}
-
-/** Dodaje premię albo dodatek (tylko właściciel). */
+/** Dodaje premię, dodatek albo karę (tylko właściciel). Właściciel nie ma płacy. */
 export async function addPayBonusForOwner(
   actor: WorkActor,
   backend: Backend,
-  input: { storeId: string; staffId: string; name: string; amount: number; kind: "bonus" | "allowance" },
+  input: { storeId: string; staffId: string; name: string; amount: number; kind: "bonus" | "allowance" | "penalty" },
   now: Date = new Date(),
 ): Promise<PayBonus> {
   assertCanEditPay(actor);
+  const staffList = await backend.listStaff(input.storeId);
+  const target = staffList.find((s) => s.id === input.staffId);
+  if (!target) throw new Error("Nie znaleziono pracownika.");
+  if (!isPaidRole(target.role)) throw new Error(OWNER_NO_PAY_MESSAGE);
   const name = String(input.name ?? "").trim();
-  if (name.length < 2) throw new Error("Podaj nazwę premii albo dodatku (min. 2 znaki).");
+  if (name.length < 2) throw new Error("Podaj nazwę premii, dodatku albo kary (min. 2 znaki).");
   const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę premii albo dodatku, np. 50,00.");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę, np. 50,00.");
+  const kind = input.kind === "allowance" ? "allowance" : input.kind === "penalty" ? "penalty" : "bonus";
   const bonus: PayBonus = {
     id: newId("bon"),
     storeId: input.storeId,
     staffId: input.staffId,
     name: name.slice(0, 80),
     amount,
-    kind: input.kind === "allowance" ? "allowance" : "bonus",
+    kind,
     createdAt: now.toISOString(),
   };
   await backend.savePayBonus(bonus);
   return bonus;
 }
 
-/** Usuwa premię albo dodatek (tylko właściciel). */
+/** Usuwa premię, dodatek albo karę (tylko właściciel). */
 export async function deletePayBonusForOwner(
   actor: WorkActor,
   backend: Backend,
@@ -365,6 +521,37 @@ export async function deletePayBonusForOwner(
 ): Promise<void> {
   assertCanEditPay(actor);
   await backend.deletePayBonus(bonusId);
+}
+
+export interface PayBonusesView {
+  /** Pełna lista (opisy i kwoty) – tylko dla właściciela. */
+  detailed: PayBonus[] | null;
+  /** Sumy netto na osobę (premie + dodatki − kary); menedżer widzi tylko to. */
+  totals: Record<string, number>;
+}
+
+/**
+ * Widok premii, dodatków i kar zależny od roli (warstwa danych):
+ * - właściciel: pełna lista i sumy,
+ * - menedżer: tylko sumy dla widocznych osób (sprzedawcy i on sam), bez opisów i kwot pozycji,
+ * - pozostali: nic.
+ */
+export async function loadPayBonusesView(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  staffList: Pick<Staff, "id" | "role">[],
+): Promise<PayBonusesView> {
+  if (actor.role !== "owner" && actor.role !== "manager") return { detailed: null, totals: {} };
+  const all = await backend.listPayBonuses(storeId);
+  const totals: Record<string, number> = {};
+  for (const s of staffList) {
+    if (!canViewPayRow(actor, s)) continue;
+    if (!isPaidRole(s.role)) continue;
+    const sum = all.filter((b) => b.staffId === s.id).reduce((acc, b) => acc + (b.kind === "penalty" ? -b.amount : b.amount), 0);
+    totals[s.id] = sum;
+  }
+  return { detailed: actor.role === "owner" ? all : null, totals };
 }
 
 /** Wyliczenie płacy pracownika (z pilnowaniem, kto może zobaczyć czyj wiersz). */
@@ -379,3 +566,5 @@ export function assertPayRowVisible(
 export function payDisplay(hours: number, rate: number, bonusesTotal: number) {
   return payForHours(hours, rate, bonusesTotal);
 }
+
+export { DEFAULT_WORK_SETTINGS, payForWork, roleRateFor, poolUsedMinutes };

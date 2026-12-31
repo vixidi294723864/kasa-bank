@@ -218,7 +218,7 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
           <form onSubmit={save} className="flex flex-col gap-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Imię">
-                <Input value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} autoFocus />
+                <Input value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
               </Field>
               <Field label="Nazwisko">
                 <Input value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
@@ -258,7 +258,7 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
               Obecne saldo: <b>{fmtPoints(pointsCustomer.points)}</b>
             </div>
             <Field label="Nowe saldo punktów" hint="1 punkt = 1 zł rabatu. Możesz też dopisać punkty ręcznie, np. za urodziny.">
-              <Input inputMode="decimal" value={pointsValue} onChange={(e) => setPointsValue(e.target.value.replace(/[^\d.,]/g, ""))} autoFocus className="text-center text-xl font-bold" />
+              <Input inputMode="decimal" value={pointsValue} onChange={(e) => setPointsValue(e.target.value.replace(/[^\d.,]/g, ""))} className="text-center text-xl font-bold" />
             </Field>
             {error ? <Alert tone="error">{error}</Alert> : null}
             <div className="flex justify-end gap-2">

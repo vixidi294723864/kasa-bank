@@ -236,7 +236,7 @@ export default function AdminPage() {
               ) : (
                 <form onSubmit={submitLogin} className="flex flex-col gap-4">
                   <Field label="Login administratora">
-                    <Input value={login} onChange={(e) => setLogin(e.target.value)} autoCapitalize="none" autoFocus placeholder="admin" />
+                    <Input value={login} onChange={(e) => setLogin(e.target.value)} autoCapitalize="none" placeholder="admin" />
                   </Field>
                   <Field label="Hasło">
                     <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
@@ -340,7 +340,7 @@ export default function AdminPage() {
           <form onSubmit={saveForm} className="flex flex-col gap-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Nazwa sklepu">
-                <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Sklep u Sawrka" autoFocus />
+                <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="np. Sklep u Sawrka" />
               </Field>
               <Field label="Adres (opcjonalnie)">
                 <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="ul., miasto" />
@@ -382,7 +382,7 @@ export default function AdminPage() {
       <Modal open={pwStore !== null} onClose={() => setPwStore(null)} title="Zmiana hasła sklepu" subtitle={pwStore?.name} size="sm">
         <form onSubmit={saveStorePassword} className="flex flex-col gap-4">
           <Field label="Nowe hasło sklepu">
-            <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoFocus placeholder="min. 4 znaki" />
+            <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="min. 4 znaki" />
           </Field>
           {pwError ? <Alert tone="error">{pwError}</Alert> : null}
           <div className="flex justify-end gap-2">
@@ -398,7 +398,7 @@ export default function AdminPage() {
       <Modal open={adminPwOpen} onClose={() => setAdminPwOpen(false)} title="Hasło administratora" size="sm">
         <form onSubmit={saveAdminPassword} className="flex flex-col gap-4">
           <Field label="Stare hasło">
-            <Input type="password" value={oldAdminPw} onChange={(e) => setOldAdminPw(e.target.value)} autoFocus />
+            <Input type="password" value={oldAdminPw} onChange={(e) => setOldAdminPw(e.target.value)} />
           </Field>
           <Field label="Nowe hasło" hint="Min. 6 znaków.">
             <Input type="password" value={newAdminPw} onChange={(e) => setNewAdminPw(e.target.value)} />

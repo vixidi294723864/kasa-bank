@@ -243,7 +243,6 @@ export function PaymentModal({
                 }}
                 placeholder="np. 50,00"
                 className="h-14 text-center text-2xl font-bold"
-                autoFocus
               />
             </Field>
             <div className="mt-3 flex flex-wrap gap-2">

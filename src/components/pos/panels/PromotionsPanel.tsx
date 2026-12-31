@@ -531,7 +531,6 @@ export function PromotionsPanel({ pos }: { pos: PosCtx }) {
                 placeholder={
                   form.kind === "product" ? "np. Czekolada 3 szt. -20%" : form.kind === "cart" ? "np. Zakupy od 50 zł -2 zł" : "np. Pomidory -50% z kartą"
                 }
-                autoFocus
               />
             </Field>
 
