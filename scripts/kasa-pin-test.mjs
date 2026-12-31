@@ -13,7 +13,7 @@ insert into staff(id,store_id,name,role,pin_hash) values
  ('owner','shop','Właściciel','owner','legacy'),
  ('seller','shop','Kasjer','seller','legacy'),('other-owner','other','Właściciel 2','owner','legacy');
 `);
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work"]) await db.exec(sql(migration));
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale", "kasa-pin-pay", "kasa-pin-bank-checkout", "kasa-pin-payout"]) await db.exec(sql(migration));
 const q = async (query, args = []) => (await db.query(query, args)).rows[0]?.result;
 const pin = "a".repeat(64);
 assert.equal(await q("select kasa_pin_ready() as result"), false);
@@ -31,8 +31,20 @@ assert.equal(await q("select kasa_pin_bootstrap('owner',$1) as result", [pin]), 
 assert.equal(await q("select kasa_pin_login('owner','shop','legacy','bad') as result"), "denied");
 assert.equal(await q("select kasa_pin_login('owner','shop',$1,'owner-session') as result", [pin]), "ok");
 assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result", [pin]), false);
-await db.exec("revoke all on all tables in schema public from anon,authenticated");
+await db.exec("grant select(name) on public.staff to authenticated");
+await db.exec("update stores set name='changed' where id='shop'");
+await assert.rejects(db.exec(sql("kasa-pin-cutover")), /zmieniły się od wykonania kopii/);
+await db.exec("rollback");
+assert.equal(await q("select kasa_pin_ready() as result"),false);
+await db.exec("update stores set name='Syntetyczny' where id='shop'");
+await db.exec(sql("kasa-pin-cutover"));
 assert.equal(await q("select kasa_pin_ready() as result"), true);
+await db.exec("set role authenticated");
+await assert.rejects(db.exec("select name from public.staff"), /permission denied/);
+await db.exec("reset role");
+await db.exec("set role service_role");
+await db.exec("select id,name from public.staff; select id,points from public.customers");
+await db.exec("reset role");
 assert.equal(await q("select kasa_pin_issue('owner-session','other-owner',$1,true) as result", [pin]), false);
 assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result", [pin]), true);
 assert.equal(await q("select kasa_pin_login('seller','other',$1,'wrong-shop') as result", [pin]), "denied");

@@ -2,9 +2,9 @@ import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 const db = new PGlite();
-await db.exec(
-  'create role anon;create role authenticated;create role service_role bypassrls;create table bank_records(id text primary key,data jsonb,updated_at timestamptz default now());grant all on bank_records to anon,authenticated;insert into bank_records values(\'demo\',\'{"accounts":[{"balance":1234}],"txs":[{}],"kasaLinks":[{}]}\',now())',
-);
+await db.exec("create role anon;create role authenticated;create role service_role bypassrls");
+await db.exec(fs.readFileSync("supabase/schema.sql","utf8").split("insert into admins")[0]);
+await db.exec("create table bank_records(id text primary key,data jsonb,updated_at timestamptz default now()); grant all on bank_records to anon,authenticated; insert into bank_records values('demo','{}',now())");
 // Legacy-shaped payload with identifiers, money, payment history, loans and links.
 await db.query("update bank_records set data=$1 where id='demo'",[JSON.stringify({
   version:1,accounts:[{id:"old-account",balance:1234}],txs:[{id:"old-tx",amount:-12}],
