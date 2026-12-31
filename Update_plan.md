@@ -102,3 +102,75 @@
 
 ## 4. Poza zakresem
 Nie implementować teraz skarbonek, pełnego opóźnionego księgowania kart, kart jednorazowych, debetu/karty kredytowej, automatycznych wypłat pracowników, dodatkowego panelu właściciela sklepu ani fizycznego czytnika. Nie dodawać powiadomień systemowych, SMS, e-mail lub integracji z realnymi instytucjami. Są to osobne decyzje przyszłych aktualizacji.
+
+
+## 5. Szczegółowa specyfikacja wykonawcza — zachowania, stany i przypadki brzegowe
+
+Poniższe wartości są proponowanymi domyślnymi regułami symulatora, nie dodatkowymi uzgodnionymi opłatami ani usługami. Rozwiązanie powinno zachować ustalenia właściciela z sekcji 1. Jeżeli wybór zmienia już istniejące salda, model działania albo wymagania, przed implementacją uzgodnić konkretną zmianę.
+
+### Wspólny silnik czasu i księgowań
+- Jeden serwerowy czas symulacji: odczyt znacznika czasu, tempo zegara, zmiana daty. Wyznacza dzienny limit, okres taryfy, raport dzienny, ważność kodów, zdarzenia powiadomień. Strefa bankowego kalendarza Europe/Warsaw. Po przeskoczeniu kilku dni rozliczać każdy należny okres raz; bez pętli generującej te same opłaty w każdym renderze. Nie cofać skutków operacji po cofnięciu daty: ostrzeżenie i rozdzielenie okresu rozliczonego od symulowanej daty.
+- Wszystkie wartości zapisywać jako dokładne kwoty w najmniejszych jednostkach (PLN/EUR/USD/GBP: 2 miejsca dziesiętne); dla kursów używać reprezentacji dziesiętnej lub wymiernej z jasno przetestowanym zaokrągleniem. Nie obliczać pieniędzy na surowych float bez kontrolowanego zaokrąglania. Kwota wejściowa dodatnia i skończona, brak opłat ujemnych, weryfikacja waluty, salda oraz uprawnienia. Historyczna transakcja nie może zostać przeliczona wg nowych kursów/opłat.
+- Każde zlecenie zapisu ma unikalne ID, typ, żądaną kwotę, aktora, rachunki źródłowy/docelowy, czas, powiązanie ze źródłem (umowa, paragon, sprawa), status; idempotencja na poziomie serwera. Przetwarzanie: walidacja → weryfikacja uprawnień → atomowa zmiana sald i zapis księgowań/zdarzeń → wynik. Ponowienie tego samego ID i payloadu zwraca wynik poprzedni; to samo ID z inną treścią odrzucać. Błąd nie powoduje częściowego zapisu.
+- Dla zleceń cyklicznych i raportów klucz deterministyczny z identyfikatora obiektu oraz okresu (np. konto + typ opłaty + miesiąc). Wymiana kursu, taryfy, zasada promocji lub wersja oferty nie zmienia wpisów historycznych. Przy konflikcie współbieżności klient odświeża stan i może świadomie ponowić tę samą operację, nigdy nie zapisuje lokalnej kopii jako całej bazy.
+- Stany wspólnych żądań: przyjęte, zrealizowane, odrzucone (z powodem), oczekujące na zatwierdzenie tylko w odpowiednich procesach, anulowane przed zaksięgowaniem. Księgowań nie usuwamy ani nie poprawiamy przez edycję kwot; korekty to odrębne wpisy kompensujące.
+
+### UP-02 — szczegółowy przebieg kantoru
+1. W menu klienta „Konta” → „Dodaj konto walutowe”, wybór EUR/USD/GBP, wygenerowanie numeru wewnętrznego, saldo 0. Klient nie może utworzyć rachunku innej osoby. Domyślnie jeden rachunek klienta danej waluty, dodatkowe rachunki tylko jeśli świadomie wspierane.
+2. Kursy zmieniają się automatycznie przy przejściu dnia bankowego. Estetyczny widok tabeli z czasem aktualizacji i historią; deterministyczny kurs z ziarna symulacji oraz daty bankowej, ruch ograniczony do sensownego przedziału. Kurs kupna/sprzedaży/spread jawny; zamiast arbitralnego mechanizmu „realnego rynku” przyjęta jest symulacja bez API, a stabilność kursu w tym samym dniu jest wymagana.
+3. Formularz: z rachunku / na rachunek, kwota sprzedawana, kwota otrzymywana, kurs, prowizja, saldo po wymianie. Potwierdzenie odnosi się do wersji kursu; jeśli kurs zmienił się pomiędzy podglądem i zatwierdzeniem, przed ponownym potwierdzeniem wyświetlić nowy podgląd. Wymiana tylko między rachunkami danego klienta i przez symulowany rachunek banku w odpowiedniej walucie.
+4. Historia: dwie powiązane strony wymiany z identyfikatorem, kwotą, walutą, kursem i opłatą. Odrzucić nadwyżkę, rachunek tej samej waluty, zamknięty rachunek lub niedozwoloną walutę. Wykonać deterministyczny test tego samego dnia przy dwóch sesjach i test po zmianie zegara.
+
+### UP-03 — wyciągi/druk
+- „Historia” → zakres dat/rachunek → „Wyciąg PDF”; ustawienia wydruku A4 albo generowanie PDF lokalną bezpłatną biblioteką. Filtr włącznie od początku dnia do końca dnia bankowego, saldo otwarcia to saldo przed pierwszym zdarzeniem zakresu, zamknięcia po ostatnim zdarzeniu. Przy braku operacji oba salda takie same. Chronologiczna lista, sumy transakcji po walucie, paginacja bez uciętych wierszy.
+- „Szczegóły transakcji” → „Pobierz potwierdzenie”, status, kwota, data, strony symulowanego przelewu, tytuł, ID, ewentualna prowizja. Przelew odrzucony nie dostaje potwierdzenia wykonania. Nie dołączać niepotrzebnych danych. PDF ma działać na telefonie i desktopie, bez zapisywania do serwera publicznych plików z danymi.
+
+### UP-04 — kategorie, budżety i wykresy
+- Widok „Finanse”: domyślny miesiąc bankowy, selektor rachunku/waluty/okresu. Wydatki wg kategorii w wykresie kołowym lub słupkowym i lista kwot; trend dzienny; porównanie dwóch okresów. Kategorie zdefiniowane przez system oraz prywatne kategorie klienta. Edytowana kategoria transakcji jest metadanym, nie edycją zapisu finansowego.
+- Budżet miesięczny per kategoria i waluta: kwota planu, faktyczne wydatki, pozostało/przekroczono. Powiadomienie przy przekroczeniu budżetu; brak kilkunastu alertów o tym samym zdarzeniu. Przelewy między własnymi rachunkami i wymiana walut rozdzielone od wydatków; zwrot może obniżyć sumę kategorii w widoku, z widoczną metodą przypisania okresu.
+- W przypadku braku danych pokaż stan pusty, a nie fikcyjny wykres. Raport nie musi korzystać z płatnych bibliotek czy usług.
+
+### UP-05 — szablony/QR
+- „Przelew” → „Zapisani odbiorcy” → wybór, edycja nazwy, oznaczenie gwiazdką i usuwanie z listy (nie z historii). Przy tworzeniu szablonu oznaczyć, czy zapisuje również kwotę/tytuł. Nie tworzyć dwóch identycznych wpisów bez wyraźnej decyzji.
+- QR zawiera format wersjonowany z numerem rachunku, walutą i opcjonalnie kwotą/tytułem z limitem długości. Odczyt aparatem lub z obrazu/importu, walidacja formatu; wyświetlić pełny podgląd i potwierdzenie. QR nie zawiera PIN-u, tokenu sesji ani prywatnych danych logowania; skan nie jest autoryzacją. Brak kamery → ręczne wpisanie danych.
+
+### UP-06 — powiadomienia
+- Model: ID zdarzenia + ID odbiorcy, tytuł, skrót, rodzaj/severity, referencja do obiektu, data bankowa, przeczytane. Licznik liczony z faktycznie zapisanych nieprzeczytanych wpisów użytkownika. Powiadomienie jest wyłącznie w aplikacji, serwerowy odczyt synchronizuje się po odświeżeniu albo lekkim pollingiem/realtime z kontrolą własności.
+- Dzwoneczek w stałym nagłówku; liczba jako badge (99+ po przekroczeniu 99), przy nowej pozycji wyróżnienie kolorem oraz tekst „Nowe”. Panel rozwijany na desktopie, pełny widok na telefonie. Kliknięcie może przenieść do odpowiedniej transakcji/sprawy, jeśli nadal jest dostępna; oznacza pojedynczy wpis jako przeczytany. „Oznacz wszystkie” dotyczy tylko mojego konta. Odczyt listy nie zmienia salda ani nie wykonuje operacji.
+
+### UP-07 — limity karty
+- Karta posiada niezależne limity (PLN lub w walucie rachunku, jasno oznaczone), flagi POS/online/zagranica/ATM oraz stan aktywna, zamrożona, zablokowana. W interfejsie osoby uprawnionej osobne przełączniki i czytelna pozostała dostępna kwota. Odróżnić tymczasowe zamrożenie od blokady administracyjnej.
+- Zatwierdzanie płatności i operacji ATM: sprawdzenie stanu, PIN-u zgodnie z mechaniką, rodzaju, limitu pojedynczego/dziennego, dostępnego salda, stanu gotówki. Odrzucony request nie zużywa limitu ani nie zmienia salda. Nie odblokowywać karty administracyjnie zablokowanej przez sam klientowski przełącznik.
+- Przy braku wiarygodnego oznaczenia kanału w starym terminalu dodać jawny typ POS dla wywołań kasy, ATM dla bankomatu. Pozostałe kanały jako przyszła rozszerzalna mechanika symulatora, nie prawdziwa autoryzacja zakupów internetowych.
+
+### UP-09 i UP-14 — obsługa oraz decyzje
+- Reklamacje: złożenie → w analizie (przypisanie pracownika) → oczekuje na decyzję (rekomendacja) → zaakceptowana/odrzucona; jeśli zaakceptowana i wymaga zwrotu, osobny status wykonania zwrotu. Powody i notatki z różnych poziomów widoczności. Klient zgłasza tylko własną transakcję, pracownik nie przyznaje sam środków, menedżer nie może zatwierdzić drugi raz. Dopuszczalny częściowy zwrot z kontrolą łącznej zwróconej kwoty. Historia finansowa i audyt zachowują oba wpisy.
+- Kolejka obsługi: nowa → przypisana → w toku → oczekuje na klienta/menedżera → rozwiązana/anulowana. Każda zmiana stanu tworzy zdarzenie z czasem bankowym i wykonawcą, klient widzi własny status, a pracownik może przejęć sprawę tylko w granicach roli. Menedżer filtruje nieprzypisane, opóźnione, otwarte i zakończone. Nieobecny pracownik nie blokuje zgłoszenia na stałe; menedżer może przypisać ponownie. Zgłoszenie bez finansowego zlecenia nie daje dostępu do rachunku klienta.
+
+### UP-10 i UP-17 — oferta, taryfy, okresy
+- Model oferty: ID, typ produktu, nazwa, opis, waluta, stan szkic/aktywna/wycofana, data od, wersja. Taryfa: typ opłaty, sposób (stała/procent, ewentualnie granica), waluta, częstotliwość, próg i okres obowiązywania. Wartości zawsze walidowane i jasne w podglądzie. Procent z kontrolowanym zakresem oraz to samo zaokrąglenie na UI i serwerze.
+- Menedżer zapisuje szkic, przegląda symulowany przykład, aktywuje. Historia wersji dostępna. Wyłączenie ukrywa produkt z nowych wniosków, nie usuwa aktywnych umów i wartości historycznych. Wniosek lub umowa zapisuje wersję produktu i ustalone oprocentowanie; nowa wersja nie przelicza już zawartej umowy.
+- Opłaty cykliczne domyślnie na koniec okresu bankowego z idempotencją. Opłaty za operację natychmiast wraz z operacją. Brak środków: informacja o niepobraniu opłaty, bez wymuszenia debetu. Żadna opłata dodatnia nie zostanie automatycznie aktywowana bez ustawienia menedżera.
+
+### UP-11 i UP-13 — ruch gotówki
+- Urządzenia/oddziały: identyfikator, nazwa, stan aktywny/nieczynny, stan gotówki w PLN. Osobna kasa kasjera, sejf i każde ATM. Saldo bankowe klienta to zobowiązanie banku, gotówka w oddziale to fizyczna gotówka w symulacji; nie mieszać tych pól.
+- ATM po zweryfikowaniu karty pokazuje akcje, kwotę i potwierdzenie. Wypłata: rachunek klienta obciążony kwotą (+ ewentualna jawna opłata), gotówka urządzenia pomniejszona o kwotę gotówki; wpłata odwrotnie. Odmowa jeśli urządzenie nieczynne, limit przekroczony, karta nieaktywna, brak gotówki lub salda, zły PIN. Po zakończeniu czyścić sesję ATM. Nie pokazywać klientowi całego stanu urządzenia czy danych innych kart.
+- Kasjer otwiera zmianę z zadeklarowaną/ewidencyjną gotówką, operacje przypisane do jego aktywnej kasy. Zasilenie ATM lub kasy: ubytek jednego zasobu, przyrost drugiego. Zamknięcie: obliczone saldo, zadeklarowany stan, różnica, notatka, decyzja menedżera; różnica nie jest automatycznie korygowana bez uzgodnienia. Nie umożliwiać ukrycia niedoboru przez usunięcie operacji.
+- Przeprowadzić test dwóch wypłat przekraczających łączny zapas: najwyżej jedna zgodna z dostępnością, żadna część operacji przegranej nie zostaje zaksięgowana.
+
+### UP-15 — audyt i poufność
+- Rejestrować utworzenie i zmianę konta/karty/limitu/produktu/taryfy, logowanie i odmowę (bez sekretów), działania gotówkowe, wnioski, decyzje, reklamacje, przelewy, zmiany zegara, eksporty oraz zmianę przypisania ról. Czas bankowy i realny techniczny, identyfikator sesji/aktora i sprawy, stare/nowe niesensytywne wartości, wynik. Tylko dopisywanie przez serwer; użytkownik ani pracownik nie ma API do modyfikacji logów.
+- Panel menedżera: filtr dat, aktora, typu i wyniku, szczegóły zdarzenia z odnośnikiem do sprawy, bez dostępu do prywatnych sekretów. Ostrzeżenie w przypadku błędnej autoryzacji lub nietypowego zdarzenia, bez obiecywania rzeczywistych zabezpieczeń instytucji finansowej.
+
+### UP-16 — uzgodnienie liczb
+- Panel menedżera wyświetla „Stan na” z czasem bankowym oraz zakres okresu, przełączane rachunki/oddziały, tabelę i wykresy. Dla każdej wartości podać definicję: depozyty klientów = ich należne salda, lokaty = kapitał z naliczonymi odsetkami zgodnie z modelem, saldo kredytów = pozostały kapitał, odsetki przychodowe i kosztowe oddzielnie. Prowizje/opłaty netto po korektach, nie cała wartość transakcji; wynik za okres = rzeczywiście ujęte przychody minus koszty, osobno przepływy gotówkowe.
+- Raport nie zmienia księgi; można odtworzyć wynik z historii oraz porównać identyczne czasy na różnych sesjach. Przeliczenia walutowe tylko według jawnie wskazanej migawki kursów, bez podwójnego sumowania.
+- Eksport raportu i szczegóły ograniczone do roli; brak danych klientów niepotrzebnych do zestawienia.
+
+### UP-18 i UP-19 — przepływ z kasą
+- Widok wypłat właściciela/menedżera: obecnie dostępne saldo firmowe w PLN, czas aktualizacji i suma wybranych wypłat. Jeśli suma przekracza saldo, pokaż ostrzeżenie i zachowaj obowiązujące zasady częściowej/nieudanej wypłaty; nie zmieniać algorytmu płac ani nie dodawać harmonogramu.
+- Płatność bankową kartą z kasy: przed potwierdzeniem bank wylicza opłatę sprzedawcy z taryfy; kasie zwraca wynik, ID transakcji i kwoty. Klient płaci tę samą cenę brutto paragonu, sklep otrzymuje netto natychmiast. Prowizja 0 do świadomego włączenia. Zakup z identycznym ID paragonu/zlecenia nie księguje ponownie; błąd lub odrzucenie nie powoduje zapłaconego paragonu.
+- Wieczorny raport na koniec dnia bankowego: per sklep dzień + numer raportu, lista powiązanych paragonów i zwrotów z banku, brutto, prowizja, netto, status zestawienia. Brak sprzedaży daje raport zerowy albo jawny „brak operacji”. Raport nie przelewa pieniędzy ponownie; ponowienie generatora nie duplikuje zestawienia. Zwroty wyświetlać z osobną pozycją, bez podwójnej korekty. Reguła zwrotu prowizji: proponowana proporcjonalna korekta zgodnie z oryginalną taryfą, do uzgodnienia przed włączeniem faktycznych niezerowych prowizji.
+
+## 6. Przekazywanie pracy kolejnym modelom
+Każdy etap zaczyna od najnowszego zdalnego commit SHA, sprawdza istniejący kod i aktualny stan testów. Tworzy krótką checklistę konkretnych plików, modeli danych i testów; implementuje jedną spójną grupę funkcji, commit/push i odnotowuje dokładnie ukończone/otwarte elementy. W szczególności nie rozpoczyna rozszerzeń przed ukończeniem migrowania bez utraty danych z bieżącego zadania. Nie wykonuje niezależnych równoczesnych commitów w jednej gałęzi. Nie uruchamia zbędnych pełnych testów dla samych zmian dokumentacji. W razie ograniczenia budżetu, najpierw typecheck/build i ukierunkowane testy kodu; minimalne testy bezpieczeństwa, poprawności księgowej i zachowania danych pozostają obowiązkowe przed wdrożeniem.
