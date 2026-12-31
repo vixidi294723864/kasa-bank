@@ -14,6 +14,12 @@ type Summary={
   reports:{id:string;closedAt:string;status?:string;revision?:string;hours?:ReportHours[]}[];
   rows:(PeriodPayBreakdown&{id:string;name:string;rate:number})[];
 };
+type PayoutItem={staffId:string;name:string;amount:number};
+type PayoutQuote={label:string;items:PayoutItem[];revision:string};
+type PayoutBatch={
+  id:string;period:string;items:PayoutItem[];
+  result:{orderId:string;items:{staffId:string;amount:number;status:string}[]}|null;
+};
 const STATUS:Record<string,string>={draft:"Szkic",submitted:"Oddany",approved:"Zatwierdzony",rejected:"Odrzucony"};
 export default function Payroll(){
   const [period,setPeriod]=useState<PayPeriodKind>("currentMonth");
@@ -25,6 +31,8 @@ export default function Payroll(){
   const [rates,setRates]=useState({seller:"",manager:""});
   const [entry,setEntry]=useState({staff:"",name:"",amount:"",kind:"bonus"});
   const entryAttempt=useRef<{payload:string;operation:string}|null>(null);
+  const [payoutQuote,setPayoutQuote]=useState<PayoutQuote|null>(null);
+  const [batch,setBatch]=useState<PayoutBatch|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   async function refresh(){
@@ -32,6 +40,7 @@ export default function Payroll(){
     setData(next);
     if(next.roleRates)setRates({seller:fmtPlnPlain(next.roleRates.seller),manager:fmtPlnPlain(next.roleRates.manager)});
     setAdjustments({});
+    setPayoutQuote(null);
   }
   async function run(fn:()=>Promise<void>){
     setBusy(true);setError("");
@@ -53,6 +62,36 @@ export default function Payroll(){
       <ul className="divide-y">{data.rows.map(row=><li className="py-2" key={row.id}>
         {row.name} · {row.regularHours} h + {row.overtimeHours} h nadgodzin · {fmtPln(row.rate)}/h · <b>{fmtPln(row.total)}</b>
       </li>)}</ul>
+      <details className="space-y-2">
+        <summary className="cursor-pointer font-semibold">Wypłaty BankSawrk</summary>
+        <Btn disabled={busy} onClick={()=>void run(async()=>{
+          const current=await pinRequest<{batch:PayoutBatch|null}>("pay",{action:"payout-open"});
+          setBatch(current.batch);
+          setPayoutQuote(null);
+          if(!current.batch)setPayoutQuote(await pinRequest<PayoutQuote>("pay",{action:"payout-quote",period,from,to}));
+        })}>Sprawdź oczekującą paczkę i oblicz wypłaty</Btn>
+        {payoutQuote&&<div>
+          <p>{payoutQuote.label}</p>
+          {!payoutQuote.items.length&&<p>Brak nierozliczonych kwot.</p>}
+          {payoutQuote.items.map(row=><p key={row.staffId}>{row.name} · {fmtPln(row.amount)}</p>)}
+          {!!payoutQuote.items.length&&<Btn disabled={busy} onClick={()=>void run(async()=>{
+            const result=await pinRequest<{batch:PayoutBatch|null}>("pay",{action:"payout-reserve",period,from,to,revision:payoutQuote.revision});
+            setBatch(result.batch);setPayoutQuote(null);
+          })}>Zarezerwuj paczkę wypłat</Btn>}
+        </div>}
+        {batch&&<div>
+          <p>{batch.period} · {batch.result?.orderId??batch.id}</p>
+          {batch.items.map(row=><p key={row.staffId}>
+            {row.name} · {fmtPln(row.amount)} {batch.result?.items.find(item=>item.staffId===row.staffId)?.status==="paid"?"· wypłacono":
+              batch.result?"· niewypłacone":"· oczekuje"}
+          </p>)}
+          {!batch.result&&<Btn disabled={busy} onClick={()=>void run(async()=>{
+            const result=await pinRequest<{batch:PayoutBatch|null}>("pay",{action:"payout-send",id:batch.id});
+            setBatch(result.batch);
+            if(!result.batch?.result)setError("Wynik oczekuje na potwierdzenie. Ponów wysłanie tej samej paczki.");
+          })}>Wyślij lub uzgodnij tę paczkę</Btn>}
+        </div>}
+      </details>
       {data.role==="owner"&&data.roleRates&&<details className="space-y-2">
         <summary className="cursor-pointer font-semibold">Stawki, premie, dodatki i kary</summary>
         {(["seller","manager"] as const).map(role=><Field key={role} label={role==="seller"?"Stawka kasjera (zł/h)":"Stawka menedżera (zł/h)"}>

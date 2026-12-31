@@ -99,3 +99,9 @@ Przy utracie odpowiedzi odświeżenie może dokończyć paragon na podstawie sta
 ### Korekty ewidencji i płac
 
 Zaktualizuj `kasa-pin-pay.sql` na stagingu. Raporty w szkicu lub po odrzuceniu przyjmują korektę godzin zwykłych i nadgodzin istniejących wierszy. Zmiana wymaga zgodnej wersji raportu i ponownego oddania go do decyzji właściciela. Właściciel ma edycję stawek obu ról oraz premii, dodatków i kar. Wycofane korekty trafiają do prywatnego archiwum zamiast znikać bez śladu. Menedżer nadal otrzymuje tylko dozwolone sumy płacowe bez listy korekt.
+
+### Zlecenia wypłat BankSawrk
+
+Zastosuj `kasa-pin-payout.sql` i uruchom nową wersję banku. Uzgodnij historyczne wypłaty poza aplikacją przed ustawieniem `kasa_private.payout_cutovers.payroll_after` dla sklepu. Wpisu dokonuje właściciel bazy. Stare zlecenia z etykietą okresu mogą nie wyznaczać konkretnych dni. Granica musi wypadać po wszystkich rozliczonych źródłach. Ewentualne starsze zaległości trzeba uzgodnić oddzielnie. Przy braku potwierdzonej daty pozostaw tabelę pustą. Dostęp do pozostałych funkcji kasy działa niezależnie od tej decyzji.
+
+Kasa oblicza i pokazuje paczkę z raportów i korekt z zachowaniem widoczności płac dla właściciela i pracującego menedżera. Potwierdzenie rezerwuje źródła i zamraża kwoty w bazie. W razie awarii wróć do oczekującej paczki i użyj przycisku wysłania lub uzgodnienia tej samej paczki. Bank wykonuje ją najwyżej raz. Źródła pozycji opłaconych pozostają rozliczone również dla nakładających się zakresów. Źródła pozycji niewypłaconych wracają do bieżących obliczeń. Kwoty sprzed granicy pozostają w historii, a późniejsze korekty dotyczące już rozliczonych godzin wymagają osobnej korekty płac.

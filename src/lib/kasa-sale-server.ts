@@ -1,4 +1,5 @@
 import "server-only";
+import { kasaBankEndpoint } from "./kasa-bank-server";
 import { createHash } from "node:crypto";
 import { kasaDb, rpc, KasaStorageError } from "./kasa-pin-server";
 import { workFromSnapshot, type WorkSnapshot } from "./kasa-work-server";
@@ -173,29 +174,13 @@ function checkoutResult(entry: Checkout | null) {
   return { checkout: { operation, status, amount, receipt: receipt ? receiptFromRow(receipt) : null } };
 }
 
-function checkoutEndpoint() {
-  const key = process.env.BANK_API_KEY ?? "";
-  let url: URL;
-  try {
-    url = new URL(process.env.BANK_APP_URL ?? "");
-  } catch {
-    throw new SaleDenied("BankSawrk jest niedostępny w tym środowisku.");
-  }
-  if (key.length < 32 || url.username || url.password ||
-    (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
-    (process.env.VERCEL_ENV === "preview" && url.hostname === "banksawrk.vercel.app")) {
-    throw new SaleDenied("BankSawrk jest niedostępny w tym środowisku.");
-  }
-  return { url: new URL("/api/kasa/checkout", url), key };
-}
-
 export async function bankCheckout(token: string, body: Record<string, unknown>) {
   const { action, operation } = body;
   if (action === "checkout-open") return checkoutResult(await checkoutRead(token, null));
   valid(operationId(operation), "Brak identyfikatora operacji.");
 
   if (action === "checkout-reserve") {
-    checkoutEndpoint();
+    kasaBankEndpoint("checkout");
     const customer = body.customerId ?? null;
     valid(customer === null || id(customer), "Nieprawidłowy klient.");
     const snapshot = await read(token, customer);
@@ -233,7 +218,7 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     valid(typeof pin === "string" && (method === "code" || entry.amount >= 5000 ? /^\d{4}$/.test(pin) : /^\d{0,4}$/.test(pin)), "Podaj PIN klienta z banku.");
     credentials = method === "code" ? { method, code, pin } : { method, cardNumber, barcode, pin };
   }
-  const { url, key } = checkoutEndpoint();
+  const { url, key } = kasaBankEndpoint("checkout");
   let outcome: Checkout["status"];
   try {
     const response = await fetch(url, {

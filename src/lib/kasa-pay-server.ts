@@ -11,7 +11,7 @@ import {workFromSnapshot,type WorkSnapshot} from "./kasa-work-server";
 
 export class PayDenied extends Error {}
 export class PayConflict extends Error {}
-type PaySnapshot={work:WorkSnapshot;shifts:Record<string,unknown>[];staff:Pick<Staff,"id"|"role"|"name">[];bonuses:Record<string,number>;entries:{id:string;staff_id:string;name:string;amount:number;kind:string}[]|null};
+export type PaySnapshot={work:WorkSnapshot;shifts:Record<string,unknown>[];staff:Pick<Staff,"id"|"role"|"name">[];bonuses:Record<string,number>;entries:{id:string;staff_id:string;name:string;amount:number;kind:string}[]|null};
 export async function readyToReply(token:string){
   const snapshot=await rpc<PaySnapshot|null>("kasa_pin_reports",{p_token:token});
   if(!snapshot?.work || (snapshot.work.role==="manager"&&!(await workFromSnapshot(token,snapshot.work).status()).maySell)){

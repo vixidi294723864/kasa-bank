@@ -103,11 +103,7 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
       {!scanner && profile.person.role!=="viewer" && <Overtime />}
       {scanner && profile.person.role !== "viewer" && <SecureScanner />}
       {error && <Alert tone="error">{error}</Alert>}
-      <Alert tone="info">
-        {scanner
-          ? "Sesja PIN działa. Skaner wymaga aktywnego parowania z kasą."
-          : "Zlecanie wypłat oczekuje na połączenie serwerowe."}
-      </Alert>
+      {scanner&&<Alert tone="info">Sesja PIN działa. Skaner wymaga aktywnego parowania z kasą.</Alert>}
     </main>
   );
 }

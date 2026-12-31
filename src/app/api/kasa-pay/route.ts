@@ -1,3 +1,4 @@
+import {payout} from "@/lib/kasa-payout-server";
 import {NextRequest,NextResponse} from "next/server";
 import {editPay, readyToReply, payroll, reportOperation, PayConflict, PayDenied} from "@/lib/kasa-pay-server";
 import {requestAllowed,sessionHash,useOnePin,KasaStorageError} from "@/lib/kasa-pin-server";
@@ -11,6 +12,8 @@ export async function POST(req:NextRequest){
  try{
    const body=await req.json();
    const state=await readyToReply(token);
+   if(["payout-open","payout-quote","payout-reserve","payout-send"].includes(body?.action))
+     return reply(await payout(token,state,body));
    if(body?.action==="summary")return reply(payroll(state,body));
    if(["submit","approve","reject"].includes(body?.action)){
      await reportOperation(token,state,body);

@@ -164,6 +164,60 @@ async function checkout(id: string, body: Record<string, unknown>) {
   }
 }
 
+async function payoutBatch(id: string, body: Record<string, unknown>) {
+  const period = body.period;
+  const rows = body.items;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ||
+      typeof period !== "string" || period.length > 95 || !Array.isArray(rows) || rows.length < 1 || rows.length > 100) {
+    return NextResponse.json({ok:false,error:"Nieprawidłowa paczka wypłat."},{status:400});
+  }
+  const items: {staffId:string;name:string;amount:number}[] = [];
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row.staffId !== "string" || !row.staffId || row.staffId.length > 120 ||
+        typeof row.name !== "string" || !row.name || row.name.length > 80 ||
+        !Number.isSafeInteger(row.amount) || row.amount <= 0 || row.amount > 100_000_000 || ids.has(row.staffId)) {
+      return NextResponse.json({ok:false,error:"Nieprawidłowa pozycja wypłaty."},{status:400});
+    }
+    ids.add(row.staffId);
+    items.push({staffId:row.staffId,name:row.name,amount:row.amount});
+  }
+  try {
+    const storeId = process.env.BANK_STORE_ID;
+    if (!storeId || body.storeId !== storeId) throw new Forbidden();
+    const snapshot = await loadBankState();
+    if (!snapshot) throw new Error();
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    const shops = state.accounts.filter(account => account.ownerType === "store");
+    if (shops.length !== 1 || shops[0].ownerId !== storeId) throw new Forbidden();
+    const previous = state.payoutOrders.find(order => order.kasaBatchId === id);
+    if (previous && (previous.period !== period || previous.items.length !== items.length ||
+      items.some((item,index) => item.staffId !== previous.items[index].staffId ||
+        item.amount !== previous.items[index].amount || item.name !== previous.items[index].name))) throw new Forbidden();
+    let order = previous;
+    if (!order) {
+      await sync(state);
+      for (const it of items) {
+        const link = state.kasaLinks.find(row => row.staffId === it.staffId);
+        if (link && link.storeId !== storeId) throw new Forbidden();
+      }
+      runAutomation(state);
+      order = payKasaPayouts(state,{period,items},bankNow(state));
+      order.kasaBatchId = id;
+      await saveBankState(state,snapshot.updated_at);
+    }
+    return NextResponse.json({
+      ok:true,id,orderId:order.id,
+      items:order.items.map(({staffId,amount,status})=>({staffId,amount,status})),
+    },{headers:{"Cache-Control":"no-store"}});
+  } catch (error) {
+    return NextResponse.json({ok:false,error:"Sprawdź stan paczki wypłat."},{
+      status:error instanceof Forbidden ? 403 : error instanceof BankWriteConflict ? 409 : 503,
+    });
+  }
+}
+
 export async function GET(req: NextRequest, ctx: { params: Promise<{ action: string }> }) {
   const { action } = await ctx.params;
   if (action === "ping") {
@@ -199,6 +253,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   if (!/^[a-f0-9-]{36}$/i.test(operation.id))
     return NextResponse.json({ ok: false, error: "Brak identyfikatora operacji." }, { status: 400 });
   if (action === "checkout") return checkout(operation.id.toLowerCase(), body);
+  if (action === "payout-batch") return payoutBatch(operation.id.toLowerCase(), body);
   if (action === "pay") {
     const amount = Math.round(Number(body.amount));
     return withState((s, now) => pay(s, body, amount, now), operation);

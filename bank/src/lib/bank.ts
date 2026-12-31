@@ -240,6 +240,7 @@ export interface PayoutItem {
 }
 
 export interface PayoutOrder {
+  kasaBatchId?: string;
   id: string;
   source: "kasa";
   createdAt: string;

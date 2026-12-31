@@ -9,7 +9,7 @@ await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into 
 await db.exec(
   "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy'),('m','s','Manager','manager','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron","kasa-pin-bank-checkout"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron","kasa-pin-bank-checkout","kasa-pin-payout"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
 await db.exec(`
   insert into categories(id,store_id,name) values ('food','s','Żywność');
@@ -26,7 +26,7 @@ const state = {
   version: 2, seq: 1000, clients: [{ id: "buyer", name: "Test Buyer", email: "buyer@example.invalid", pin: "", password: "", phone: "" }], staff: [],
   accounts: [
     { id: "buyer-account", ownerType: "client", ownerId: "buyer", balance: 10000, name: "Kupujący", number: "test", status: "active", kind: "checking" },
-    { id: "shop-account", ownerType: "store", ownerId: "s", balance: 0, name: "Sklep", number: "test-shop", status: "active", kind: "business" },
+    { id: "shop-account", ownerType: "store", ownerId: "s", balance: 100000, name: "Sklep", number: "test-shop", status: "active", kind: "business" },
   ],
   cards: [{ accountId: "buyer-account", clientId: "buyer", number, pin: "pin1:synthetic", active: true, limitSingle: 4999, limitDaily: 9999 }],
   clock: { at: stamp, realAt: stamp, speed: 0 },
@@ -36,6 +36,7 @@ const state = {
 await db.query("insert into bank_records(id,data,updated_at) values('demo',$1,$2)", [state, stamp]);
 let dropBankResponse = false;
 let failReceipt = false;
+let dropPayoutResponse = false;
 let forwarded = 0;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
@@ -43,11 +44,11 @@ const server = http.createServer(async (req, res) => {
     if (req.url.startsWith("/api/kasa/")) {
       assert.equal(req.headers["x-bank-key"], process.env.BANK_API_KEY);
       forwarded++;
-      if (req.url !== "/api/kasa/checkout") return res.end('{"ok":true}');
+      if (!["/api/kasa/checkout","/api/kasa/payout-batch"].includes(req.url)) return res.end('{"ok":true}');
       const chunks = [];
       for await (const data of req) chunks.push(data);
       const body = Buffer.concat(chunks);
-      const out = await fetch("http://127.0.0.1:4312/api/kasa/checkout", {
+      const out = await fetch("http://127.0.0.1:4312"+req.url, {
         method: "POST", body,
         headers: {"Content-Type":"application/json","x-bank-key":req.headers["x-bank-key"],"idempotency-key":req.headers["idempotency-key"]},
       });
@@ -55,6 +56,10 @@ const server = http.createServer(async (req, res) => {
       if (out.status >= 500) console.error("Synthetic bank request failed", JSON.parse(body).command, out.status);
       if (dropBankResponse && JSON.parse(body).command === "charge") {
         dropBankResponse = false;
+        return res.destroy();
+      }
+      if (req.url.endsWith("/payout-batch") && dropPayoutResponse) {
+        dropPayoutResponse=false;
         return res.destroy();
       }
       res.statusCode = out.status;
@@ -96,7 +101,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|pay_edit|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|pay_edit|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish|payout_sources|payout_read|payout_reserve|payout_finish)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -342,7 +347,26 @@ try {
   const manager=managerResponse.headers.get("set-cookie").split(";")[0];
   assert.equal((await pay({action:"summary"},manager)).status,403);
   assert.ok(summary.rows.every(r=>Number.isFinite(r.total)));
-  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, BankSawrk z utratą odpowiedzi i awarią zapisu, zwrot, skaner, raporty, płace, nadgodziny i import katalogu, cron, CSRF i blokada banku");
+  assert.equal((await pay({action:"payout-quote",period:"all"})).status,403);
+  await db.exec("insert into kasa_private.payout_cutovers(store_id,payroll_after) values('s',now()-interval '1 day')");
+  assert.equal((await pay({action:"payout-quote",period:"all"},sellerAgain)).status,403);
+  const payoutQuote=await(await pay({action:"payout-quote",period:"all"})).json();
+  assert.ok(payoutQuote.items?.length>0,JSON.stringify(payoutQuote));
+  assert.equal(payoutQuote.items.find(row=>row.staffId==="p").amount,sellerPay.total);
+  const reserve={action:"payout-reserve",period:"all",revision:payoutQuote.revision};
+  const payoutBatch=(await(await pay(reserve)).json()).batch;
+  assert.ok(payoutBatch?.id);
+  assert.ok([400,409].includes((await pay(reserve)).status));
+  const payoutSend={action:"payout-send",id:payoutBatch.id,items:[{staffId:"p",amount:1}]};
+  dropPayoutResponse=true;
+  assert.equal((await(await pay(payoutSend)).json()).batch.result,null);
+  const settled=(await(await pay(payoutSend)).json()).batch;
+  assert.equal(settled.result.items.find(row=>row.staffId==="p").status,"paid");
+  const bankPaid=(await db.query("select data from bank_records")).rows[0].data;
+  assert.equal(bankPaid.payoutOrders.filter(order=>order.kasaBatchId===payoutBatch.id).length,1);
+  assert.equal(bankPaid.txs.filter(tx=>tx.type==="salary"&&tx.accountId==="shop-account").length,1);
+  assert.equal((await(await pay({action:"payout-quote",period:"currentMonth"})).json()).items.length,0);
+  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, BankSawrk z utratą odpowiedzi i awarią zapisu, zwrot, skaner, raporty, płace i trwałe wypłaty, nadgodziny i import katalogu, cron, CSRF i blokada banku");
 } finally {
   server.close();
   await db.close();
