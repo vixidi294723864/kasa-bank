@@ -81,3 +81,18 @@ npm run build
 8. Pracownik wpisuje własne oprocentowanie kredytu; menedżer zatwierdza albo zwiększa/zmniejsza.
 9. Wcześniejsza spłata: całości, części kapitału albo wybranej raty, bez odsetek.
 10. Więcej funkcji bankowych.
+
+## Stan na 2026-12-31 15:20 (STOP – niedokończona przebudowa banku)
+
+**Zrobione i wypchnięte:** poprzednia wersja banku i integracja kasa–bank działają na produkcji (https://banksawrk.vercel.app, https://kasasklep.vercel.app). Commity: `5bdc08b`, `8301e69`, `394e223`.
+
+**W toku (tylko w repo, NIEWDROŻONE – produkcja nadal na poprzedniej wersji):** przebudowa banku wg listy Sawrka. Gotowe w kodzie:
+- `bank/src/lib/bank.ts`: nowy rdzeń – bez danych demo; zegar banku (`bankNow`, `setClockSpeed`, `advanceClock`); konta z typami (client/store/bank/tax), statusami, subkontami i limitem dziennym; karty wirtualne, limity kart; faktury, zlecenia przelewów, zlecenia stałe; rozszerzone wnioski kredytowe (dochód, zobowiązania, stan cywilny, wiek, osoby na utrzymaniu, zatrudnienie, staż, majątek, wnioskowane oprocentowanie) + ocena zdolności (`assessLoan`: DTI, % spłacalności, ryzyko, ocena A–D, rekomendacja); menedżer zatwierdza/zmienia oprocentowanie; wcześniejsza spłata całości, części kapitału albo wybranych rat bez odsetek z przeliczeniem harmonogramu; zarządzanie klientami/kontami/kartami/pracownikami banku; `syncKasaStaff` (automatyczne konta bankowe dla pracowników sklepu z kasy, właściciel sklepu widzi konto firmowe sklepu, osobne konto firmowe banku); `payKasaPayouts`, `payKasaTax`.
+- `bank/src/lib/initial.ts`: stan startowy – tylko konto administratora (login `admin`, hasło `bank123`).
+- `bank/src/lib/db.ts`: `loadKasaStaff` (czyta `staff` i `stores` z Supabase).
+- `bank/src/app/api/kasa/[action]/route.ts`: API używa zegara banku i synchronizuje pracowników sklepu.
+- `bank/src/components/ctx.ts`: nowy kontekst (konta klienta, aktywne konto, data banku).
+
+**Czego brakuje, żeby to wdrożyć na produkcję:** przepisać UI banku pod nowy rdzeń (`BankApp.tsx`, `ClientView.tsx`, `TellerView.tsx`, `ManagerView.tsx` są jeszcze stare – typy się nie zgadzają, typecheck/build banku NIE przechodził po tej przebudowie), wtedy typecheck, build, deploy banku (i kasę bez zmian), reset `bank_records` do stanu startowego (`admin`/`bank123`, bez demo). Stare `bank/src/lib/seed.ts` zostaje nieużywane.
+
+**Jak odpalic:** jak wyżej w sekcji „Jak uruchomić lokalnie” (kasa: `npm ci && npm run dev`; bank: `cd bank && npm ci && npm run dev`). Po dokończeniu: `BANK_API_KEY` w Vercel dla obu projektów (już ustawiony), deploy `npx vercel deploy --prod --yes` w banku i w katalogu głównym.

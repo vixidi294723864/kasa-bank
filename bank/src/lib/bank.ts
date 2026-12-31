@@ -1,7 +1,7 @@
-// Logika banku: typy i operacje na stanie banku (bez UI i bez sieci).
-// Kwoty są w groszach (liczby całkowite). Każda operacja zmienia przekazany stan i zwraca komunikat.
+// Logika banku: typy, zegar banku, ocena zdolności kredytowej i operacje na stanie (bez UI i sieci).
+// Kwoty w groszach. Cały stan jest zapisywany w Supabase (tabela bank_records).
 
-export type Role = "client" | "teller" | "manager";
+export type Role = "client" | "teller" | "manager" | "admin";
 
 export interface Client {
   id: string;
@@ -10,6 +10,10 @@ export interface Client {
   password: string;
   pin: string;
   phone: string;
+  /** Powiązanie z pracownikiem sklepu z kasy (jeśli konto założono automatycznie). */
+  kasaStaffId?: string;
+  kasaStoreId?: string;
+  kasaRole?: string;
 }
 
 export interface BankStaff {
@@ -17,38 +21,47 @@ export interface BankStaff {
   name: string;
   role: "teller" | "manager";
   pin: string;
-  /** Konto osobiste pracownika banku (na nie wpływa wynagrodzenie). */
   accountId: string;
 }
 
-export type AccountOwnerType = "client" | "staff" | "store" | "bank" | "tax";
+export interface BankAdmin {
+  id: string;
+  name: string;
+  login: string;
+  password: string;
+}
+
+export type AccountOwnerType = "client" | "store" | "bank" | "tax";
+export type AccountStatus = "active" | "blocked" | "closed";
 
 export interface Account {
   id: string;
   ownerId: string;
   ownerType: AccountOwnerType;
-  kind: "personal" | "business";
+  kind: "personal" | "business" | "savings";
   name: string;
-  /** 26 cyfr bez spacji. */
   number: string;
   balance: number;
+  status: AccountStatus;
   createdAt: string;
+  /** Subkonto: id konta nadrzędnego (konto firmowe). */
+  parentId: string | null;
+  /** Dzienny limit obciążeń (null = brak limitu). */
+  dailyLimit: number | null;
 }
 
 export interface BankCard {
   id: string;
   accountId: string;
   clientId: string;
-  /** 16 cyfr bez spacji. */
   number: string;
-  /** Unikalny 13-cyfrowy kod kreskowy (EAN-13) do wydruku. */
   barcode: string;
   pin: string;
   limitSingle: number;
   limitDaily: number;
   active: boolean;
+  virtual: boolean;
   createdAt: string;
-  /** Suma płatności kartą z dzisiejszego dnia (grosze). */
   spentToday: number;
   spentDay: string;
 }
@@ -66,13 +79,17 @@ export type TxType =
   | "deposit_open"
   | "deposit_close"
   | "salary"
-  | "tax";
+  | "tax"
+  | "invoice_pay"
+  | "invoice_receive"
+  | "standing"
+  | "scheduled";
 
 export const TX_LABEL: Record<TxType, string> = {
   transfer_out: "Przelew wychodzący",
   transfer_in: "Przelew przychodzący",
-  code_pay: "Płatność kodem",
-  code_receive: "Wpływ z płatności kodem",
+  code_pay: "Płatność kartą / kodem",
+  code_receive: "Wpływ z płatności",
   cash_deposit: "Wpłata gotówkowa",
   cash_withdraw: "Wypłata gotówkowa",
   loan_disbursement: "Wypłata kredytu",
@@ -82,13 +99,16 @@ export const TX_LABEL: Record<TxType, string> = {
   deposit_close: "Zamknięcie lokaty",
   salary: "Wynagrodzenie",
   tax: "Podatek",
+  invoice_pay: "Płatność faktury",
+  invoice_receive: "Wpływ za fakturę",
+  standing: "Zlecenie stałe",
+  scheduled: "Zlecenie przelewu",
 };
 
 export interface Tx {
   id: string;
   accountId: string;
   type: TxType;
-  /** Dodatnia = wpływ, ujemna = obciążenie. */
   amount: number;
   title: string;
   counterparty: string;
@@ -130,18 +150,21 @@ export const LOAN_LABEL: Record<LoanKind, string> = {
   mortgage: "Kredyt hipoteczny",
 };
 
-export const DEPOSIT_RATES: { months: number; ratePercent: number }[] = [
-  { months: 3, ratePercent: 4 },
-  { months: 6, ratePercent: 5 },
-  { months: 12, ratePercent: 6.5 },
-  { months: 24, ratePercent: 7 },
-];
+export type EmploymentType = "uop" | "contract" | "self" | "none";
+export type MaritalStatus = "single" | "married" | "divorced" | "widowed";
 
-/** Oprocentowanie kredytu w zależności od rodzaju (rocznie). */
-export const LOAN_RATES: Record<LoanKind, number> = {
-  loan: 9.5,
-  credit: 8,
-  mortgage: 6.5,
+export const EMPLOYMENT_LABEL: Record<EmploymentType, string> = {
+  uop: "Umowa o pracę",
+  contract: "Umowa zlecenie / B2B",
+  self: "Działalność gospodarcza",
+  none: "Brak zatrudnienia",
+};
+
+export const MARITAL_LABEL: Record<MaritalStatus, string> = {
+  single: "Panna / kawaler",
+  married: "Małżeństwo",
+  divorced: "Rozwiedziony/a",
+  widowed: "Wdowa / wdowiec",
 };
 
 export interface Installment {
@@ -161,9 +184,20 @@ export interface Loan {
   accountId: string;
   kind: LoanKind;
   amount: number;
+  /** Oprocentowanie po decyzji menedżera (obowiązuje). */
   ratePercent: number;
+  /** Oprocentowanie wnioskowane przez pracownika / klienta. */
+  requestedRatePercent: number;
   months: number;
   purpose: string;
+  monthlyIncome: number;
+  otherObligations: number;
+  maritalStatus: MaritalStatus;
+  age: number;
+  dependents: number;
+  employmentType: EmploymentType;
+  employmentYears: number;
+  assetsValue: number;
   status: "pending" | "approved" | "rejected" | "paid";
   rejectReason: string;
   createdBy: string;
@@ -171,6 +205,7 @@ export interface Loan {
   decidedBy: string;
   decidedAt: string | null;
   disbursedAt: string | null;
+  rateChanged: boolean;
   installments: Installment[];
 }
 
@@ -213,15 +248,64 @@ export interface PayoutOrder {
 }
 
 export interface KasaLink {
-  /** Id pracownika sklepu w kasie. */
   staffId: string;
   staffName: string;
-  /** Konto osobiste pracownika w banku. */
+  storeId: string;
+  role: string;
+  clientId: string;
   accountId: string;
+}
+
+export interface Invoice {
+  id: string;
+  accountId: string;
+  number: string;
+  contractor: string;
+  contractorNumber: string;
+  amountNet: number;
+  vatRate: number;
+  amountGross: number;
+  dueDate: string;
+  status: "unpaid" | "paid";
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface ScheduledTransfer {
+  id: string;
+  accountId: string;
+  toNumber: string;
+  amount: number;
+  title: string;
+  dueDate: string;
+  status: "planned" | "done" | "failed" | "cancelled";
+  note: string;
+  createdAt: string;
+}
+
+export interface StandingOrder {
+  id: string;
+  accountId: string;
+  toNumber: string;
+  amount: number;
+  title: string;
+  nextDate: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface BankClock {
+  /** Data banku w chwili ostatniego zapisu. */
+  at: string;
+  /** Prawdziwy czas w chwili ostatniego zapisu. */
+  realAt: string;
+  /** Tempo: ile sekund banku płynie w 1 sekundę prawdziwą (0 = zegar stoi). */
+  speed: number;
 }
 
 export interface BankState {
   version: number;
+  admin: BankAdmin;
   clients: Client[];
   staff: BankStaff[];
   accounts: Account[];
@@ -232,12 +316,54 @@ export interface BankState {
   loans: Loan[];
   taxes: TaxBill[];
   salaries: SalaryOrder[];
-  /** Powiązania pracowników sklepu (kasy) z kontami w banku. */
   kasaLinks: KasaLink[];
-  /** Zlecenia wypłat pracowników sklepu przesłane z kasy. */
   payoutOrders: PayoutOrder[];
+  invoices: Invoice[];
+  scheduled: ScheduledTransfer[];
+  standing: StandingOrder[];
+  clock: BankClock;
   seq: number;
 }
+
+/* ------------------------------ zegar banku ------------------------------ */
+
+/** Aktualna data banku (czas symulowany). */
+export function bankNow(state: BankState, realNow: Date = new Date()): Date {
+  const c = state.clock;
+  const base = Date.parse(c.at);
+  const last = Date.parse(c.realAt);
+  const speed = c.speed > 0 ? c.speed : 0;
+  const elapsed = Math.max(0, realNow.getTime() - last);
+  return new Date(base + elapsed * speed);
+}
+
+/** Zapisuje bieżący czas symulowany jako punkt startowy (przed zmianą tempa lub przewinięciem). */
+export function materializeClock(state: BankState, realNow: Date = new Date()): void {
+  const now = bankNow(state, realNow);
+  state.clock = { at: now.toISOString(), realAt: realNow.toISOString(), speed: state.clock.speed };
+}
+
+export function setClockSpeed(state: BankState, speed: number, realNow: Date = new Date()): void {
+  materializeClock(state, realNow);
+  const s = Number(speed);
+  if (!Number.isFinite(s) || s < 0 || s > 86400 * 30) throw new Error("Tempo zegara musi być od 0 do 2592000.");
+  state.clock.speed = s;
+}
+
+export function advanceClock(state: BankState, ms: number, realNow: Date = new Date()): void {
+  materializeClock(state, realNow);
+  const next = Date.parse(state.clock.at) + Math.round(ms);
+  state.clock.at = new Date(next).toISOString();
+}
+
+export const SPEED_LABEL = (speed: number): string => {
+  if (speed <= 0) return "zatrzymany";
+  if (speed === 1) return "czas rzeczywisty";
+  if (speed < 60) return `×${speed}`;
+  if (speed < 3600) return `${Math.round(speed / 60)} min/s`;
+  if (speed < 86400) return `${Math.round(speed / 3600)} godz./s`;
+  return `${Math.round(speed / 86400)} dni/s`;
+};
 
 /* ------------------------------ pomocnicze ------------------------------ */
 
@@ -266,6 +392,35 @@ function nid(state: BankState, prefix: string): string {
   return `${prefix}_${state.seq.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function digits(n: number): string {
+  return String(Math.max(0, Math.round(n)));
+}
+
+function newAccountNumber(state: BankState): string {
+  state.seq += 1;
+  const body = String(900000000000 + (state.seq % 99999999999)).padStart(12, "0").slice(-12);
+  return `1210200001${body}${String(state.seq % 1000000).padStart(4, "0")}`;
+}
+
+function newCardNumber(state: BankState): string {
+  state.seq += 1;
+  return `5160${String(700000000000 + (state.seq * 7919) % 99999999999).padStart(12, "0").slice(-12)}`;
+}
+
+export function ean13(prefix: string): string {
+  let base = prefix.replace(/\D/g, "");
+  base = (base + "000000000000").slice(0, 12);
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) sum += Number(base[i]) * (i % 2 === 0 ? 1 : 3);
+  const check = (10 - (sum % 10)) % 10;
+  return `${base}${check}`;
+}
+
+function newBarcode(state: BankState): string {
+  state.seq += 1;
+  return ean13(`5901${String((state.seq * 104729) % 99999999).padStart(8, "0")}`);
+}
+
 function addTx(state: BankState, tx: Omit<Tx, "id" | "status">): void {
   state.txs.unshift({ ...tx, id: nid(state, "tx"), status: "done" });
 }
@@ -285,6 +440,33 @@ export function bankOperatingAccount(state: BankState): Account {
   const acc = state.accounts.find((a) => a.ownerType === "bank");
   if (!acc) throw new Error("Brak rachunku operacyjnego banku.");
   return acc;
+}
+
+export function taxAccount(state: BankState): Account {
+  const acc = state.accounts.find((a) => a.ownerType === "tax");
+  if (!acc) throw new Error("Brak konta Urzędu Skarbowego.");
+  return acc;
+}
+
+/** Konta widoczne dla klienta: własne + konto firmowe sklepu (gdy klient jest właścicielem sklepu w kasie). */
+export function clientAccounts(state: BankState, client: Client): Account[] {
+  const own = state.accounts.filter((a) => a.ownerType === "client" && a.ownerId === client.id && a.status !== "closed");
+  if (client.kasaRole === "owner" && client.kasaStoreId) {
+    const store = state.accounts.filter((a) => a.ownerType === "store" && a.ownerId === client.kasaStoreId);
+    return [...own, ...store];
+  }
+  return own;
+}
+
+export function canUseAccountForClient(state: BankState, client: Client, accountId: string): Account {
+  const acc = clientAccounts(state, client).find((a) => a.id === accountId);
+  if (!acc) throw new Error("Nie masz dostępu do tego konta.");
+  return acc;
+}
+
+function assertActive(acc: Account): void {
+  if (acc.status === "blocked") throw new Error(`Konto „${acc.name}” jest zablokowane.`);
+  if (acc.status === "closed") throw new Error(`Konto „${acc.name}” jest zamknięte.`);
 }
 
 /* ------------------------------ logowanie ------------------------------ */
@@ -308,7 +490,19 @@ export function loginStaff(state: BankState, pin: string): BankStaff {
   return s;
 }
 
+export function loginAdmin(state: BankState, login: string, password: string): BankAdmin {
+  const l = String(login ?? "").trim().toLowerCase();
+  if (l !== state.admin.login.toLowerCase() || password !== state.admin.password) throw new Error("Błędny login lub hasło administratora.");
+  return state.admin;
+}
+
 /* ------------------------------ przelewy ------------------------------ */
+
+function outgoingToday(state: BankState, accountId: string, today: string): number {
+  return state.txs
+    .filter((t) => t.accountId === accountId && t.amount < 0 && dayKey(new Date(t.createdAt)) === today)
+    .reduce((s, t) => s + Math.abs(t.amount), 0);
+}
 
 export function transfer(
   state: BankState,
@@ -317,12 +511,20 @@ export function transfer(
 ): string {
   const from = state.accounts.find((a) => a.id === input.fromAccountId);
   if (!from) throw new Error("Nie znaleziono konta źródłowego.");
+  assertActive(from);
   const to = accountByNumber(state, input.toNumber);
   if (!to) throw new Error("Nie znaleziono konta o podanym numerze.");
   if (to.id === from.id) throw new Error("Nie można przelać na to samo konto.");
+  assertActive(to);
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę przelewu.");
   if (amount > from.balance) throw new Error(`Brak środków. Na koncie jest ${(from.balance / 100).toFixed(2)} zł.`);
+  if (from.dailyLimit !== null) {
+    const used = outgoingToday(state, from.id, dayKey(now));
+    if (used + amount > from.dailyLimit) {
+      throw new Error(`Przekroczony dzienny limit obciążeń konta (${(from.dailyLimit / 100).toFixed(2)} zł, wykorzystano ${(used / 100).toFixed(2)} zł).`);
+    }
+  }
   const title = String(input.title ?? "").trim().slice(0, 80) || "Przelew";
   const at = now.toISOString();
   from.balance -= amount;
@@ -339,17 +541,18 @@ export function generateCode(
   input: { clientId: string; accountId: string; amount: number },
   now: Date = new Date(),
 ): PayCode {
-  const acc = state.accounts.find((a) => a.id === input.accountId && a.ownerId === input.clientId);
-  if (!acc) throw new Error("Nie znaleziono konta klienta.");
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  assertActive(acc);
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę płatności.");
   if (amount > acc.balance) throw new Error("Brak środków na koncie na tę płatność.");
-  // Aktywne kody klienta wygasają przy generowaniu nowego.
   for (const c of state.codes) {
     if (c.clientId === input.clientId && c.status === "active") c.status = "expired";
   }
   let code = "";
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     const candidate = String(Math.floor(100000 + Math.random() * 900000));
     if (!state.codes.some((c) => c.status === "active" && c.code === candidate)) {
       code = candidate;
@@ -390,6 +593,7 @@ export function payCode(
   if (client.pin !== String(input.pin ?? "").trim()) throw new Error("Błędny PIN. Płatność odrzucona.");
   const acc = state.accounts.find((a) => a.id === pc.accountId);
   if (!acc) throw new Error("Nie znaleziono konta.");
+  assertActive(acc);
   if (pc.amount > acc.balance) throw new Error("Brak środków na koncie.");
   const merchant = input.merchantNumber ? accountByNumber(state, input.merchantNumber) : storeAccount(state);
   if (!merchant) throw new Error("Nie znaleziono konta odbiorcy.");
@@ -405,15 +609,62 @@ export function payCode(
   return `Zapłacono ${(pc.amount / 100).toFixed(2)} zł kodem.`;
 }
 
+/* ------------------------------ płatność kartą (kasa) ------------------------------ */
+
+export function payByCard(
+  state: BankState,
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string },
+  now: Date = new Date(),
+): { message: string; clientName: string; amount: number } {
+  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
+  const bar = String(input.barcode ?? "").replace(/\D/g, "");
+  if (!num && !bar) throw new Error("Podaj numer karty albo zeskanuj kod kreskowy karty.");
+  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
+  if (!card) throw new Error("Nie znaleziono karty w banku.");
+  if (!card.active) throw new Error("Karta jest zablokowana.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
+  if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);
+  const today = dayKey(now);
+  const spent = card.spentDay === today ? card.spentToday : 0;
+  if (spent + amount > card.limitDaily) throw new Error(`Kwota przekracza dzienny limit karty (${(card.limitDaily / 100).toFixed(2)} zł, wykorzystano ${(spent / 100).toFixed(2)} zł).`);
+  if (amount >= 5000) {
+    if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty (wymagany przy kwocie od 50 zł).");
+    if (card.pin !== String(input.pin)) throw new Error("Błędny PIN karty.");
+  }
+  const acc = state.accounts.find((a) => a.id === card.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta karty.");
+  assertActive(acc);
+  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  const client = state.clients.find((c) => c.id === card.clientId);
+  const merchant = storeAccount(state);
+  const at = now.toISOString();
+  const title = (input.title || "Zakup w sklepie").slice(0, 80);
+  acc.balance -= amount;
+  merchant.balance += amount;
+  card.spentDay = today;
+  card.spentToday = spent + amount;
+  addTx(state, { accountId: acc.id, type: "code_pay", amount: -amount, title, counterparty: merchant.name, createdAt: at });
+  addTx(state, { accountId: merchant.id, type: "code_receive", amount, title, counterparty: `${client?.name ?? acc.name} · ${acc.number}`, createdAt: at });
+  return { message: `Zapłacono kartą ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
+}
+
 /* ------------------------------ lokaty ------------------------------ */
+
+export const DEPOSIT_RATES: { months: number; ratePercent: number }[] = [
+  { months: 3, ratePercent: 4 },
+  { months: 6, ratePercent: 5 },
+  { months: 12, ratePercent: 6.5 },
+  { months: 24, ratePercent: 7 },
+];
+
+export const LOAN_RATES: Record<LoanKind, number> = { loan: 9.5, credit: 8, mortgage: 6.5 };
 
 export function depositInterest(d: Deposit, now: Date = new Date()): number {
   const start = Date.parse(d.openedAt);
   const end = Math.min(now.getTime(), Date.parse(d.closesAt));
   const days = Math.max(0, Math.floor((end - start) / 86400000));
-  const fullDays = Math.max(1, Math.round((Date.parse(d.closesAt) - start) / 86400000));
-  const daysCounted = d.status === "active" ? days : fullDays;
-  return Math.round((d.amount * (d.ratePercent / 100) * daysCounted) / 365);
+  return Math.round((d.amount * (d.ratePercent / 100) * days) / 365);
 }
 
 export function openDeposit(
@@ -421,8 +672,10 @@ export function openDeposit(
   input: { clientId: string; accountId: string; amount: number; months: number },
   now: Date = new Date(),
 ): string {
-  const acc = state.accounts.find((a) => a.id === input.accountId && a.ownerId === input.clientId);
-  if (!acc) throw new Error("Nie znaleziono konta klienta.");
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  assertActive(acc);
   const offer = DEPOSIT_RATES.find((o) => o.months === input.months);
   if (!offer) throw new Error("Wybierz dostępny okres lokaty.");
   const amount = Math.round(Number(input.amount));
@@ -462,7 +715,6 @@ export function closeDeposit(
     if (!matured) throw new Error("Lokata jeszcze nie dojrzała. Wybierz zerwanie, aby zamknąć ją wcześniej.");
     interest = depositInterest(d, new Date(Date.parse(d.closesAt)));
   } else {
-    // Zerwanie: odsetki naliczone za faktyczny czas, w połowie stawki.
     const start = Date.parse(d.openedAt);
     const days = Math.max(0, Math.floor((now.getTime() - start) / 86400000));
     interest = Math.round((d.amount * (d.ratePercent / 100) * days) / 365 / 2);
@@ -497,46 +749,165 @@ export function buildSchedule(amount: number, ratePercent: number, months: numbe
     if (principal > left) principal = left;
     if (principal < 0) principal = 0;
     left -= principal;
-    list.push({
-      no: i,
-      dueDate: addMonths(start, i).toISOString(),
-      principal,
-      interest,
-      total: principal + interest,
-      status: "planned",
-      paidAt: null,
-      paidAmount: 0,
-    });
+    list.push({ no: i, dueDate: addMonths(start, i).toISOString(), principal, interest, total: principal + interest, status: "planned", paidAt: null, paidAmount: 0 });
   }
   return list;
 }
 
-export function submitLoan(
-  state: BankState,
-  input: { tellerId: string; clientId: string; accountId: string; kind: LoanKind; amount: number; months: number; purpose: string },
-  now: Date = new Date(),
-): string {
+export interface LoanAssessment {
+  monthlyInstallment: number;
+  dtiPercent: number;
+  affordabilityPercent: number;
+  riskPercent: number;
+  rating: "A" | "B" | "C" | "D";
+  recommendation: string;
+  tone: "good" | "warn" | "bad";
+}
+
+export interface LoanAssessmentInput {
+  amount: number;
+  ratePercent: number;
+  months: number;
+  monthlyIncome: number;
+  otherObligations: number;
+  age: number;
+  dependents: number;
+  employmentType: EmploymentType;
+  employmentYears: number;
+  assetsValue: number;
+}
+
+/** Ocena zdolności kredytowej: wskaźnik spłacalności (100% − DTI), ryzyko, ocena i rekomendacja. */
+export function assessLoan(input: LoanAssessmentInput): LoanAssessment {
+  const amount = Math.max(0, Math.round(input.amount));
+  const months = Math.max(1, Math.round(input.months));
+  const rate = Math.max(0, Number(input.ratePercent) || 0);
+  const schedule = buildSchedule(amount, rate, months, new Date());
+  const monthlyInstallment = schedule[0]?.total ?? 0;
+  const income = Math.max(0, Math.round(input.monthlyIncome));
+  const obligations = Math.max(0, Math.round(input.otherObligations));
+  const dti = income > 0 ? Math.round(((monthlyInstallment + obligations) / income) * 100) : 140;
+  const dtiPercent = Math.max(0, Math.min(200, dti));
+  const affordabilityPercent = Math.max(0, 100 - dtiPercent);
+
+  let risk = 0;
+  const age = Number(input.age) || 0;
+  if (age < 22) risk += 15;
+  else if (age < 26) risk += 8;
+  if (age > 60) risk += 15;
+  if (age > 70) risk += 20;
+  if (input.dependents >= 2) risk += 8;
+  if (input.dependents >= 4) risk += 8;
+  risk += input.employmentType === "uop" ? 0 : input.employmentType === "self" ? 15 : input.employmentType === "contract" ? 10 : 30;
+  if (input.employmentYears < 1) risk += 15;
+  else if (input.employmentYears < 3) risk += 7;
+  if (income > 0 && obligations > income * 0.3) risk += 10;
+  if (income > 0 && amount > income * 60) risk += 15;
+  if (input.assetsValue > 0 && input.assetsValue >= amount * 0.3) risk -= 10;
+  if (dtiPercent > 60) risk += 30;
+  else if (dtiPercent > 45) risk += 20;
+  else if (dtiPercent > 30) risk += 10;
+  const riskPercent = Math.max(0, Math.min(100, risk));
+
+  const rating: LoanAssessment["rating"] = riskPercent <= 20 ? "A" : riskPercent <= 40 ? "B" : riskPercent <= 60 ? "C" : "D";
+  let recommendation = "";
+  let tone: LoanAssessment["tone"] = "warn";
+  if (income <= 0) {
+    recommendation = "Brak dochodu – rekomendacja: odrzucić.";
+    tone = "bad";
+  } else if (dtiPercent <= 35 && riskPercent <= 30) {
+    recommendation = "Niska szansa problemów ze spłatą – rekomendacja: zatwierdzić.";
+    tone = "good";
+  } else if (dtiPercent <= 50 && riskPercent <= 55) {
+    recommendation = "Podwyższone ryzyko – rozważ niższą kwotę, dłuższy okres lub wyższe oprocentowanie.";
+    tone = "warn";
+  } else {
+    recommendation = "Wysokie ryzyko / za duże obciążenie – rekomendacja: odrzucić.";
+    tone = "bad";
+  }
+  return { monthlyInstallment, dtiPercent, affordabilityPercent, riskPercent, rating, recommendation, tone };
+}
+
+export function assessLoanFor(loan: Loan): LoanAssessment {
+  return assessLoan({
+    amount: loan.amount,
+    ratePercent: loan.ratePercent,
+    months: loan.months,
+    monthlyIncome: loan.monthlyIncome,
+    otherObligations: loan.otherObligations,
+    age: loan.age,
+    dependents: loan.dependents,
+    employmentType: loan.employmentType,
+    employmentYears: loan.employmentYears,
+    assetsValue: loan.assetsValue,
+  });
+}
+
+export interface LoanApplicationInput {
+  tellerId: string;
+  clientId: string;
+  accountId: string;
+  kind: LoanKind;
+  amount: number;
+  months: number;
+  purpose: string;
+  requestedRatePercent: number;
+  monthlyIncome: number;
+  otherObligations: number;
+  maritalStatus: MaritalStatus;
+  age: number;
+  dependents: number;
+  employmentType: EmploymentType;
+  employmentYears: number;
+  assetsValue: number;
+}
+
+export function submitLoan(state: BankState, input: LoanApplicationInput, now: Date = new Date()): string {
   const client = state.clients.find((c) => c.id === input.clientId);
   if (!client) throw new Error("Nie znaleziono klienta.");
-  const acc = state.accounts.find((a) => a.id === input.accountId && a.ownerId === client.id);
+  const acc = clientAccounts(state, client).find((a) => a.id === input.accountId);
   if (!acc) throw new Error("Wybierz konto klienta, na które wpłyną środki.");
-  const rate = LOAN_RATES[input.kind];
-  if (!rate) throw new Error("Wybierz rodzaj kredytu.");
+  const kind: LoanKind = input.kind === "loan" || input.kind === "mortgage" ? input.kind : "credit";
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount < 50000) throw new Error("Minimalna kwota wniosku to 500,00 zł.");
   const months = Math.round(Number(input.months));
   if (!Number.isFinite(months) || months < 3 || months > 360) throw new Error("Okres spłaty musi być od 3 do 360 miesięcy.");
   const purpose = String(input.purpose ?? "").trim().slice(0, 120);
   if (purpose.length < 3) throw new Error("Podaj cel kredytu (min. 3 znaki).");
+  const rate = Number(input.requestedRatePercent);
+  if (!Number.isFinite(rate) || rate < 1 || rate > 30) throw new Error("Oprocentowanie musi być od 1% do 30%.");
+  const income = Math.round(Number(input.monthlyIncome));
+  if (!Number.isFinite(income) || income <= 0) throw new Error("Podaj miesięczny dochód netto (większy od zera).");
+  const other = Math.round(Number(input.otherObligations) || 0);
+  if (other < 0) throw new Error("Inne zobowiązania nie mogą być ujemne.");
+  const age = Math.round(Number(input.age));
+  if (!Number.isFinite(age) || age < 18 || age > 100) throw new Error("Wiek musi być od 18 do 100 lat.");
+  const dependents = Math.round(Number(input.dependents) || 0);
+  if (dependents < 0 || dependents > 20) throw new Error("Liczba osób na utrzymaniu musi być od 0 do 20.");
+  const employmentYears = Number(input.employmentYears);
+  if (!Number.isFinite(employmentYears) || employmentYears < 0 || employmentYears > 60) throw new Error("Staż pracy musi być od 0 do 60 lat.");
+  const assets = Math.round(Number(input.assetsValue) || 0);
+  if (assets < 0) throw new Error("Wartość majątku nie może być ujemna.");
+  const maritalStatus: MaritalStatus = input.maritalStatus === "married" || input.maritalStatus === "divorced" || input.maritalStatus === "widowed" ? input.maritalStatus : "single";
+  const employmentType: EmploymentType = input.employmentType === "uop" || input.employmentType === "contract" || input.employmentType === "self" ? input.employmentType : "none";
   state.loans.unshift({
     id: nid(state, "krd"),
     clientId: client.id,
     accountId: acc.id,
-    kind: input.kind,
+    kind,
     amount,
-    ratePercent: rate,
+    ratePercent: Math.round(rate * 100) / 100,
+    requestedRatePercent: Math.round(rate * 100) / 100,
     months,
     purpose,
+    monthlyIncome: income,
+    otherObligations: other,
+    maritalStatus,
+    age,
+    dependents,
+    employmentType,
+    employmentYears: Math.round(employmentYears * 10) / 10,
+    assetsValue: assets,
     status: "pending",
     rejectReason: "",
     createdBy: input.tellerId,
@@ -544,14 +915,15 @@ export function submitLoan(
     decidedBy: "",
     decidedAt: null,
     disbursedAt: null,
+    rateChanged: false,
     installments: [],
   });
-  return `Wniosek o ${LOAN_LABEL[input.kind].toLowerCase()} na ${(amount / 100).toFixed(2)} zł przekazany menedżerowi.`;
+  return `Wniosek o ${LOAN_LABEL[kind].toLowerCase()} na ${(amount / 100).toFixed(2)} zł (wnioskowane ${rate}%) przekazany menedżerowi.`;
 }
 
 export function decideLoan(
   state: BankState,
-  input: { managerId: string; loanId: string; approve: boolean; reason: string },
+  input: { managerId: string; loanId: string; approve: boolean; reason: string; finalRatePercent?: number },
   now: Date = new Date(),
 ): string {
   const loan = state.loans.find((l) => l.id === input.loanId);
@@ -568,6 +940,15 @@ export function decideLoan(
   }
   const acc = state.accounts.find((a) => a.id === loan.accountId);
   if (!acc) throw new Error("Nie znaleziono konta klienta.");
+  assertActive(acc);
+  if (input.finalRatePercent !== undefined) {
+    const r = Number(input.finalRatePercent);
+    if (!Number.isFinite(r) || r < 1 || r > 30) throw new Error("Oprocentowanie po decyzji musi być od 1% do 30%.");
+    if (Math.abs(r - loan.ratePercent) > 0.0001) {
+      loan.ratePercent = Math.round(r * 100) / 100;
+      loan.rateChanged = true;
+    }
+  }
   loan.status = "approved";
   loan.disbursedAt = now.toISOString();
   loan.installments = buildSchedule(loan.amount, loan.ratePercent, loan.months, now);
@@ -580,7 +961,7 @@ export function decideLoan(
     counterparty: "BankSawrk",
     createdAt: now.toISOString(),
   });
-  return `Wniosek zatwierdzony. ${(loan.amount / 100).toFixed(2)} zł wpłynęło na konto klienta.`;
+  return `Wniosek zatwierdzony (${loan.ratePercent}%). ${(loan.amount / 100).toFixed(2)} zł wpłynęło na konto klienta.`;
 }
 
 /** Automatyczne pobranie rat, których termin już minął (lub mija dziś). */
@@ -593,7 +974,7 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
     for (const inst of loan.installments) {
       if (inst.status !== "planned") continue;
       if (Date.parse(inst.dueDate) > now.getTime()) continue;
-      if (acc.balance >= inst.total) {
+      if (acc.status === "active" && acc.balance >= inst.total) {
         acc.balance -= inst.total;
         inst.status = "paid";
         inst.paidAt = now.toISOString();
@@ -609,7 +990,6 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
         notes.push(`Pobrano ratę ${inst.no} (${(inst.total / 100).toFixed(2)} zł) z kredytu ${loan.id}.`);
       } else {
         inst.status = "overdue";
-        notes.push(`Rata ${inst.no} kredytu ${loan.id} jest zaległa – brak środków na koncie.`);
       }
     }
     if (loan.installments.length > 0 && loan.installments.every((i) => i.status === "paid")) {
@@ -620,69 +1000,371 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
   return notes;
 }
 
-/** Wcześniejsza spłata: spłata pozostałego kapitału (bez przyszłych odsetek). */
-export function repayLoanEarly(state: BankState, input: { loanId: string }, now: Date = new Date()): string {
+/**
+ * Wcześniejsza spłata bez odsetek. Tryby:
+ * - "full": cały pozostały kapitał,
+ * - "partial": wybrana kwota kapitału,
+ * - "installments": kapitał wybranych rat (numery rat).
+ * Po spłacie kapitał się zmniejsza, a harmonogram przelicza się automatycznie (te same pozostałe miesiące i oprocentowanie).
+ */
+export function repayLoan(
+  state: BankState,
+  input: { loanId: string; mode: "full" | "partial" | "installments"; amount?: number; installmentNos?: number[] },
+  now: Date = new Date(),
+): string {
   const loan = state.loans.find((l) => l.id === input.loanId);
   if (!loan) throw new Error("Nie znaleziono kredytu.");
   if (loan.status !== "approved") throw new Error("Ten kredyt nie jest aktywny.");
   const acc = state.accounts.find((a) => a.id === loan.accountId);
   if (!acc) throw new Error("Nie znaleziono konta.");
-  const remaining = loan.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.principal, 0);
-  if (remaining <= 0) throw new Error("Nie ma już nic do spłaty.");
-  if (acc.balance < remaining) throw new Error(`Brak środków. Do wcześniejszej spłaty potrzeba ${(remaining / 100).toFixed(2)} zł.`);
-  acc.balance -= remaining;
-  for (const i of loan.installments) {
-    if (i.status !== "paid") {
-      i.status = "paid";
-      i.paidAt = now.toISOString();
-      i.paidAmount = i.principal;
+  assertActive(acc);
+  const unpaid = loan.installments.filter((i) => i.status !== "paid");
+  if (unpaid.length === 0) throw new Error("Nie ma już nic do spłaty.");
+  const remainingPrincipal = unpaid.reduce((s, i) => s + i.principal, 0);
+  let pay = 0;
+  let cleared: number[] = [];
+  let label = "";
+  if (input.mode === "full") {
+    pay = remainingPrincipal;
+    cleared = unpaid.map((i) => i.no);
+    label = "spłata całego kapitału";
+  } else if (input.mode === "partial") {
+    pay = Math.round(Number(input.amount));
+    if (!Number.isFinite(pay) || pay <= 0) throw new Error("Podaj poprawną kwotę spłaty kapitału.");
+    if (pay > remainingPrincipal) throw new Error(`Pozostały kapitał to ${(remainingPrincipal / 100).toFixed(2)} zł.`);
+    label = "spłata części kapitału";
+    // Częściowa spłata: pokrywa kapitał najwcześniejszych rat, a reszta idzie na zmniejszenie kapitału.
+    let left = pay;
+    const sorted = [...unpaid].sort((a, b) => a.no - b.no);
+    for (const inst of sorted) {
+      if (left >= inst.principal) {
+        left -= inst.principal;
+        cleared.push(inst.no);
+      } else break;
     }
+  } else {
+    const nos = [...new Set((input.installmentNos ?? []).map((n) => Math.round(Number(n))))].sort((a, b) => a - b);
+    if (nos.length === 0) throw new Error("Wybierz co najmniej jedną ratę.");
+    const chosen = unpaid.filter((i) => nos.includes(i.no));
+    if (chosen.length === 0) throw new Error("Wybrane raty są już zapłacone albo nie istnieją.");
+    pay = chosen.reduce((s, i) => s + i.principal, 0);
+    cleared = chosen.map((i) => i.no);
+    label = `spłata rat: ${chosen.map((i) => i.no).join(", ")} (bez odsetek)`;
   }
-  loan.status = "paid";
+  if (acc.balance < pay) throw new Error(`Brak środków. Do spłaty potrzeba ${(pay / 100).toFixed(2)} zł.`);
+  acc.balance -= pay;
   addTx(state, {
     accountId: acc.id,
     type: "loan_repay",
-    amount: -remaining,
-    title: `Wcześniejsza spłata – ${LOAN_LABEL[loan.kind].toLowerCase()} nr ${loan.id}`,
+    amount: -pay,
+    title: `Wcześniejsza spłata – ${LOAN_LABEL[loan.kind].toLowerCase()} nr ${loan.id} (${label})`,
     counterparty: "BankSawrk",
     createdAt: now.toISOString(),
   });
-  return `Wcześniejsza spłata ${(remaining / 100).toFixed(2)} zł. Kredyt zamknięty bez przyszłych odsetek.`;
-}
-
-/* ------------------------------ gotówka w placówce ------------------------------ */
-
-export function tellerCash(
-  state: BankState,
-  input: { tellerId: string; accountId: string; amount: number; kind: "deposit" | "withdraw" },
-  now: Date = new Date(),
-): string {
-  const acc = state.accounts.find((a) => a.id === input.accountId && a.ownerType === "client");
-  if (!acc) throw new Error("Wybierz konto klienta.");
-  const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
-  if (input.kind === "deposit") {
-    acc.balance += amount;
-    addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
-    return `Wpłacono ${(amount / 100).toFixed(2)} zł gotówką na konto.`;
+  const paidBefore = loan.installments.filter((i) => i.status === "paid");
+  // Raty pokryte w całości kapitałem oznaczamy jako zapłacone (bez odsetek).
+  for (const inst of loan.installments) {
+    if (cleared.includes(inst.no) && inst.status !== "paid") {
+      inst.status = "paid";
+      inst.paidAt = now.toISOString();
+      inst.paidAmount = inst.principal;
+    }
   }
-  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
-  acc.balance -= amount;
-  addTx(state, { accountId: acc.id, type: "cash_withdraw", amount: -amount, title: "Wypłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
-  return `Wypłacono ${(amount / 100).toFixed(2)} zł gotówką z konta.`;
+  const remaining = loan.installments.filter((i) => i.status !== "paid");
+  if (remaining.length === 0) {
+    if (loan.status === "approved") loan.status = "paid";
+  } else if (input.mode !== "installments") {
+    // Przeliczenie harmonogramu: pozostały kapitał, ta sama liczba rat i oprocentowanie.
+    const newPrincipal = Math.max(0, remaining.reduce((s, i) => s + i.principal, 0));
+    const newCount = remaining.length;
+    const firstDue = Date.parse([...remaining].sort((a, b) => a.no - b.no)[0].dueDate);
+    const start = addMonths(new Date(firstDue), -1);
+    const rebuilt = buildSchedule(newPrincipal, loan.ratePercent, newCount, start);
+    const baseNo = paidBefore.length;
+    loan.installments = [
+      ...paidBefore,
+      ...rebuilt.map((inst, idx) => ({ ...inst, no: baseNo + idx + 1, dueDate: idx === 0 ? new Date(firstDue).toISOString() : inst.dueDate })),
+    ];
+  } else {
+    // Spłata wybranych rat: przelicz kwoty pozostałych rat na pozostałym kapitale z zachowaniem terminów.
+    const remainingPrincipalNow = remaining.reduce((s, i) => s + i.principal, 0);
+    const r = loan.ratePercent / 100 / 12;
+    const count = remaining.length;
+    const annuity = r === 0 ? remainingPrincipalNow / count : (remainingPrincipalNow * r) / (1 - Math.pow(1 + r, -count));
+    let left = remainingPrincipalNow;
+    const rebuilt = [...remaining]
+      .sort((a, b) => Date.parse(a.dueDate) - Date.parse(b.dueDate))
+      .map((old, idx) => {
+        const interest = Math.round(left * r);
+        let principal = Math.round(annuity - interest);
+        if (idx === count - 1) principal = left;
+        if (principal > left) principal = left;
+        if (principal < 0) principal = 0;
+        left -= principal;
+        return { ...old, no: paidBefore.length + idx + 1, principal, interest, total: principal + interest };
+      });
+    loan.installments = [...paidBefore, ...rebuilt];
+  }
+  const remainingAfter = loan.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.principal, 0);
+  return `Wcześniejsza spłata ${(pay / 100).toFixed(2)} zł bez odsetek. Pozostały kapitał: ${(remainingAfter / 100).toFixed(2)} zł${loan.status === "paid" ? ". Kredyt spłacony w całości." : ". Harmonogram przeliczony."}`;
 }
 
 /* ------------------------------ karty ------------------------------ */
 
-export function setCardActive(
+export function createVirtualCard(
   state: BankState,
-  input: { cardId: string; active: boolean; actorId: string },
+  input: { clientId: string; accountId: string; pin?: string; limitSingle?: number; limitDaily?: number },
+  now: Date = new Date(),
 ): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  assertActive(acc);
+  const pin = /^\d{4}$/.test(String(input.pin ?? "")) ? String(input.pin) : String(Math.floor(1000 + Math.random() * 9000));
+  const card: BankCard = {
+    id: nid(state, "kart"),
+    accountId: acc.id,
+    clientId: client.id,
+    number: newCardNumber(state),
+    barcode: newBarcode(state),
+    pin,
+    limitSingle: Math.max(100, Math.round(Number(input.limitSingle) || 50000)),
+    limitDaily: Math.max(100, Math.round(Number(input.limitDaily) || 100000)),
+    active: true,
+    virtual: true,
+    createdAt: now.toISOString(),
+    spentToday: 0,
+    spentDay: "",
+  };
+  state.cards.unshift(card);
+  return `Karta wirtualna utworzona. Numer ${card.number}, PIN ${card.pin}.`;
+}
+
+export function setCardActive(state: BankState, input: { cardId: string; active: boolean; actorId: string }): string {
   const card = state.cards.find((c) => c.id === input.cardId);
   if (!card) throw new Error("Nie znaleziono karty.");
   if (card.active === input.active) return input.active ? "Karta jest już aktywna." : "Karta jest już zablokowana.";
   card.active = input.active;
   return input.active ? "Karta odblokowana." : "Karta zablokowana.";
+}
+
+export function setCardLimits(state: BankState, input: { cardId: string; limitSingle: number; limitDaily: number }): string {
+  const card = state.cards.find((c) => c.id === input.cardId);
+  if (!card) throw new Error("Nie znaleziono karty.");
+  const single = Math.round(Number(input.limitSingle));
+  const daily = Math.round(Number(input.limitDaily));
+  if (!Number.isFinite(single) || single < 100 || single > 100000000) throw new Error("Limit pojedynczej płatności musi być od 1 zł do 1 000 000 zł.");
+  if (!Number.isFinite(daily) || daily < single || daily > 500000000) throw new Error("Limit dzienny musi być większy lub równy limitowi pojedynczej płatności.");
+  card.limitSingle = single;
+  card.limitDaily = daily;
+  return "Limity karty zmienione.";
+}
+
+/* ------------------------------ konta (menedżer / admin) ------------------------------ */
+
+function uniquePin(state: BankState): string {
+  for (let i = 0; i < 200; i += 1) {
+    const pin = String(Math.floor(1000 + Math.random() * 9000));
+    const taken = state.clients.some((c) => c.pin === pin) || state.staff.some((s) => s.pin === pin) || state.admin.password === pin;
+    if (!taken) return pin;
+  }
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+function uniqueEmail(state: BankState, base: string): string {
+  let email = base;
+  let n = 2;
+  while (state.clients.some((c) => c.email.toLowerCase() === email.toLowerCase())) {
+    email = base.replace("@", `${n}@`);
+    n += 1;
+  }
+  return email;
+}
+
+function slugEmail(name: string, domain: string): string {
+  const map: Record<string, string> = { ą: "a", ć: "c", ę: "e", ł: "l", ń: "n", ó: "o", ś: "s", ź: "z", ż: "z", ả: "a" };
+  const s = String(name)
+    .toLowerCase()
+    .replace(/[ąćęłńóśźż]/g, (ch) => map[ch] ?? ch)
+    .replace(/[^a-z0-9]+/g, ".")
+    .replace(/^\.+|\.+$/g, "");
+  return `${s || "klient"}@${domain}`;
+}
+
+export function createClient(
+  state: BankState,
+  input: { name: string; email?: string; password?: string; pin?: string; phone?: string },
+  now: Date = new Date(),
+): { client: Client; message: string } {
+  const name = String(input.name ?? "").trim().slice(0, 80);
+  if (name.length < 2) throw new Error("Podaj imię i nazwisko (min. 2 znaki).");
+  let email = String(input.email ?? "").trim().toLowerCase();
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Podaj poprawny e-mail.");
+  if (!email) email = slugEmail(name, "bank.pl");
+  if (state.clients.some((c) => c.email.toLowerCase() === email)) throw new Error("Klient z takim e-mailem już istnieje.");
+  const pin = /^\d{4}$/.test(String(input.pin ?? "")) ? String(input.pin) : uniquePin(state);
+  if (state.clients.some((c) => c.pin === pin)) throw new Error("Ten PIN jest już zajęty.");
+  const password = String(input.password ?? "").trim();
+  const pass = password.length >= 4 ? password : "bank123";
+  const client: Client = {
+    id: nid(state, "cli"),
+    name,
+    email,
+    password: pass,
+    pin,
+    phone: String(input.phone ?? "").trim().slice(0, 20),
+    createdAt: now.toISOString(),
+  } as Client;
+  state.clients.push(client);
+  return { client, message: `Klient ${name} dodany. Login: ${email}, hasło: ${pass}, PIN: ${pin}.` };
+}
+
+export function updateClient(
+  state: BankState,
+  input: { clientId: string; name?: string; email?: string; phone?: string; password?: string; pin?: string },
+): string {
+  const c = state.clients.find((x) => x.id === input.clientId);
+  if (!c) throw new Error("Nie znaleziono klienta.");
+  if (input.name !== undefined) {
+    const n = String(input.name).trim().slice(0, 80);
+    if (n.length < 2) throw new Error("Podaj imię i nazwisko (min. 2 znaki).");
+    c.name = n;
+  }
+  if (input.email !== undefined) {
+    const e = String(input.email).trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error("Podaj poprawny e-mail.");
+    if (state.clients.some((x) => x.id !== c.id && x.email.toLowerCase() === e)) throw new Error("Ten e-mail jest już zajęty.");
+    c.email = e;
+  }
+  if (input.phone !== undefined) c.phone = String(input.phone).slice(0, 20);
+  if (input.password !== undefined && String(input.password).length >= 4) c.password = String(input.password);
+  if (input.pin !== undefined && String(input.pin).length > 0) {
+    if (!/^\d{4}$/.test(String(input.pin))) throw new Error("PIN musi mieć 4 cyfry.");
+    if (state.clients.some((x) => x.id !== c.id && x.pin === String(input.pin))) throw new Error("Ten PIN jest już zajęty.");
+    c.pin = String(input.pin);
+  }
+  return "Dane klienta zaktualizowane.";
+}
+
+export function openAccount(
+  state: BankState,
+  input: { clientId: string; kind: "personal" | "business" | "savings"; name?: string; parentId?: string | null; dailyLimit?: number | null },
+  now: Date = new Date(),
+): { account: Account; message: string } {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const kind = input.kind === "business" || input.kind === "savings" ? input.kind : "personal";
+  let parentId: string | null = null;
+  if (input.parentId) {
+    const parent = state.accounts.find((a) => a.id === input.parentId && a.ownerId === client.id);
+    if (!parent) throw new Error("Nie znaleziono konta nadrzędnego (subkonta zakłada się pod konto firmowe klienta).");
+    if (parent.kind !== "business") throw new Error("Subkonto może powstać tylko pod kontem firmowym.");
+    parentId = parent.id;
+  }
+  const name = String(input.name ?? "").trim().slice(0, 80) || `${client.name} – konto ${kind === "business" ? "firmowe" : kind === "savings" ? "oszczędnościowe" : "osobiste"}`;
+  const account: Account = {
+    id: nid(state, "acc"),
+    ownerId: client.id,
+    ownerType: "client",
+    kind,
+    name,
+    number: newAccountNumber(state),
+    balance: 0,
+    status: "active",
+    createdAt: now.toISOString(),
+    parentId,
+    dailyLimit: typeof input.dailyLimit === "number" && input.dailyLimit > 0 ? Math.round(input.dailyLimit) : null,
+  };
+  state.accounts.push(account);
+  return { account, message: `Konto „${account.name}” otwarte. Numer: ${account.number}.` };
+}
+
+export function setAccountStatus(state: BankState, input: { accountId: string; status: AccountStatus }): string {
+  const acc = state.accounts.find((a) => a.id === input.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  if (acc.ownerType !== "client" && acc.ownerType !== "store") throw new Error("Tego konta nie można zmieniać z panelu.");
+  acc.status = input.status === "blocked" || input.status === "closed" ? input.status : "active";
+  return `Konto „${acc.name}”: ${acc.status === "active" ? "aktywne" : acc.status === "blocked" ? "zablokowane" : "zamknięte"}.`;
+}
+
+export function setAccountDailyLimit(state: BankState, input: { accountId: string; dailyLimit: number | null }): string {
+  const acc = state.accounts.find((a) => a.id === input.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  if (input.dailyLimit === null) {
+    acc.dailyLimit = null;
+    return "Limit dzienny wyłączony.";
+  }
+  const v = Math.round(Number(input.dailyLimit));
+  if (!Number.isFinite(v) || v < 0 || v > 1000000000) throw new Error("Podaj poprawny limit dzienny.");
+  acc.dailyLimit = v > 0 ? v : null;
+  return v > 0 ? `Limit dzienny ustawiony na ${(v / 100).toFixed(2)} zł.` : "Limit dzienny wyłączony.";
+}
+
+export function openCardForAccount(
+  state: BankState,
+  input: { accountId: string; pin?: string; limitSingle?: number; limitDaily?: number; virtual?: boolean },
+  now: Date = new Date(),
+): string {
+  const acc = state.accounts.find((a) => a.id === input.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  assertActive(acc);
+  const clientId = acc.ownerType === "client" ? acc.ownerId : acc.ownerType === "store" ? state.clients.find((c) => c.kasaRole === "owner" && c.kasaStoreId === acc.ownerId)?.id ?? "" : "";
+  if (!clientId) throw new Error("Karta może być wydana tylko do konta klienta albo konta firmowego sklepu.");
+  const pin = /^\d{4}$/.test(String(input.pin ?? "")) ? String(input.pin) : uniquePin(state);
+  const card: BankCard = {
+    id: nid(state, "kart"),
+    accountId: acc.id,
+    clientId,
+    number: newCardNumber(state),
+    barcode: newBarcode(state),
+    pin,
+    limitSingle: Math.max(100, Math.round(Number(input.limitSingle) || 100000)),
+    limitDaily: Math.max(100, Math.round(Number(input.limitDaily) || 300000)),
+    active: true,
+    virtual: Boolean(input.virtual),
+    createdAt: now.toISOString(),
+    spentToday: 0,
+    spentDay: "",
+  };
+  state.cards.unshift(card);
+  return `Karta wydana: ${card.number}, PIN ${card.pin}, kod kreskowy ${card.barcode}.`;
+}
+
+export function createBankEmployee(
+  state: BankState,
+  input: { name: string; role: "teller" | "manager"; pin?: string; accountName?: string },
+  now: Date = new Date(),
+): string {
+  const name = String(input.name ?? "").trim().slice(0, 80);
+  if (name.length < 2) throw new Error("Podaj imię i nazwisko pracownika banku.");
+  let pin = /^\d{4}$/.test(String(input.pin ?? "")) ? String(input.pin) : uniquePin(state);
+  if (state.staff.some((s) => s.pin === pin) || state.clients.some((c) => c.pin === pin)) throw new Error("Ten PIN jest już zajęty.");
+  const email = uniqueEmail(state, slugEmail(name, "bank.pl"));
+  const client: Client = {
+    id: nid(state, "cli"),
+    name,
+    email,
+    password: "bank123",
+    pin: uniquePin(state),
+    phone: "",
+  };
+  const account: Account = {
+    id: nid(state, "acc"),
+    ownerId: client.id,
+    ownerType: "client",
+    kind: "personal",
+    name: `${name} – konto osobiste`,
+    number: newAccountNumber(state),
+    balance: 0,
+    status: "active",
+    createdAt: now.toISOString(),
+    parentId: null,
+    dailyLimit: null,
+  };
+  state.clients.push(client);
+  state.accounts.push(account);
+  state.staff.push({ id: nid(state, "st"), name, role: input.role === "manager" ? "manager" : "teller", pin, accountId: account.id });
+  return `Pracownik banku ${name} (${input.role === "manager" ? "menedżer" : "pracownik"}) dodany. PIN: ${pin}. Konto osobiste do wynagrodzeń: ${account.number}.`;
 }
 
 /* ------------------------------ wynagrodzenia pracowników banku ------------------------------ */
@@ -696,10 +1378,11 @@ export function orderSalary(
   if (!staff) throw new Error("Nie znaleziono pracownika banku.");
   const acc = state.accounts.find((a) => a.id === staff.accountId);
   if (!acc) throw new Error("Pracownik nie ma konta osobistego.");
+  assertActive(acc);
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę wynagrodzenia.");
   const bankAcc = bankOperatingAccount(state);
-  if (bankAcc.balance < amount) throw new Error("Brak środków na rachunku operacyjnym banku.");
+  if (bankAcc.balance < amount) throw new Error("Brak środków na rachunku operacyjnym banku (konto firmowe banku).");
   const title = String(input.title ?? "").trim().slice(0, 80) || "Wynagrodzenie";
   const at = now.toISOString();
   bankAcc.balance -= amount;
@@ -710,16 +1393,161 @@ export function orderSalary(
   return `Wynagrodzenie ${(amount / 100).toFixed(2)} zł wypłacone na konto ${staff.name}.`;
 }
 
-/* ------------------------------ podatki ------------------------------ */
+/* ------------------------------ faktury, zlecenia (konto firmowe) ------------------------------ */
 
-/** VAT z paragonów kasy (23% wliczone w cenę) za dany miesiąc. */
+export function createInvoice(
+  state: BankState,
+  input: { clientId: string; accountId: string; number?: string; contractor: string; contractorNumber?: string; amountNet: number; vatRate?: number; dueDate: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  if (acc.kind !== "business") throw new Error("Faktury wystawiasz tylko z konta firmowego.");
+  assertActive(acc);
+  const contractor = String(input.contractor ?? "").trim().slice(0, 80);
+  if (contractor.length < 2) throw new Error("Podaj nazwę kontrahenta (min. 2 znaki).");
+  const net = Math.round(Number(input.amountNet));
+  if (!Number.isFinite(net) || net <= 0) throw new Error("Podaj poprawną kwotę netto faktury.");
+  const vatRate = [0, 5, 8, 23].includes(Number(input.vatRate)) ? Number(input.vatRate) : 23;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.dueDate))) throw new Error("Podaj termin płatności (RRRR-MM-DD).");
+  const gross = Math.round(net * (1 + vatRate / 100));
+  const number = String(input.number ?? "").trim().slice(0, 30) || `FV/${monthKey(now).replace("-", "/")}/${String(state.invoices.length + 1).padStart(3, "0")}`;
+  const contractorNumber = String(input.contractorNumber ?? "").replace(/\D/g, "");
+  if (contractorNumber && !accountByNumber(state, contractorNumber)) throw new Error("Konto kontrahenta nie istnieje w banku.");
+  const inv: Invoice = {
+    id: nid(state, "fv"),
+    accountId: acc.id,
+    number,
+    contractor,
+    contractorNumber,
+    amountNet: net,
+    vatRate,
+    amountGross: gross,
+    dueDate: String(input.dueDate),
+    status: "unpaid",
+    createdAt: now.toISOString(),
+    paidAt: null,
+  };
+  state.invoices.unshift(inv);
+  return `Faktura ${number} na ${(gross / 100).toFixed(2)} zł wystawiona.`;
+}
+
+export function payInvoice(state: BankState, input: { invoiceId: string }, now: Date = new Date()): string {
+  const inv = state.invoices.find((i) => i.id === input.invoiceId);
+  if (!inv) throw new Error("Nie znaleziono faktury.");
+  if (inv.status === "paid") throw new Error("Ta faktura jest już opłacona.");
+  const acc = state.accounts.find((a) => a.id === inv.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  assertActive(acc);
+  if (!inv.contractorNumber) throw new Error("Faktura nie ma konta kontrahenta w banku – nie można jej opłacić przelewem.");
+  const to = accountByNumber(state, inv.contractorNumber);
+  if (!to) throw new Error("Konto kontrahenta nie istnieje w banku.");
+  if (inv.amountGross > acc.balance) throw new Error("Brak środków na koncie firmowym.");
+  const at = now.toISOString();
+  acc.balance -= inv.amountGross;
+  to.balance += inv.amountGross;
+  inv.status = "paid";
+  inv.paidAt = at;
+  addTx(state, { accountId: acc.id, type: "invoice_pay", amount: -inv.amountGross, title: `Faktura ${inv.number} – ${inv.contractor}`, counterparty: `${inv.contractor} · ${to.number}`, createdAt: at });
+  addTx(state, { accountId: to.id, type: "invoice_receive", amount: inv.amountGross, title: `Faktura ${inv.number} od ${acc.name}`, counterparty: `${acc.name} · ${acc.number}`, createdAt: at });
+  return `Faktura ${inv.number} opłacona: ${(inv.amountGross / 100).toFixed(2)} zł.`;
+}
+
+export function createScheduledTransfer(
+  state: BankState,
+  input: { clientId: string; accountId: string; toNumber: string; amount: number; title: string; dueDate: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  assertActive(acc);
+  const to = accountByNumber(state, input.toNumber);
+  if (!to) throw new Error("Nie znaleziono konta odbiorcy.");
+  if (to.id === acc.id) throw new Error("Nie można zaplanować przelewu na to samo konto.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę przelewu.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.dueDate))) throw new Error("Podaj datę przelewu (RRRR-MM-DD).");
+  const title = String(input.title ?? "").trim().slice(0, 80) || "Przelew zaplanowany";
+  state.scheduled.unshift({
+    id: nid(state, "zcp"),
+    accountId: acc.id,
+    toNumber: to.number,
+    amount,
+    title,
+    dueDate: input.dueDate,
+    status: "planned",
+    note: "",
+    createdAt: now.toISOString(),
+  });
+  return `Zlecenie przelewu zaplanowane na ${input.dueDate}.`;
+}
+
+export function cancelScheduledTransfer(state: BankState, input: { scheduledId: string }): string {
+  const s = state.scheduled.find((x) => x.id === input.scheduledId);
+  if (!s) throw new Error("Nie znaleziono zlecenia.");
+  if (s.status !== "planned") throw new Error("To zlecenie nie jest już oczekujące.");
+  s.status = "cancelled";
+  return "Zlecenie przelewu anulowane.";
+}
+
+export function createStandingOrder(
+  state: BankState,
+  input: { clientId: string; accountId: string; toNumber: string; amount: number; title: string; firstDate: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = canUseAccountForClient(state, client, input.accountId);
+  assertActive(acc);
+  const to = accountByNumber(state, input.toNumber);
+  if (!to) throw new Error("Nie znaleziono konta odbiorcy.");
+  if (to.id === acc.id) throw new Error("Nie można ustawić zlecenia stałego na to samo konto.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę zlecenia stałego.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.firstDate))) throw new Error("Podaj datę pierwszego przelewu (RRRR-MM-DD).");
+  const title = String(input.title ?? "").trim().slice(0, 80) || "Zlecenie stałe";
+  state.standing.unshift({ id: nid(state, "zst"), accountId: acc.id, toNumber: to.number, amount, title, nextDate: input.firstDate, active: true, createdAt: now.toISOString() });
+  return `Zlecenie stałe ustawione: ${(amount / 100).toFixed(2)} zł co miesiąc, pierwszy przelew ${input.firstDate}.`;
+}
+
+export function cancelStandingOrder(state: BankState, input: { standingId: string }): string {
+  const s = state.standing.find((x) => x.id === input.standingId);
+  if (!s) throw new Error("Nie znaleziono zlecenia stałego.");
+  s.active = false;
+  return "Zlecenie stałe wyłączone.";
+}
+
+/* ------------------------------ gotówka, karty, podatki ------------------------------ */
+
+export function tellerCash(
+  state: BankState,
+  input: { tellerId: string; accountId: string; amount: number; kind: "deposit" | "withdraw" },
+  now: Date = new Date(),
+): string {
+  const acc = state.accounts.find((a) => a.id === input.accountId && (a.ownerType === "client" || a.ownerType === "store"));
+  if (!acc) throw new Error("Wybierz konto klienta.");
+  assertActive(acc);
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
+  if (input.kind === "deposit") {
+    acc.balance += amount;
+    addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
+    return `Wpłacono ${(amount / 100).toFixed(2)} zł gotówką na konto.`;
+  }
+  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  acc.balance -= amount;
+  addTx(state, { accountId: acc.id, type: "cash_withdraw", amount: -amount, title: "Wypłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
+  return `Wypłacono ${(amount / 100).toFixed(2)} zł gotówką z konta.`;
+}
+
 export function vatFromReceipts(receipts: { total: number; createdAt: string }[], month: string): { gross: number; vat: number; count: number } {
   const list = receipts.filter((r) => r.createdAt.startsWith(month));
   const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0);
   return { gross, vat: Math.round((gross * 23) / 123), count: list.length };
 }
 
-/** Dodaje/aktualizuje podatek VAT za miesiąc na podstawie paragonów kasy. */
 export function syncTaxes(state: BankState, receipts: { total: number; createdAt: string }[], now: Date = new Date()): string {
   const month = monthKey(now);
   const { gross, vat, count } = vatFromReceipts(receipts, month);
@@ -740,133 +1568,49 @@ export function syncTaxes(state: BankState, receipts: { total: number; createdAt
       paidAt: null,
     });
   }
-  return count > 0
-    ? `VAT za ${month}: ${(vat / 100).toFixed(2)} zł z ${count} paragonów kasy.`
-    : `Brak paragonów kasy w ${month}. VAT za ten miesiąc wynosi 0 zł.`;
+  return count > 0 ? `VAT za ${month}: ${(vat / 100).toFixed(2)} zł z ${count} paragonów kasy.` : `Brak paragonów kasy w ${month}. VAT za ten miesiąc wynosi 0 zł.`;
 }
 
-export function payTax(
-  state: BankState,
-  input: { taxId: string },
-  now: Date = new Date(),
-): string {
+export function payTax(state: BankState, input: { taxId: string }, now: Date = new Date()): string {
   const bill = state.taxes.find((t) => t.id === input.taxId);
   if (!bill) throw new Error("Nie znaleziono podatku.");
   if (bill.status === "paid") throw new Error("Ten podatek jest już zapłacony.");
   const acc = storeAccount(state);
   if (bill.amount > acc.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
+  const taxAcc = taxAccount(state);
   acc.balance -= bill.amount;
+  taxAcc.balance += bill.amount;
   bill.status = "paid";
   bill.paidAt = now.toISOString();
-  addTx(state, {
-    accountId: acc.id,
-    type: "tax",
-    amount: -bill.amount,
-    title: `${bill.kind} za ${bill.period}`,
-    counterparty: "Urząd Skarbowy",
-    createdAt: now.toISOString(),
-  });
+  addTx(state, { accountId: acc.id, type: "tax", amount: -bill.amount, title: `${bill.kind} za ${bill.period}`, counterparty: "Urząd Skarbowy", createdAt: now.toISOString() });
+  addTx(state, { accountId: taxAcc.id, type: "tax", amount: bill.amount, title: `${bill.kind} za ${bill.period} – KasaSklep`, counterparty: "Sklep – konto firmowe", createdAt: now.toISOString() });
   return `${bill.kind} za ${bill.period} zapłacony z konta firmowego.`;
 }
 
-/* ------------------------------ integracja z kasą (API) ------------------------------ */
+/* ------------------------------ integracja z kasą ------------------------------ */
 
-/**
- * Płatność kartą bankową w sklepie (terminal kasy).
- * Karta jest sprawdzana po numerze albo kodzie kreskowym. PIN karty jest wymagany, gdy kwota ≥ 50 zł.
- * Pieniądze idą z konta klienta na konto firmowe sklepu, tytuł: „Zakup w sklepie”.
- */
-export function payByCard(
-  state: BankState,
-  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string },
-  now: Date = new Date(),
-): { message: string; clientName: string; amount: number } {
-  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
-  const bar = String(input.barcode ?? "").replace(/\D/g, "");
-  if (!num && !bar) throw new Error("Podaj numer karty albo zeskanuj kod kreskowy karty.");
-  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
-  if (!card) throw new Error("Nie znaleziono karty w banku.");
-  if (!card.active) throw new Error("Karta jest zablokowana.");
-  const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
-  if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);
-  const today = dayKey(now);
-  const spent = card.spentDay === today ? card.spentToday : 0;
-  if (spent + amount > card.limitDaily) throw new Error(`Kwota przekracza dzienny limit karty (${(card.limitDaily / 100).toFixed(2)} zł, wykorzystano ${(spent / 100).toFixed(2)} zł).`);
-  if (amount >= 5000) {
-    if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty (wymagany przy kwocie od 50 zł).");
-    if (card.pin !== String(input.pin)) throw new Error("Błędny PIN karty.");
-  }
-  const acc = state.accounts.find((a) => a.id === card.accountId);
-  if (!acc) throw new Error("Nie znaleziono konta karty.");
-  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
-  const client = state.clients.find((c) => c.id === card.clientId);
-  const merchant = storeAccount(state);
-  const at = now.toISOString();
-  const title = (input.title || "Zakup w sklepie").slice(0, 80);
-  acc.balance -= amount;
-  merchant.balance += amount;
-  card.spentDay = today;
-  card.spentToday = spent + amount;
-  addTx(state, { accountId: acc.id, type: "code_pay", amount: -amount, title, counterparty: merchant.name, createdAt: at });
-  addTx(state, { accountId: merchant.id, type: "code_receive", amount, title, counterparty: `${client?.name ?? acc.name} · ${acc.number}`, createdAt: at });
-  return { message: `Zapłacono kartą ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
-}
-
-/** Dodaje brakujące elementy integracji (konto urzędu skarbowego, konta pracowników sklepu). */
-export function ensureBankExtras(state: BankState, now: Date = new Date()): void {
-  if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
-  if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
-  if (!state.accounts.some((a) => a.ownerType === "tax")) {
-    state.accounts.push({
-      id: "acc_tax",
-      ownerId: "tax",
-      ownerType: "tax",
-      kind: "business",
-      name: "Urząd Skarbowy – rachunek podatków",
-      number: "12102000010000000000001010",
-      balance: 0,
-      createdAt: now.toISOString(),
-    });
-  }
-  // Pracownicy sklepu, którzy mają konto w banku. Ola Wyrwij i Piotr Zieliński celowo nie mają konta (test braku konta).
-  const kasaStaff: { staffId: string; staffName: string; clientId: string; clientPin: string; accId: string; number: string; balance: number }[] = [
-    { staffId: "staff_seller", staffName: "Kasia Wiśniewska", clientId: "cli_kasia", clientPin: "4567", accId: "acc_kasia", number: "12102000010000000000001111", balance: 150000 },
-    { staffId: "staff_manager", staffName: "Marek Nowak", clientId: "cli_marek", clientPin: "5678", accId: "acc_marek", number: "12102000010000000000001212", balance: 240000 },
-  ];
-  for (const k of kasaStaff) {
-    if (!state.clients.some((c) => c.id === k.clientId)) {
-      state.clients.push({ id: k.clientId, name: k.staffName, email: `${k.clientId.replace("cli_", "")}@sklep.pl`, password: "sklep123", pin: k.clientPin, phone: "—" });
-    }
-    if (!state.accounts.some((a) => a.id === k.accId)) {
-      state.accounts.push({ id: k.accId, ownerId: k.clientId, ownerType: "client", kind: "personal", name: `${k.staffName} – konto osobiste (pracownik sklepu)`, number: k.number, balance: k.balance, createdAt: now.toISOString() });
-    }
-    if (!state.kasaLinks.some((l) => l.staffId === k.staffId)) {
-      state.kasaLinks.push({ staffId: k.staffId, staffName: k.staffName, accountId: k.accId });
-    }
-  }
-}
-
-/** Realizuje zlecenie wypłat pracowników sklepu z kasy (przelew z konta firmowego sklepu). */
 export function payKasaPayouts(
   state: BankState,
   input: { period: string; items: { staffId: string; name: string; amount: number }[] },
   now: Date = new Date(),
 ): PayoutOrder {
-  ensureBankExtras(state, now);
   const store = storeAccount(state);
   const items: PayoutItem[] = [];
   for (const it of input.items) {
     const name = String(it.name ?? "").slice(0, 80);
     const amount = Math.round(Number(it.amount));
+    const link = state.kasaLinks.find((l) => l.staffId === it.staffId);
+    const acc = link ? state.accounts.find((a) => a.id === link.accountId) : undefined;
+    if (!link || !acc || acc.status !== "active") {
+      items.push({ staffId: it.staffId, name, amount: amount > 0 ? amount : 0, status: "no_account", message: `${name} nie ma aktywnego konta osobistego w BankSawrk (skontaktuj się z bankiem).` });
+      continue;
+    }
     if (!Number.isFinite(amount) || amount <= 0) {
       items.push({ staffId: it.staffId, name, amount: 0, status: "error", message: "Nieprawidłowa kwota wypłaty." });
       continue;
     }
-    const link = state.kasaLinks.find((l) => l.staffId === it.staffId);
-    const acc = link ? state.accounts.find((a) => a.id === link.accountId) : undefined;
-    if (!link || !acc) {
-      items.push({ staffId: it.staffId, name, amount, status: "no_account", message: `${name} nie ma konta osobistego w BankSawrk.` });
+    if (store.status !== "active") {
+      items.push({ staffId: it.staffId, name, amount, status: "error", message: "Konto firmowe sklepu jest zablokowane." });
       continue;
     }
     if (store.balance < amount) {
@@ -878,7 +1622,7 @@ export function payKasaPayouts(
     store.balance -= amount;
     acc.balance += amount;
     addTx(state, { accountId: store.id, type: "salary", amount: -amount, title, counterparty: `${name} · ${acc.number}`, createdAt: at });
-    addTx(state, { accountId: acc.id, type: "salary", amount, title: `Wypłata z KasaSklep${input.period ? ` (${input.period})` : ""}`, counterparty: "KasaSklep – konto firmowe sklepu", createdAt: at });
+    addTx(state, { accountId: acc.id, type: "salary", amount, title: `Wypłata z KasaSklep${input.period ? ` (${input.period})` : ""}`, counterparty: "Sklep – konto firmowe", createdAt: at });
     items.push({ staffId: it.staffId, name, amount, status: "paid", message: `Wypłacono ${(amount / 100).toFixed(2)} zł na konto ${acc.number}.` });
   }
   const paid = items.filter((i) => i.status === "paid").length;
@@ -888,13 +1632,11 @@ export function payKasaPayouts(
   return order;
 }
 
-/** Płatność podatku sklepu (VAT/PIT/ZUS) z kasy: przelew z konta firmowego sklepu na konto Urzędu Skarbowego. */
 export function payKasaTax(
   state: BankState,
   input: { kind: TaxKind; period: string; amount: number; note?: string },
   now: Date = new Date(),
 ): TaxBill {
-  ensureBankExtras(state, now);
   const kind: TaxKind = input.kind === "PIT" ? "PIT" : input.kind === "ZUS" ? "ZUS" : "VAT";
   const period = String(input.period ?? "").slice(0, 20);
   if (!/^\d{4}-\d{2}$/.test(period)) throw new Error("Podaj okres podatku w formacie RRRR-MM.");
@@ -903,9 +1645,9 @@ export function payKasaTax(
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Kwota podatku musi być większa od zera.");
   const store = storeAccount(state);
+  assertActive(store);
   if (amount > store.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
-  const taxAcc = state.accounts.find((a) => a.ownerType === "tax");
-  if (!taxAcc) throw new Error("Brak konta Urzędu Skarbowego.");
+  const taxAcc = taxAccount(state);
   const at = now.toISOString();
   const note = String(input.note ?? "").slice(0, 160) || `Podatek ${kind} za ${period} (z kasy)`;
   if (!bill) {
@@ -920,20 +1662,194 @@ export function payKasaTax(
   bill.status = "paid";
   bill.paidAt = at;
   addTx(state, { accountId: store.id, type: "tax", amount: -amount, title: `${kind} za ${period}`, counterparty: "Urząd Skarbowy", createdAt: at });
-  addTx(state, { accountId: taxAcc.id, type: "tax", amount, title: `${kind} za ${period} – KasaSklep`, counterparty: "KasaSklep – konto firmowe sklepu", createdAt: at });
+  addTx(state, { accountId: taxAcc.id, type: "tax", amount, title: `${kind} za ${period} – KasaSklep`, counterparty: "Sklep – konto firmowe", createdAt: at });
   return bill;
 }
 
-/* ------------------------------ automatyczne porządki ------------------------------ */
+/**
+ * Zakłada konta bankowe pracownikom sklepu z kasy (każdy pracownik = klient banku z kontem osobistym).
+ * Właściciel sklepu dostaje też dostęp do konta firmowego sklepu.
+ */
+export function syncKasaStaff(
+  state: BankState,
+  kasaStaff: { id: string; name: string; role: string; storeId: string }[],
+  stores: { id: string; name: string }[],
+  now: Date = new Date(),
+): string[] {
+  const notes: string[] = [];
+  for (const st of kasaStaff) {
+    const sid = String(st.id || "").trim();
+    if (!sid) continue;
+    const name = String(st.name || "Pracownik sklepu").slice(0, 80);
+    let link = state.kasaLinks.find((l) => l.staffId === sid);
+    let client = state.clients.find((c) => c.kasaStaffId === sid || (link && c.id === link.clientId));
+    if (!client) {
+      const email = uniqueEmail(state, slugEmail(name, "sklep.pl"));
+      client = {
+        id: nid(state, "cli"),
+        name,
+        email,
+        password: "sklep123",
+        pin: uniquePin(state),
+        phone: "",
+        kasaStaffId: sid,
+        kasaStoreId: st.storeId,
+        kasaRole: st.role,
+      };
+      state.clients.push(client);
+      notes.push(`Konto klienta dla pracownika sklepu ${name} (${email}, PIN ${client.pin}).`);
+    } else {
+      client.name = name;
+      client.kasaStaffId = sid;
+      client.kasaStoreId = st.storeId;
+      client.kasaRole = st.role;
+    }
+    if (!link) {
+      let acc = state.accounts.find((a) => a.ownerType === "client" && a.ownerId === client!.id && a.kind === "personal");
+      if (!acc) {
+        acc = {
+          id: nid(state, "acc"),
+          ownerId: client.id,
+          ownerType: "client",
+          kind: "personal",
+          name: `${name} – konto osobiste (pracownik sklepu)`,
+          number: newAccountNumber(state),
+          balance: 0,
+          status: "active",
+          createdAt: now.toISOString(),
+          parentId: null,
+          dailyLimit: null,
+        };
+        state.accounts.push(acc);
+      }
+      link = { staffId: sid, staffName: name, storeId: st.storeId, role: st.role, clientId: client.id, accountId: acc.id };
+      state.kasaLinks.push(link);
+      notes.push(`Konto bankowe ${acc.number} dla ${name}.`);
+    } else {
+      link.staffName = name;
+      link.role = st.role;
+      link.storeId = st.storeId;
+    }
+    // Konto firmowe sklepu (osobne od konta firmowego banku).
+    if (st.role === "owner" && st.storeId) {
+      const storeName = stores.find((x) => x.id === st.storeId)?.name || "Sklep";
+      if (!state.accounts.some((a) => a.ownerType === "store" && a.ownerId === st.storeId)) {
+        state.accounts.push({
+          id: nid(state, "acc"),
+          ownerId: st.storeId,
+          ownerType: "store",
+          kind: "business",
+          name: `${storeName} – konto firmowe sklepu`,
+          number: newAccountNumber(state),
+          balance: 0,
+          status: "active",
+          createdAt: now.toISOString(),
+          parentId: null,
+          dailyLimit: null,
+        });
+        notes.push(`Konto firmowe sklepu ${storeName} utworzone.`);
+      }
+    }
+  }
+  return notes;
+}
 
-/** Wygaszenie przeterminowanych kodów, pobranie rat, oznaczenie zaległości. */
-export function runAutomation(state: BankState, now: Date = new Date()): string[] {
-  ensureBankExtras(state, now);
+/* ------------------------------ start i automaty ------------------------------ */
+
+/** Uzupełnia brakujące pola stanu (starsze zapisy w bazie). */
+export function ensureBankExtras(state: BankState, now: Date = new Date()): void {
+  if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
+  if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
+  if (!Array.isArray(state.invoices)) state.invoices = [];
+  if (!Array.isArray(state.scheduled)) state.scheduled = [];
+  if (!Array.isArray(state.standing)) state.standing = [];
+  if (!state.clock || !state.clock.at) state.clock = { at: now.toISOString(), realAt: now.toISOString(), speed: 1 };
+  for (const a of state.accounts) {
+    if (a.status === undefined) a.status = "active";
+    if (a.parentId === undefined) a.parentId = null;
+    if (a.dailyLimit === undefined) a.dailyLimit = null;
+  }
+  for (const c of state.cards) {
+    if (c.virtual === undefined) c.virtual = false;
+  }
+  if (!state.accounts.some((a) => a.ownerType === "bank")) {
+    state.accounts.push({
+      id: "acc_bank",
+      ownerId: "bank",
+      ownerType: "bank",
+      kind: "business",
+      name: "BankSawrk – konto firmowe banku (operacyjne)",
+      number: "12102000010000000000000606",
+      balance: 0,
+      status: "active",
+      createdAt: now.toISOString(),
+      parentId: null,
+      dailyLimit: null,
+    });
+  }
+  if (!state.accounts.some((a) => a.ownerType === "tax")) {
+    state.accounts.push({
+      id: "acc_tax",
+      ownerId: "tax",
+      ownerType: "tax",
+      kind: "business",
+      name: "Urząd Skarbowy – rachunek podatków",
+      number: "12102000010000000000001010",
+      balance: 0,
+      status: "active",
+      createdAt: now.toISOString(),
+      parentId: null,
+      dailyLimit: null,
+    });
+  }
+}
+
+/** Zlecenia zaplanowane i stałe: wykonuje te, których termin minął wg zegara banku. */
+export function processScheduled(state: BankState, now: Date): string[] {
+  const notes: string[] = [];
+  const today = dayKey(now);
+  for (const s of state.scheduled) {
+    if (s.status !== "planned" || s.dueDate > today) continue;
+    const from = state.accounts.find((a) => a.id === s.accountId);
+    const to = accountByNumber(state, s.toNumber);
+    if (!from || !to || from.status !== "active" || s.amount > from.balance) {
+      s.status = "failed";
+      s.note = !from || !to ? "Nie znaleziono konta." : from.status !== "active" ? "Konto źródłowe jest zablokowane." : "Brak środków na koncie.";
+      notes.push(`Zlecenie przelewu ${s.id} nie powiodło się: ${s.note}`);
+      continue;
+    }
+    from.balance -= s.amount;
+    to.balance += s.amount;
+    const at = now.toISOString();
+    addTx(state, { accountId: from.id, type: "scheduled", amount: -s.amount, title: s.title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
+    addTx(state, { accountId: to.id, type: "scheduled", amount: s.amount, title: s.title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
+    s.status = "done";
+    s.note = "";
+    notes.push(`Wykonano zlecenie przelewu: ${s.title} (${(s.amount / 100).toFixed(2)} zł).`);
+  }
+  for (const so of state.standing) {
+    if (!so.active || so.nextDate > today) continue;
+    const from = state.accounts.find((a) => a.id === so.accountId);
+    const to = accountByNumber(state, so.toNumber);
+    if (from && to && from.status === "active" && from.balance >= so.amount) {
+      from.balance -= so.amount;
+      to.balance += so.amount;
+      const at = now.toISOString();
+      addTx(state, { accountId: from.id, type: "standing", amount: -so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${to.name} · ${to.number}`, createdAt: at });
+      addTx(state, { accountId: to.id, type: "standing", amount: so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${from.name} · ${from.number}`, createdAt: at });
+      notes.push(`Zlecenie stałe: ${so.title} (${(so.amount / 100).toFixed(2)} zł).`);
+    }
+    so.nextDate = dayKey(addMonths(new Date(`${so.nextDate}T12:00:00`), 1));
+  }
+  return notes;
+}
+
+/** Automaty banku: wygaszenie kodów, raty, zlecenia, liczniki kart. Liczone wg zegara banku. */
+export function runAutomation(state: BankState, realNow: Date = new Date()): string[] {
+  const now = bankNow(state, realNow);
   const notes: string[] = [];
   for (const c of state.codes) {
-    if (c.status === "active" && Date.parse(c.expiresAt) <= now.getTime()) {
-      c.status = "expired";
-    }
+    if (c.status === "active" && Date.parse(c.expiresAt) <= now.getTime()) c.status = "expired";
   }
   const today = dayKey(now);
   for (const card of state.cards) {
@@ -943,5 +1859,30 @@ export function runAutomation(state: BankState, now: Date = new Date()): string[
     }
   }
   notes.push(...chargeDueInstallments(state, now));
+  notes.push(...processScheduled(state, now));
   return notes;
 }
+
+/** Oczekujące Wypłaty/wnioski — pomocnicze podsumowania statystyk. */
+export function managerStats(state: BankState) {
+  const pending = state.loans.filter((l) => l.status === "pending");
+  const approved = state.loans.filter((l) => l.status === "approved" || l.status === "paid");
+  const rejected = state.loans.filter((l) => l.status === "rejected");
+  const installments = state.loans.flatMap((l) => l.installments);
+  const overdue = installments.filter((i) => i.status === "overdue");
+  return {
+    loansTotal: state.loans.length,
+    pending: pending.length,
+    approvedCount: approved.length,
+    rejectedCount: rejected.length,
+    approvedValue: approved.reduce((s, l) => s + l.amount, 0),
+    overdueCount: overdue.length,
+    overdueValue: overdue.reduce((s, i) => s + i.total, 0),
+    depositsValue: state.deposits.filter((d) => d.status === "active").reduce((s, d) => s + d.amount, 0),
+    depositsCount: state.deposits.filter((d) => d.status === "active").length,
+    clientsCount: state.clients.length,
+    accountsCount: state.accounts.filter((a) => a.ownerType === "client").length,
+  };
+}
+
+export { digits };

@@ -51,6 +51,33 @@ export async function saveBankState(state: BankState): Promise<void> {
   if (!res.ok) await fail(res, "Nie udało się zapisać danych banku");
 }
 
+export interface KasaStaffRow {
+  id: string;
+  name: string;
+  role: string;
+  storeId: string;
+}
+
+export interface KasaStoreRow {
+  id: string;
+  name: string;
+}
+
+/** Pracownicy sklepu z kasy (tabela staff) – bank zakłada im konta automatycznie. */
+export async function loadKasaStaff(): Promise<{ staff: KasaStaffRow[]; stores: KasaStoreRow[] }> {
+  const h = headers();
+  const [staffRes, storesRes] = await Promise.all([
+    fetch(`${SUPABASE_URL}/rest/v1/staff?select=id,name,role,store_id`, { headers: h, cache: "no-store" }),
+    fetch(`${SUPABASE_URL}/rest/v1/stores?select=id,name`, { headers: h, cache: "no-store" }),
+  ]);
+  const staff = staffRes.ok ? ((await staffRes.json()) as { id: string; name: string; role: string; store_id: string }[]) : [];
+  const stores = storesRes.ok ? ((await storesRes.json()) as { id: string; name: string }[]) : [];
+  return {
+    staff: staff.map((s) => ({ id: s.id, name: s.name, role: s.role, storeId: s.store_id })),
+    stores: stores.map((s) => ({ id: s.id, name: s.name })),
+  };
+}
+
 export interface KasaReceipt {
   id: string;
   total: number;
@@ -60,7 +87,7 @@ export interface KasaReceipt {
 /** Odczyty z kasy (tabela receipts) – do wyliczenia VAT w zakładce Podatki. */
 export async function loadKasaReceipts(): Promise<KasaReceipt[]> {
   const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/receipts?select=id,total,created_at&order=created_at.desc&limit=500`,
+    `${SUPABASE_URL}/rest/v1/receipts?select=id,total,created_at&order=created_at.desc&limit=2000`,
     { headers: headers(), cache: "no-store" },
   );
   if (!res.ok) await fail(res, "Nie udało się odczytać paragonów kasy");
