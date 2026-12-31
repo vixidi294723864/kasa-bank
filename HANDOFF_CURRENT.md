@@ -32,3 +32,8 @@ Właściciel preferuje Sol do standardowych prac i tańsze modele do prostych, m
 ## Checkpoint 22:40
 
 Właściciel zlecił mały etap administracji promocjami w trybie PIN. Implementacja nie została rozpoczęta, bo lokalny checkout jest starszy i system plików tylko do odczytu. Przed pracą pobierz aktualny branch, zachowaj zmiany i sprawdź status. Kasa w trybie PIN nadal nie została wdrożona.
+
+
+## Dodatkowy checkpoint 22:32 — bezpieczeństwo katalogu
+- Commit kodu `85f73bc828a468f01d9db0859c9a01ff030dbd6b`: `kasa_pin_catalog_write` po blokadzie sklepu odrzuca modyfikację cen, produktów, kategorii i rabatów przy oczekującej rezerwacji bankowej. HTTP 409 ma właściwy komunikat. Dodano regresję PGlite: oczekujące rozliczenie własnego sklepu blokuje zapis; oczekujące rozliczenie innego sklepu nie blokuje. Test `scripts/kasa-pin-test.mjs` przeszedł wraz z 15-tabelowym restore i pozostałymi rolami/limitami.
+- To mały zakończony fragment, nie pełne zarządzanie promocjami lub kuponami. Produkcja bez zmian; wszystkie wcześniejsze warunki przełączenia pozostają.
