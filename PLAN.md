@@ -68,3 +68,16 @@ npm run build
 - Wyglądu kasy (zielony motyw, układ) i wyglądu banku (biało-czerwony) – bez zmiany szaty przy poprawkach.
 - Blokady panelu menedżera, wspólnej puli nadgodzin i zasad wypłat (kara = minus) – opisane w `PROJECT.md`.
 - Integracji bankowych w banku (konta, przelewy, lokaty, kredyty) – działa; zmiany w `bank/src/lib/bank.ts` wymagają zgodności z zapisanym dokumentem `bank_records` (nowe pola dodawać w `ensureBankExtras`, nie usuwać starych).
+
+## Ulepszenia od Sawrka (kolejka na następne rundy)
+
+1. Usunięcie danych demo i pełne podpięcie pod bazę (bank i kasa bez seeda; wszystko trwałe w Supabase).
+2. Logowanie na konto firmowe (osobne logowanie właściciela sklepu / firmy).
+3. Saldo stale widoczne w prawym górnym rogu (po każdej stronie banku).
+4. Symulacja płynącego czasu (przesuwanie daty w banku: odsetki lokat, raty kredytów, kody).
+5. Rozdzielenie konta firmowego sklepu (zarządza właściciel sklepu) od konta firmowego banku (rachunek operacyjny banku).
+6. Menedżer ma wszystkie uprawnienia pracownika banku + swoje + zakładanie i zarządzanie kontami bankowymi.
+7. Rozbudowane wnioski kredytowe (zarobki, stan cywilny, wiek, zatrudnienie itp.) z licznikiem % spłacalności widocznym dla menedżera.
+8. Pracownik wpisuje własne oprocentowanie kredytu; menedżer zatwierdza albo zwiększa/zmniejsza.
+9. Wcześniejsza spłata: całości, części kapitału albo wybranej raty, bez odsetek.
+10. Więcej funkcji bankowych.
