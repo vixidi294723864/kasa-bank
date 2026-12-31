@@ -10,17 +10,22 @@ import { fmtPln } from "@/lib/money";
 import { canOpenPayouts, canViewPayRow } from "@/lib/permissions";
 import {
   calcPeriodPay,
+  dayKeyOf,
   fmtHours,
+  grantStatusNow,
   isPaidRole,
   normalizeWorkSettings,
+  OVERTIME_STATUS_LABEL,
   PAY_PERIOD_LABEL,
   payPeriodBounds,
+  poolSummary,
   roleLabel,
   roleRateFor,
+  weekStartDay,
   type PayPeriodKind,
 } from "@/lib/work";
-import { loadPayBonusesView, loadWorkSettings } from "@/lib/work-actions";
-import type { Shift, Staff, WorkSettings } from "@/lib/types";
+import { loadOvertimeGrants, loadPayBonusesView, loadWorkSettings } from "@/lib/work-actions";
+import type { OvertimeGrant, Shift, Staff, WorkSettings } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
 const PERIOD_ORDER: PayPeriodKind[] = ["all", "currentMonth", "prevMonth", "week", "day", "range"];
@@ -32,6 +37,7 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(() => normalizeWorkSettings(null));
   const [bonusTotals, setBonusTotals] = useState<Record<string, number>>({});
+  const [grants, setGrants] = useState<OvertimeGrant[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
 
@@ -46,14 +52,16 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
 
   const load = useCallback(async () => {
     try {
-      const [s, ws, bonuses] = await Promise.all([
+      const [s, ws, bonuses, gs] = await Promise.all([
         backend.listShifts(store.id),
         loadWorkSettings(backend, store.id),
         loadPayBonusesView(staff, backend, store.id, staffList),
+        loadOvertimeGrants(backend, store.id),
       ]);
       setShifts(s);
       setSettings(ws);
       setBonusTotals(bonuses.totals);
+      setGrants(gs);
       setLoadError("");
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać wypłat.");
@@ -226,6 +234,44 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
           </table>
         </div>
       </Card>
+
+      {(() => {
+        const nowMs = Date.now();
+        const today = dayKeyOf(nowMs);
+        const pool = poolSummary(grants, today, settings, nowMs);
+        const weekGrants = grants
+          .filter((g) => g.day >= weekStartDay(today))
+          .sort((a, b) => b.day.localeCompare(a.day) || b.createdAt.localeCompare(a.createdAt));
+        return (
+          <Card className="p-4">
+            <div className="text-sm font-extrabold text-slate-900">Wspólna pula nadgodzin (ten tydzień)</div>
+            <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-xs font-semibold text-slate-600">
+              <span>Pula: <span className="text-slate-900">{fmtHours(pool.poolMinutes / 60)}</span></span>
+              <span>Zaakceptowane: <span className="text-emerald-700">{fmtHours(pool.acceptedMinutes / 60)}</span></span>
+              <span>Oczekujące: <span className="text-amber-700">{fmtHours(pool.pendingMinutes / 60)}</span></span>
+              <span>Zostało: <span className="text-slate-900">{fmtHours(pool.remainingMinutes / 60)}</span></span>
+            </div>
+            {weekGrants.length > 0 ? (
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {weekGrants.map((g) => {
+                  const st = grantStatusNow(g, nowMs);
+                  const who = staffList.find((s) => s.id === g.staffId)?.name ?? "—";
+                  return (
+                    <li key={g.id} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                      {who}: {fmtHours(g.minutes / 60)} · {g.day}
+                      <Badge color={st === "pending" ? "amber" : st === "rejected" ? "rose" : st === "auto_accepted" ? "blue" : "emerald"}>
+                        {OVERTIME_STATUS_LABEL[st]}
+                      </Badge>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="mt-1 text-xs text-slate-500">Brak zleceń nadgodzin w tym tygodniu.</div>
+            )}
+          </Card>
+        );
+      })()}
 
       <div className="px-1 text-xs font-medium text-slate-500">
         Godziny z raportów oddanych i zatwierdzonych (okres wg daty zamknięcia zmiany). Nadgodziny płatne stawką ×{" "}

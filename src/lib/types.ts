@@ -436,13 +436,16 @@ export interface WorkSettings {
   dailyMaxMinutes: number;
   /** Mnożnik nadgodzin w procentach (np. 150 = 1,5× stawki zwykłej). */
   overtimeMultiplierPercent: number;
-  /** Tygodniowa pula nadgodzin na pracownika w minutach (0 = brak nadgodzin). */
+  /** Wspólna tygodniowa pula nadgodzin dla wszystkich pracowników w minutach (0 = brak nadgodzin). */
   weeklyOvertimePoolMinutes: number;
   /** Stawki godzinowe ról (grosze za godzinę). */
   roleRates: RolePayRates;
 }
 
-/** Zlecenie nadgodzin dla pracownika na konkretny dzień (z puli tygodniowej). */
+/** Status zlecenia nadgodzin: oczekuje na decyzję pracownika, zaakceptowane, zaakceptowane automatycznie po 24 h, odrzucone. */
+export type OvertimeGrantStatus = "pending" | "accepted" | "auto_accepted" | "rejected";
+
+/** Zlecenie nadgodzin dla pracownika na konkretny dzień (z wspólnej tygodniowej puli). */
 export interface OvertimeGrant {
   id: string;
   storeId: string;
@@ -453,6 +456,9 @@ export interface OvertimeGrant {
   grantedById: string;
   grantedByName: string;
   createdAt: string;
+  /** Status akceptacji przez pracownika (brak = stary wpis, traktowany jak zaakceptowany). */
+  status?: OvertimeGrantStatus;
+  decidedAt?: string | null;
 }
 
 /** Stawka godzinowa pracownika (grosze za godzinę; stara tabela – stawki są teraz ustalane dla roli). */

@@ -23,6 +23,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, cx } from "@/components/ui";
 import { ROLE_LABEL } from "@/lib/types";
+import { normalizeWorkSettings, workGate, WORK_GATE_MESSAGES } from "@/lib/work";
+import { loadOvertimeGrants, loadWorkSettings } from "@/lib/work-actions";
+import type { OvertimeGrant, Shift, WorkSettings } from "@/lib/types";
 import { tabsForRole, type PosCtx, type PosTab } from "./ctx";
 import { AutoPromocjePanel } from "./panels/AutoPromocjePanel";
 import { CardsPanel } from "./panels/CardsPanel";
@@ -106,6 +109,61 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
 
   const ctx: PosCtx = { ...pos, toast };
 
+  // Menedżer: cały panel zablokowany, dopóki nie pracuje na otwartej zmianie (Start pracy, bez przerwy).
+  // Kasjer ma blokadę tylko kasy (w SaleTab). Właściciel zawsze może wszystko.
+  const isManager = staff.role === "manager";
+  const [panelShift, setPanelShift] = useState<Shift | null>(null);
+  const [panelSettings, setPanelSettings] = useState<WorkSettings>(() => normalizeWorkSettings(null));
+  const [panelGrants, setPanelGrants] = useState<OvertimeGrant[]>([]);
+  const [panelNow, setPanelNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isManager) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [shifts, ws, gs] = await Promise.all([
+          pos.backend.listShifts(store.id),
+          loadWorkSettings(pos.backend, store.id),
+          loadOvertimeGrants(pos.backend, store.id),
+        ]);
+        if (cancelled) return;
+        const open = shifts.filter((s) => !s.closedAt).sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0] ?? null;
+        setPanelShift(open);
+        setPanelSettings(ws);
+        setPanelGrants(gs);
+        setPanelNow(Date.now());
+      } catch {
+        // błąd odczytu nie może zablokować panelu na stałe
+      }
+    };
+    void load();
+    const t = setInterval(() => void load(), 10000);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isManager, pos.backend, store.id]);
+  const panelGate = useMemo(
+    () => (isManager ? workGate(panelShift, staff, panelSettings, panelGrants, panelNow) : { ok: true }),
+    [isManager, panelShift, staff, panelSettings, panelGrants, panelNow],
+  );
+  const panelBlocked = isManager && !panelGate.ok && tab !== "zmiana";
+  const panelMessage =
+    panelGate.reason === WORK_GATE_MESSAGES.noShift
+      ? "Brak otwartej zmiany – poczekaj, aż właściciel otworzy zmianę."
+      : panelGate.reason === WORK_GATE_MESSAGES.notStarted
+        ? "Rozpocznij pracę, żeby korzystać z panelu."
+        : panelGate.reason === WORK_GATE_MESSAGES.ended
+          ? "Zakończyłeś pracę na tej zmianie – panel jest zablokowany do następnej zmiany."
+          : panelGate.reason === WORK_GATE_MESSAGES.onBreak
+            ? "Jesteś na przerwie – kliknij „Wracam”, żeby korzystać z panelu."
+            : panelGate.reason === WORK_GATE_MESSAGES.dailyLimit
+              ? "Osiągnięto dzienny limit godzin pracy – panel jest zablokowany."
+              : "Panel jest zablokowany.";
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-slate-100">
       <header className="z-20 border-b border-slate-200 bg-white/95 px-3 pt-2.5 backdrop-blur sm:px-5">
@@ -167,8 +225,28 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4">
-        {tab === "sprzedaz" ? <SaleTab pos={ctx} /> : null}
-        {tab !== "sprzedaz" ? (
+        {panelBlocked ? (
+          <div className="mx-auto grid w-full max-w-xl flex-1 place-items-center">
+            <div className="w-full rounded-3xl border border-amber-200 bg-white p-8 text-center shadow-xl shadow-amber-200/20">
+              <div className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-amber-100 text-amber-700">
+                <ClockIcon className="h-7 w-7" />
+              </div>
+              <div className="text-xl font-extrabold text-slate-900">Panel zablokowany</div>
+              <p className="mt-2 text-sm font-semibold text-amber-800">{panelMessage}</p>
+              <p className="mt-1 text-sm text-slate-500">
+                Menedżer korzysta z panelu (kasa, produkty, promocje, kupony, zwroty, wypłaty) tylko podczas pracy na otwartej zmianie.
+              </p>
+              <button
+                onClick={() => setTab("zmiana")}
+                className="mt-5 inline-flex h-12 cursor-pointer items-center gap-2 rounded-2xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-md shadow-emerald-600/20 transition hover:bg-emerald-700"
+              >
+                <ClockIcon className="h-4 w-4" /> Przejdź do zakładki „Zmiana”
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {!panelBlocked && tab === "sprzedaz" ? <SaleTab pos={ctx} /> : null}
+        {!panelBlocked && tab !== "sprzedaz" ? (
           <div className="mx-auto min-h-0 w-full max-w-6xl flex-1 overflow-y-auto pb-6">
             {tab === "historia" ? <HistoryPanel pos={ctx} /> : null}
             {tab === "zwroty" ? <ReturnsPanel pos={ctx} /> : null}

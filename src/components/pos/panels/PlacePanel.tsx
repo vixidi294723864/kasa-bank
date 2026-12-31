@@ -273,18 +273,18 @@ export function PlacePanel({ pos }: { pos: PosCtx }) {
                   <span className="mt-1 block text-xs text-slate-500">Stawka zwykła × mnożnik, np. 1,5 = o 50% więcej za godzinę nadgodzin.</span>
                 </label>
                 <label className="block">
-                  <span className="mb-1.5 block text-sm font-semibold text-slate-700">Tygodniowa pula nadgodzin (na osobę)</span>
+                  <span className="mb-1.5 block text-sm font-semibold text-slate-700">Tygodniowa pula nadgodzin (wspólna dla wszystkich)</span>
                   <div className="flex items-center gap-1.5">
                     <Input inputMode="decimal" value={poolHoursText} onChange={(e) => setPoolHoursText(e.target.value.replace(/[^\d.,]/g, ""))} className="h-11 text-sm font-bold" />
                     <span className="text-sm font-semibold text-slate-500">godz.</span>
                   </div>
-                  <span className="mt-1 block text-xs text-slate-500">Np. 10 godzin nadgodzin tygodniowo na pracownika (tydzień od poniedziałku). 0 = bez nadgodzin.</span>
+                  <span className="mt-1 block text-xs text-slate-500">Np. 10 godzin nadgodzin tygodniowo do podziału między wszystkich pracowników (tydzień od poniedziałku). Menedżer dzieli tę pulę; zlecenia oczekujące rezerwują godziny, a odrzucone wracają do puli. 0 = bez nadgodzin.</span>
                 </label>
               </div>
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex items-start gap-1.5 text-xs font-medium text-slate-500">
                   <Timer className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  Dzienny limit liczy się na osobę i na dzień. Po jego osiągnięciu dalszy czas to nadgodziny tylko w ramach zlecenia menedżera; bez zlecenia nowy czas nie jest liczony.
+                  Dzienny limit liczy się na osobę i na dzień. Po jego osiągnięciu dalszy czas to nadgodziny tylko w ramach zaakceptowanego zlecenia menedżera; bez zlecenia nowy czas nie jest liczony. Menedżer dzieli wspólną pulę tygodniową między pracowników, a zlecenia czekają na akceptację pracownika (brak decyzji przez 24 h = automatyczna akceptacja).
                 </div>
                 <Btn onClick={saveWork} disabled={busy}>
                   {busy ? <Spinner className="h-4 w-4" /> : <Save className="h-4 w-4" />} Zapisz ustawienia pracy
@@ -310,7 +310,7 @@ export function PlacePanel({ pos }: { pos: PosCtx }) {
             <span className="font-bold text-slate-900">{settings.dailyMaxMinutes > 0 ? `${dec(settings.dailyMaxMinutes / 60)} godz.` : "bez limitu"}</span>
           </span>
           <span>
-            Nadgodziny: <span className="font-bold text-slate-900">×{dec(settings.overtimeMultiplierPercent / 100)}</span>, pula{" "}
+            Nadgodziny: <span className="font-bold text-slate-900">×{dec(settings.overtimeMultiplierPercent / 100)}</span>, wspólna pula{" "}
             <span className="font-bold text-slate-900">{dec(settings.weeklyOvertimePoolMinutes / 60)} godz./tydzień</span>
           </span>
         </Card>

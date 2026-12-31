@@ -26,9 +26,12 @@ import {
   computeShiftReport,
   dayKeyOf,
   DEFAULT_WORK_SETTINGS,
+  fmtHours,
+  grantStatusNow,
   isOnBreak,
   isPaidRole,
   normalizeWorkSettings,
+  PANEL_GATE_MESSAGES,
   payForHours,
   payForWork,
   poolRemainingMinutes,
@@ -36,6 +39,7 @@ import {
   reportDueAt,
   roleRateFor,
   workGate,
+  WORK_GATE_MESSAGES,
   type WorkGate,
 } from "./work";
 import type {
@@ -73,20 +77,63 @@ export function normalizeOvertimeGrants(raw: unknown): OvertimeGrant[] {
       grantedById: String(r.grantedById ?? ""),
       grantedByName: String(r.grantedByName ?? ""),
       createdAt: String(r.createdAt ?? ""),
+      status: (["pending", "accepted", "auto_accepted", "rejected"].includes(String(r.status)) ? r.status : "accepted") as OvertimeGrant["status"],
+      decidedAt: r.decidedAt ? String(r.decidedAt) : null,
     }))
     .filter((g) => g.id && g.staffId && /^\d{4}-\d{2}-\d{2}$/.test(g.day) && g.minutes > 0);
 }
 
-export async function loadOvertimeGrants(backend: Backend, storeId: string): Promise<OvertimeGrant[]> {
-  return normalizeOvertimeGrants(await backend.getSetting(storeId, OVERTIME_GRANTS_KEY));
+/** Wczytuje zlecenia i rozlicza automatyczną akceptację po 24 h od zlecenia. */
+export async function loadOvertimeGrants(backend: Backend, storeId: string, now: Date = new Date()): Promise<OvertimeGrant[]> {
+  const nowMs = now.getTime();
+  return normalizeOvertimeGrants(await backend.getSetting(storeId, OVERTIME_GRANTS_KEY)).map((g) => {
+    const s = grantStatusNow(g, nowMs);
+    return s === g.status ? g : { ...g, status: s, decidedAt: g.decidedAt ?? (s === "auto_accepted" ? new Date(Date.parse(g.createdAt) + 24 * 60 * 60 * 1000).toISOString() : null) };
+  });
 }
 
-/** Zlecenie nadgodzin (menedżer/właściciel) z tygodniowej puli pracownika. */
+/**
+ * Brama całego panelu dla menedżera: gdy nie pracuje (nie zaczął pracy, skończył, przerwa,
+ * brak zmiany), nie może korzystać z panelu. Właściciel zawsze może. Zwraca null albo komunikat.
+ */
+export async function panelGateMessageFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  now: Date = new Date(),
+): Promise<string | null> {
+  if (actor.role !== "manager") return null;
+  const gate = await getWorkGateFor(backend, storeId, actor, now);
+  if (gate.ok) return null;
+  if (gate.reason === WORK_GATE_MESSAGES.noShift) return PANEL_GATE_MESSAGES.noShift;
+  if (gate.reason === WORK_GATE_MESSAGES.notStarted) return PANEL_GATE_MESSAGES.notStarted;
+  if (gate.reason === WORK_GATE_MESSAGES.ended) return PANEL_GATE_MESSAGES.ended;
+  if (gate.reason === WORK_GATE_MESSAGES.onBreak) return PANEL_GATE_MESSAGES.onBreak;
+  if (gate.reason === WORK_GATE_MESSAGES.dailyLimit) return PANEL_GATE_MESSAGES.dailyLimit;
+  return PANEL_GATE_MESSAGES.noAccess;
+}
+
+/** Strażnik warstwy danych dla panelu menedżera (rzuca komunikat, gdy menedżer nie pracuje). */
+export async function assertCanUsePanelFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const msg = await panelGateMessageFor(actor, backend, storeId, now);
+  if (msg) throw new Error(msg);
+}
+
+/**
+ * Zlecenie nadgodzin (menedżer/właściciel) ze wspólnej tygodniowej puli.
+ * Nowe zlecenie jest „oczekujące” – rezerwuje pulę, a nadgodziny działają po akceptacji pracownika
+ * (albo automatycznie po 24 h). Menedżer zleca tylko, gdy sam pracuje; właściciel zawsze.
+ */
 export async function addOvertimeGrantFor(
   actor: WorkActor,
   backend: Backend,
   storeId: string,
-  input: { staffId: string; minutes: number; day?: string },
+  input: { staffId: string; hours?: number; minutes?: number; day?: string },
   now: Date = new Date(),
 ): Promise<OvertimeGrant> {
   assertCanManageOvertime(actor);
@@ -94,19 +141,21 @@ export async function addOvertimeGrantFor(
   const target = staffList.find((s) => s.id === input.staffId);
   if (!target) throw new Error("Nie znaleziono pracownika.");
   if (!isPaidRole(target.role)) throw new Error(OWNER_NO_PAY_MESSAGE);
-  const minutes = Math.round(Number(input.minutes));
+  const minutes = input.hours !== undefined ? Math.round(Number(input.hours) * 60) : Math.round(Number(input.minutes));
   if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 720) {
-    throw new Error("Podaj liczbę minut nadgodzin od 1 do 720.");
+    throw new Error("Podaj liczbę godzin nadgodzin od 0,25 do 12 (np. 2,5).");
   }
   const day = input.day && /^\d{4}-\d{2}-\d{2}$/.test(input.day) ? input.day : dayKeyOf(now.getTime());
   const settings = await loadWorkSettings(backend, storeId);
   if (settings.weeklyOvertimePoolMinutes <= 0) {
-    throw new Error("Właściciel nie ustawił puli nadgodzin (0 min tygodniowo).");
+    throw new Error("Właściciel nie ustawił puli nadgodzin (0 godz. tygodniowo).");
   }
-  const grants = await loadOvertimeGrants(backend, storeId);
-  const remaining = poolRemainingMinutes(grants, target.id, day, settings);
-  if (remaining <= 0) throw new Error("Pula nadgodzin tego pracownika na ten tydzień jest wyczerpana.");
-  if (minutes > remaining) throw new Error(`Zostało tylko ${remaining} min puli nadgodzin w tym tygodniu.`);
+  // Menedżer zleca nadgodziny tylko, gdy sam pracuje na otwartej zmianie (właściciel zawsze).
+  if (actor.role === "manager") await assertCanUsePanelFor(actor, backend, storeId, now);
+  const grants = await loadOvertimeGrants(backend, storeId, now);
+  const remaining = poolRemainingMinutes(grants, target.id, day, settings, now.getTime());
+  if (remaining <= 0) throw new Error("Wspólna pula nadgodzin na ten tydzień jest wyczerpana.");
+  if (minutes > remaining) throw new Error(`Zostało tylko ${fmtHours(remaining / 60)} wspólnej puli nadgodzin w tym tygodniu.`);
   const grant: OvertimeGrant = {
     id: newId("otg"),
     storeId,
@@ -116,9 +165,36 @@ export async function addOvertimeGrantFor(
     grantedById: actor.id,
     grantedByName: actor.name,
     createdAt: now.toISOString(),
+    status: "pending",
+    decidedAt: null,
   };
   await backend.saveSetting(storeId, OVERTIME_GRANTS_KEY, [...grants, grant]);
   return grant;
+}
+
+/**
+ * Decyzja pracownika o zleconych nadgodzinach: akceptacja albo odrzucenie.
+ * Odrzucone nadgodziny nie obowiązują, a ich godziny wracają do wspólnej puli.
+ */
+export async function respondOvertimeGrantFor(
+  actor: WorkActor,
+  backend: Backend,
+  storeId: string,
+  grantId: string,
+  accept: boolean,
+  now: Date = new Date(),
+): Promise<OvertimeGrant> {
+  if (!isPaidRole(actor.role)) throw new Error(OWNER_NO_PAY_MESSAGE);
+  const grants = await loadOvertimeGrants(backend, storeId, now);
+  const idx = grants.findIndex((g) => g.id === grantId);
+  if (idx < 0) throw new Error("Nie znaleziono zlecenia nadgodzin.");
+  const g = grants[idx];
+  if (g.staffId !== actor.id) throw new Error("Możesz zdecydować tylko o swoich nadgodzinach.");
+  if (grantStatusNow(g, now.getTime()) !== "pending") throw new Error("To zlecenie zostało już rozliczone.");
+  const next: OvertimeGrant = { ...g, status: accept ? "accepted" : "rejected", decidedAt: now.toISOString() };
+  const all = grants.map((x, i) => (i === idx ? next : x));
+  await backend.saveSetting(storeId, OVERTIME_GRANTS_KEY, all);
+  return next;
 }
 
 /** Cofnięcie zlecenia nadgodzin (menedżer/właściciel). */
@@ -127,9 +203,11 @@ export async function removeOvertimeGrantFor(
   backend: Backend,
   storeId: string,
   grantId: string,
+  now: Date = new Date(),
 ): Promise<void> {
   assertCanManageOvertime(actor);
-  const grants = await loadOvertimeGrants(backend, storeId);
+  if (actor.role === "manager") await assertCanUsePanelFor(actor, backend, storeId, now);
+  const grants = await loadOvertimeGrants(backend, storeId, now);
   const next = grants.filter((g) => g.id !== grantId);
   if (next.length === grants.length) throw new Error("Nie znaleziono zlecenia nadgodzin.");
   await backend.saveSetting(storeId, OVERTIME_GRANTS_KEY, next);
@@ -384,7 +462,7 @@ export async function closeShiftFor(
 export async function submitReportFor(
   actor: WorkActor,
   backend: Backend,
-  shift: Shift,
+  shift: Shift, // raport oddaje się po zamknięciu zmiany (menedżer pracuje na następnej albo właściciel)
   edits: {
     hours?: Record<string, number>;
     regular?: Record<string, number>;
@@ -568,3 +646,4 @@ export function payDisplay(hours: number, rate: number, bonusesTotal: number) {
 }
 
 export { DEFAULT_WORK_SETTINGS, payForWork, roleRateFor, poolUsedMinutes };
+export { PANEL_GATE_MESSAGES } from "./work";

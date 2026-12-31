@@ -69,6 +69,7 @@ import {
   loadWorkSettings,
   openShiftFor,
   removeOvertimeGrantFor,
+  respondOvertimeGrantFor,
   reviewReportFor,
   saveWorkSettingsForOwner,
   setRoleRateForOwner,
@@ -496,31 +497,34 @@ describe("dzienny limit godzin i nadgodziny z tygodniową pulą", () => {
   it("menedżer zleca nadgodziny z tygodniowej puli; nie można przekroczyć puli tygodnia", async () => {
     const { backend } = fakeBackend({ settings: { [WORK_SETTINGS_KEY]: RATES_SETTINGS } });
     await openShiftFor(MANAGER, backend, STORE, at(8));
+    await startWorkFor(MANAGER, backend, STORE, at(8, 5));
 
     // sprzedawca, podgląd i właściciel jako cel – tylko płatne role
     await expect(addOvertimeGrantFor(SELLER, backend, STORE, { staffId: SELLER.id, minutes: 30 }, at(16))).rejects.toThrow(OVERTIME_MANAGE_MESSAGE);
     await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: OWNER.id, minutes: 30 }, at(16))).rejects.toThrow(OWNER_NO_PAY_MESSAGE);
     await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: VIEWER.id, minutes: 30 }, at(16))).rejects.toThrow(OWNER_NO_PAY_MESSAGE);
-    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 0 }, at(16))).rejects.toThrow(/od 1 do 720/);
+    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 0 }, at(16))).rejects.toThrow(/od 0,25 do 12/);
 
     // zlecenie 60 min na środę 30.12
     const g1 = await addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 60, day: "2026-12-30" }, at(16));
     expect(g1).toMatchObject({ staffId: SELLER.id, day: "2026-12-30", minutes: 60, grantedByName: MANAGER.name });
     let grants = await loadOvertimeGrants(backend, STORE);
-    expect(overtimeGrantedMinutes(grants, SELLER.id, "2026-12-30")).toBe(60);
+    // nowe zlecenie jest oczekujące – rezerwuje wspólną pulę, ale nie jest jeszcze zlecone
+    expect(g1.status).toBe("pending");
+    expect(overtimeGrantedMinutes(grants, SELLER.id, "2026-12-30")).toBe(0);
     expect(poolUsedMinutes(grants, SELLER.id, "2026-12-30")).toBe(60);
     expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS)).toBe(540);
 
-    // za duże zlecenie w tym samym tygodniu – błąd z pozostałą pulą
-    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 600, day: "2026-12-31" }, at(16))).rejects.toThrow(/Zostało tylko 540 min/);
-    // inny dzień tego samego tygodnia (31.12) – 540 min wyczerpuje pulę
+    // za duże zlecenie w tym samym tygodniu – błąd z pozostałą pulą (w godzinach)
+    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 600, day: "2026-12-31" }, at(16))).rejects.toThrow(/Zostało tylko 9 godz/);
+    // inny dzień tego samego tygodnia (31.12) – 540 min wyczerpuje wspólną pulę
     await addOvertimeGrantFor(OWNER, backend, STORE, { staffId: SELLER.id, minutes: 540, day: "2026-12-31" }, at(16));
     grants = await loadOvertimeGrants(backend, STORE);
     expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS)).toBe(0);
     await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 10, day: "2027-01-02" }, at(16))).rejects.toThrow(/wyczerpana/);
 
-    // pula liczy się na osobę: drugi sprzedawca ma pełną pulę
-    await addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER2.id, minutes: 120, day: "2026-12-30" }, at(16));
+    // wspólna pula: drugi sprzedawca nie dostanie godzin, gdy pula tygodnia jest wyczerpana
+    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER2.id, minutes: 120, day: "2026-12-30" }, at(16))).rejects.toThrow(/wyczerpana/);
     // nowy tydzień (poniedziałek 4.01.2027) – pula znowu pełna
     await addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 60, day: "2027-01-04" }, at(16));
     grants = await loadOvertimeGrants(backend, STORE);
@@ -677,7 +681,8 @@ describe("zmiana: otwieranie, praca, przerwy, zamykanie i sumowanie", () => {
     const fb2 = fakeBackend({ settings: { [WORK_SETTINGS_KEY]: RATES_SETTINGS } });
     await openShiftFor(MANAGER, fb2.backend, STORE, at(8));
     await startWorkFor(SELLER, fb2.backend, STORE, at(8));
-    await addOvertimeGrantFor(MANAGER, fb2.backend, STORE, { staffId: SELLER.id, minutes: 90, day: "2026-12-30" }, at(17));
+    const g = await addOvertimeGrantFor(OWNER, fb2.backend, STORE, { staffId: SELLER.id, minutes: 90, day: "2026-12-30" }, at(17));
+    await respondOvertimeGrantFor(SELLER, fb2.backend, STORE, g.id, true, at(17, 5));
     await endWorkFor(SELLER, fb2.backend, STORE, at(18));
     closed = await closeShiftFor(MANAGER, fb2.backend, STORE, at(18));
     expect(closed.report!.staff[0]).toMatchObject({ regularHours: 8, overtimeHours: 1.5, skippedHours: 0.5, hours: 9.5 });

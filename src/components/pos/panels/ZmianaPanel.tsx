@@ -44,14 +44,16 @@ import {
   entryWorkMs,
   fmtDuration,
   fmtHours,
+  weekStartDay,
   isOnBreak,
   isPaidRole,
   isWorking,
+  grantStatusNow,
   overtimeGrantedMinutes,
   overtimeUsedMsForDay,
+  OVERTIME_STATUS_LABEL,
   payForWork,
-  poolRemainingMinutes,
-  poolUsedMinutes,
+  poolSummary,
   reportDisplayStatus,
   reportStatusLabel,
   roleLabel,
@@ -68,6 +70,7 @@ import {
   loadWorkSettings,
   openShiftFor,
   removeOvertimeGrantFor,
+  respondOvertimeGrantFor,
   reviewReportFor,
   startBreakFor,
   startWorkFor,
@@ -477,7 +480,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
   const [busy, setBusy] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [grantMinutes, setGrantMinutes] = useState<Record<string, string>>({});
+  const [grantHours, setGrantHours] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
@@ -562,7 +565,12 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
   const openSegments = myEntry ? myEntry.segments.filter((s) => !s.end).length : 0;
   const dailyLimitMs = settings.dailyMaxMinutes * 60_000;
   const todayWorkMs = myEntry ? entryBreakdown(myEntry, settings, grants, nowMs).regularMs : 0;
-  const grantedToday = overtimeGrantedMinutes(grants, staff.id, today);
+  const grantedToday = overtimeGrantedMinutes(grants, staff.id, today, nowMs);
+  const pool = poolSummary(grants, today, settings, nowMs);
+  const myGrants = grants
+    .filter((g) => g.staffId === staff.id && (grantStatusNow(g, nowMs) === "pending" || g.day >= weekStartDay(today)))
+    .sort((a, b) => b.day.localeCompare(a.day) || b.createdAt.localeCompare(a.createdAt));
+  const canManageNow = isOwner || working;
 
   const myStatusLabel = !canTrack
     ? "Właściciel – bez płacy"
@@ -640,13 +648,14 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                     <span className="text-xs font-semibold text-slate-500">Zamknąć zmianę i policzyć raport?</span>
                     <Btn
                       variant="danger"
+                      disabled={busy || !canManageNow}
+                      title={!canManageNow ? "Najpierw rozpocznij pracę na tej zmianie." : "Zamknij zmianę"}
                       onClick={() =>
                         run(async () => {
                           await closeShiftFor(staff, backend, store.id);
                           setConfirmClose(false);
                         }, "Zmiana zamknięta. Raport czeka na oddanie.")
                       }
-                      disabled={busy}
                     >
                       {busy ? <Spinner className="h-4 w-4" /> : <Square className="h-4 w-4" />} Tak, zamknij
                     </Btn>
@@ -750,7 +759,7 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
               {myBreakdown.overtimeMs > 0 || myBreakdown.skippedMs > 0 ? (
                 <div className="mt-1 flex flex-wrap gap-x-5 gap-y-0.5 text-xs font-semibold text-slate-600">
                   <span>
-                    Nadgodziny: <span className="text-slate-900">{fmtDuration(myBreakdown.overtimeMs)}</span> (zlecone dziś: {grantedToday} min, płatne ×{multLabel(settings.overtimeMultiplierPercent)})
+                    Nadgodziny: <span className="text-slate-900">{fmtDuration(myBreakdown.overtimeMs)}</span> (zlecone dziś: {fmtHours(grantedToday / 60)}, płatne ×{multLabel(settings.overtimeMultiplierPercent)})
                   </span>
                   {myBreakdown.skippedMs > 0 ? (
                     <span className="text-amber-700">Ponad limit bez zlecenia: {fmtDuration(myBreakdown.skippedMs)} (nie liczone)</span>
@@ -809,6 +818,55 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                 : startCheck.reason}
             </div>
           ) : null}
+          {canTrack && myGrants.length > 0 ? (
+            <div className="mt-4 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                <span>Moje nadgodziny (pula tygodniowa: {fmtHours(pool.usedMinutes / 60)} / {fmtHours(pool.poolMinutes / 60)})</span>
+                <span>Zostało: {fmtHours(pool.remainingMinutes / 60)}</span>
+              </div>
+              <ul className="space-y-1.5">
+                {myGrants.map((g) => {
+                  const st = grantStatusNow(g, nowMs);
+                  const color = st === "pending" ? "amber" : st === "rejected" ? "rose" : st === "auto_accepted" ? "blue" : "emerald";
+                  return (
+                    <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs ring-1 ring-slate-200/80">
+                      <span className="font-bold text-slate-900">
+                        {fmtHours(g.minutes / 60)} · {g.day}
+                        <span className="ml-2 font-medium text-slate-500">zlecił: {g.grantedByName || "—"}</span>
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge color={color}>{OVERTIME_STATUS_LABEL[st]}</Badge>
+                        {st === "pending" ? (
+                          <>
+                            <Btn
+                              size="sm"
+                              className="h-8 px-2.5"
+                              disabled={busy}
+                              onClick={() => run(async () => void (await respondOvertimeGrantFor(staff, backend, store.id, g.id, true)), "Nadgodziny zaakceptowane.")}
+                            >
+                              <Check className="h-3.5 w-3.5" /> Akceptuj
+                            </Btn>
+                            <Btn
+                              size="sm"
+                              variant="secondary"
+                              className="h-8 px-2.5"
+                              disabled={busy}
+                              onClick={() => run(async () => void (await respondOvertimeGrantFor(staff, backend, store.id, g.id, false)), "Nadgodziny odrzucone – godziny wróciły do puli.")}
+                            >
+                              <X className="h-3.5 w-3.5" /> Odrzuć
+                            </Btn>
+                          </>
+                        ) : null}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-2 text-[11px] font-medium text-slate-500">
+                Oczekujące nadgodziny rezerwują pulę. Brak decyzji przez 24 godziny oznacza automatyczną akceptację. Odrzucone wracają do wspólnej puli.
+              </div>
+            </div>
+          ) : null}
           {working && !canBreak && breakReason ? (
             <div className="mt-3 text-xs font-semibold text-amber-700">{breakReason}</div>
           ) : null}
@@ -823,17 +881,17 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
         </Card>
       ) : null}
 
-      {/* Nadgodziny (menedżer/właściciel) */}
-      {canOvertime && openShift ? (
+      {/* Nadgodziny (menedżer/właściciel) – wspólna pula tygodniowa. Menedżer tylko gdy pracuje. */}
+      {canOvertime && openShift && canManageNow ? (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4">
             <div>
               <div className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                <Timer className="h-4 w-4 text-slate-400" /> Nadgodziny (pula tygodniowa)
+                <Timer className="h-4 w-4 text-slate-400" /> Nadgodziny (wspólna pula tygodniowa)
               </div>
               <div className="text-xs font-medium text-slate-500">
                 Dzienny limit: {settings.dailyMaxMinutes > 0 ? `${settings.dailyMaxMinutes} min (${String(Math.round((settings.dailyMaxMinutes / 60) * 100) / 100).replace(".", ",")} godz.)` : "bez limitu"}
-                {" "}· pula: {settings.weeklyOvertimePoolMinutes} min/tydzień na osobę (tydzień od poniedziałku)
+                {" "}· pula dla wszystkich: {fmtHours(settings.weeklyOvertimePoolMinutes / 60)}/tydzień (tydzień od poniedziałku)
                 {" "}· mnożnik: ×{multLabel(settings.overtimeMultiplierPercent)}
               </div>
             </div>
@@ -841,18 +899,22 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
               <div className="text-xs font-medium text-slate-500">Limit, mnożnik i pulę ustawia właściciel w zakładce „Płace”.</div>
             ) : null}
           </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-slate-100 bg-emerald-50/40 px-5 py-2.5 text-xs font-semibold text-slate-600">
+            <span>Pula tygodnia: <span className="text-slate-900">{fmtHours(settings.weeklyOvertimePoolMinutes / 60)}</span></span>
+            <span>Zaakceptowane: <span className="text-emerald-700">{fmtHours(pool.acceptedMinutes / 60)}</span></span>
+            <span>Oczekujące (rezerwacja): <span className="text-amber-700">{fmtHours(pool.pendingMinutes / 60)}</span></span>
+            <span>Zostało do podziału: <span className="text-slate-900">{fmtHours(pool.remainingMinutes / 60)}</span></span>
+          </div>
           {settings.weeklyOvertimePoolMinutes <= 0 ? (
             <div className="px-5 py-4 text-sm text-slate-500">Właściciel ustawił pulę nadgodzin na 0 – zlecanie nadgodzin jest wyłączone.</div>
           ) : (
             <ul className="divide-y divide-slate-100">
               {paidStaff.map((s) => {
                 const entry = openShift.work.find((w) => w.staffId === s.id) ?? null;
-                const used = poolUsedMinutes(grants, s.id, today);
-                const remaining = poolRemainingMinutes(grants, s.id, today, settings);
-                const granted = overtimeGrantedMinutes(grants, s.id, today);
+                const granted = overtimeGrantedMinutes(grants, s.id, today, nowMs);
                 const usedToday = entry ? overtimeUsedMsForDay(entry, settings, grants, today, nowMs) : 0;
                 const todayGrants = grants.filter((g) => g.staffId === s.id && g.day === today);
-                const text = grantMinutes[s.id] ?? "";
+                const text = grantHours[s.id] ?? "";
                 return (
                   <li key={s.id} className="space-y-2.5 px-5 py-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -862,31 +924,30 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                         {s.id === staff.id ? <Badge color="amber">Ty</Badge> : null}
                       </div>
                       <div className="text-xs font-semibold text-slate-600">
-                        Pula tygodnia: <span className="text-slate-900">{used} / {settings.weeklyOvertimePoolMinutes} min</span> · zostało{" "}
-                        <span className="text-slate-900">{remaining} min</span> · dziś zlecone: <span className="text-slate-900">{granted} min</span> · wykorzystane dziś:{" "}
-                        <span className="text-slate-900">{fmtDuration(usedToday)}</span>
+                        Dziś zlecone (zaakceptowane): <span className="text-slate-900">{fmtHours(granted / 60)}</span> · wykorzystane dziś:{" "}
+                        <span className="text-slate-900">{fmtHours(usedToday / 3_600_000)}</span>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
-                        inputMode="numeric"
+                        inputMode="decimal"
                         value={text}
-                        onChange={(e) => setGrantMinutes((m) => ({ ...m, [s.id]: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
-                        placeholder="min, np. 60"
-                        aria-label={`Minuty nadgodzin: ${s.name}`}
-                        className="h-10 w-28 rounded-lg border border-slate-300 bg-white px-3 text-right text-sm font-bold text-slate-900 outline-none placeholder:font-normal placeholder:text-slate-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
+                        onChange={(e) => setGrantHours((m) => ({ ...m, [s.id]: e.target.value.replace(/[^\d.,]/g, "").slice(0, 5) }))}
+                        placeholder="godz., np. 2,5"
+                        aria-label={`Godziny nadgodzin: ${s.name}`}
+                        className="h-10 w-32 rounded-lg border border-slate-300 bg-white px-3 text-right text-sm font-bold text-slate-900 outline-none placeholder:font-normal placeholder:text-slate-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15"
                       />
                       <Btn
                         size="sm"
                         className="h-10"
-                        disabled={busy || remaining <= 0}
+                        disabled={busy || pool.remainingMinutes <= 0}
                         onClick={() => {
-                          const minutes = Math.round(Number(text));
+                          const hours = Number(text.replace(",", "."));
                           void run(async () => {
-                            await addOvertimeGrantFor(staff, backend, store.id, { staffId: s.id, minutes, day: today });
-                            setGrantMinutes((m) => ({ ...m, [s.id]: "" }));
-                          }, `Nadgodziny zlecone: ${s.name} (${minutes} min).`);
+                            await addOvertimeGrantFor(staff, backend, store.id, { staffId: s.id, hours, day: today });
+                            setGrantHours((m) => ({ ...m, [s.id]: "" }));
+                          }, `Nadgodziny zlecone: ${s.name} (${fmtHours(hours)}) – czekają na akceptację.`);
                         }}
                       >
                         <Check className="h-4 w-4" /> Zleć nadgodziny
@@ -894,21 +955,26 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
                       {todayGrants.length === 0 ? (
                         <span className="text-xs font-medium text-slate-500">Dziś brak zleconych nadgodzin.</span>
                       ) : (
-                        todayGrants.map((g) => (
-                          <span key={g.id} className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 py-1 pl-3 pr-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">
-                            +{g.minutes} min ({g.grantedByName})
-                            <button
-                              type="button"
-                              onClick={() => run(async () => void (await removeOvertimeGrantFor(staff, backend, store.id, g.id)), "Zlecenie nadgodzin cofnięte.")}
-                              disabled={busy}
-                              className="grid h-5 w-5 cursor-pointer place-items-center rounded-full text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
-                              aria-label="Cofnij nadgodziny"
-                              title="Cofnij"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        ))
+                        todayGrants.map((g) => {
+                          const st = grantStatusNow(g, nowMs);
+                          const color = st === "pending" ? "amber" : st === "rejected" ? "rose" : st === "auto_accepted" ? "blue" : "emerald";
+                          return (
+                            <span key={g.id} className="inline-flex items-center gap-1.5 rounded-full bg-white py-1 pl-3 pr-1 text-xs font-bold text-slate-800 ring-1 ring-slate-200">
+                              +{fmtHours(g.minutes / 60)} ({g.grantedByName})
+                              <Badge color={color}>{OVERTIME_STATUS_LABEL[st]}</Badge>
+                              <button
+                                type="button"
+                                onClick={() => run(async () => void (await removeOvertimeGrantFor(staff, backend, store.id, g.id)), "Zlecenie nadgodzin cofnięte.")}
+                                disabled={busy}
+                                className="grid h-5 w-5 cursor-pointer place-items-center rounded-full text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+                                aria-label="Cofnij nadgodziny"
+                                title="Cofnij"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          );
+                        })
                       )}
                     </div>
                   </li>
@@ -916,7 +982,13 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
               })}
             </ul>
           )}
+          <div className="border-t border-slate-100 px-5 py-2.5 text-[11px] font-medium text-slate-500">
+            Zlecenie jest najpierw „oczekujące” i rezerwuje wspólną pulę. Po akceptacji pracownika (albo automatycznie po 24 h) nadgodziny obowiązują; po odrzuceniu godziny wracają do puli.
+          </div>
         </Card>
+      ) : null}
+      {canOvertime && openShift && !canManageNow ? (
+        <Alert tone="info">Nadgodziny możesz zlecać tylko podczas własnej pracy na tej zmianie. Kliknij „Start pracy” powyżej.</Alert>
       ) : null}
 
       {/* Sprzedawca: tylko swoje zmiany i swoja wypłata */}

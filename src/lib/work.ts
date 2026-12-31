@@ -5,6 +5,7 @@ import { round2 } from "./money";
 import type {
   Coupon,
   OvertimeGrant,
+  OvertimeGrantStatus,
   PayBonus,
   Receipt,
   Refund,
@@ -263,36 +264,101 @@ export function fmtHours(hours: number): string {
 
 /* ------------------------------ dzienny limit i nadgodziny ------------------------------ */
 
-/** Suma zleconych nadgodzin (min) pracownika na dany dzień. */
-export function overtimeGrantedMinutes(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
+const MS_OT_ACCEPT = 24 * 60 * 60 * 1000;
+
+export const OVERTIME_STATUS_LABEL: Record<OvertimeGrantStatus, string> = {
+  pending: "Oczekujące",
+  accepted: "Zaakceptowane",
+  auto_accepted: "Zaakceptowane automatycznie",
+  rejected: "Odrzucone",
+};
+
+type GrantLike = Pick<OvertimeGrant, "staffId" | "day" | "minutes"> & {
+  status?: OvertimeGrantStatus;
+  createdAt?: string;
+};
+
+/**
+ * Status zlecenia na teraz: oczekujące bez decyzji przez 24 h od zlecenia staje się
+ * zaakceptowane automatycznie. Stare wpisy bez statusu są zaakceptowane.
+ */
+export function grantStatusNow(grant: GrantLike, nowMs: number = Date.now()): OvertimeGrantStatus {
+  const status = grant.status ?? "accepted";
+  if (status !== "pending") return status;
+  const created = grant.createdAt ? Date.parse(grant.createdAt) : NaN;
+  if (Number.isFinite(created) && nowMs >= created + MS_OT_ACCEPT) return "auto_accepted";
+  return "pending";
+}
+
+/** Czy zlecenie obowiązuje (nadgodziny zlecone): zaakceptowane albo zaakceptowane automatycznie. */
+export function grantIsActive(grant: GrantLike, nowMs: number = Date.now()): boolean {
+  const s = grantStatusNow(grant, nowMs);
+  return s === "accepted" || s === "auto_accepted";
+}
+
+/** Czy zlecenie rezerwuje pulę (oczekujące, zaakceptowane albo automatycznie zaakceptowane; odrzucone nie). */
+export function grantReservesPool(grant: GrantLike, nowMs: number = Date.now()): boolean {
+  return grantStatusNow(grant, nowMs) !== "rejected";
+}
+
+/** Suma zleconych (obowiązujących) nadgodzin (min) pracownika na dany dzień. */
+export function overtimeGrantedMinutes(grants: GrantLike[], staffId: string, day: string, nowMs: number = Date.now()): number {
   return grants
-    .filter((g) => g.staffId === staffId && g.day === day)
+    .filter((g) => g.staffId === staffId && g.day === day && grantIsActive(g, nowMs))
     .reduce((s, g) => s + Math.max(0, Math.round(g.minutes || 0)), 0);
 }
 
 /** Ile minut nadgodzin zlecono na dany dzień (alias czytelny w UI). */
-export function grantedOvertimeMs(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
-  return overtimeGrantedMinutes(grants, staffId, day) * MS_MIN;
+export function grantedOvertimeMs(grants: GrantLike[], staffId: string, day: string, nowMs: number = Date.now()): number {
+  return overtimeGrantedMinutes(grants, staffId, day, nowMs) * MS_MIN;
 }
 
-/** Wykorzystana pula nadgodzin (min) w tygodniu, w którym jest podany dzień. */
-export function poolUsedMinutes(grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[], staffId: string, day: string): number {
+export interface PoolSummary {
+  poolMinutes: number;
+  /** Zlecone i obowiązujące (zaakceptowane) w tygodniu. */
+  acceptedMinutes: number;
+  /** Oczekujące na decyzję pracownika (rezerwują pulę). */
+  pendingMinutes: number;
+  /** Zajęta pula: zaakceptowane + oczekujące. */
+  usedMinutes: number;
+  remainingMinutes: number;
+}
+
+/** Wspólna pula nadgodzin w tygodniu podanego dnia (wszyscy pracownicy razem; tydzień od poniedziałku). */
+export function poolSummary(grants: GrantLike[], day: string, settings: Pick<WorkSettings, "weeklyOvertimePoolMinutes">, nowMs: number = Date.now()): PoolSummary {
   const start = weekStartDay(day);
   const end = addDays(start, 7);
-  return grants
-    .filter((g) => g.staffId === staffId && g.day >= start && g.day < end)
-    .reduce((s, g) => s + Math.max(0, Math.round(g.minutes || 0)), 0);
+  let acceptedMinutes = 0;
+  let pendingMinutes = 0;
+  for (const g of grants) {
+    if (g.day < start || g.day >= end) continue;
+    const s = grantStatusNow(g, nowMs);
+    if (s === "rejected") continue;
+    const m = Math.max(0, Math.round(g.minutes || 0));
+    if (s === "pending") pendingMinutes += m;
+    else acceptedMinutes += m;
+  }
+  const poolMinutes = Math.max(0, Math.round(settings.weeklyOvertimePoolMinutes || 0));
+  const usedMinutes = acceptedMinutes + pendingMinutes;
+  return { poolMinutes, acceptedMinutes, pendingMinutes, usedMinutes, remainingMinutes: Math.max(0, poolMinutes - usedMinutes) };
 }
 
-/** Ile minut puli nadgodzin zostało pracownikowi w tygodniu podanego dnia. */
+/** Zajęta wspólna pula nadgodzin (min) w tygodniu, w którym jest podany dzień (zaakceptowane + oczekujące). */
+export function poolUsedMinutes(grants: GrantLike[], _staffId: string | null, day: string, nowMs: number = Date.now()): number {
+  const start = weekStartDay(day);
+  const end = addDays(start, 7);
+  return poolSummary(grants.filter((g) => g.day >= start && g.day < end), day, { weeklyOvertimePoolMinutes: Number.MAX_SAFE_INTEGER }, nowMs).usedMinutes;
+}
+
+/** Ile minut wspólnej puli nadgodzin zostało w tygodniu podanego dnia. */
 export function poolRemainingMinutes(
-  grants: Pick<OvertimeGrant, "staffId" | "day" | "minutes">[],
-  staffId: string,
+  grants: GrantLike[],
+  _staffId: string | null,
   day: string,
   settings: Pick<WorkSettings, "weeklyOvertimePoolMinutes">,
+  nowMs: number = Date.now(),
 ): number {
-  const pool = Math.max(0, settings.weeklyOvertimePoolMinutes || 0);
-  return Math.max(0, pool - poolUsedMinutes(grants, staffId, day));
+  return poolSummary(grants, day, settings, nowMs).remainingMinutes;
 }
 
 /** Podział czasu pracy pracownika jednej zmiany na zwykły, nadgodziny i niepoliczony. */
@@ -316,6 +382,7 @@ export function entryBreakdown(
 ): WorkBreakdown {
   const byDay = entryWorkByDay(entry, nowMs);
   const limitMs = Math.max(0, settings.dailyMaxMinutes || 0) * MS_MIN;
+  // Oczekujące nadgodziny jeszcze nie obowiązują – liczą się dopiero po akceptacji.
   let workMs = 0;
   let regularMs = 0;
   let overtimeMs = 0;
@@ -328,7 +395,7 @@ export function entryBreakdown(
     }
     const reg = Math.min(w, limitMs);
     const extra = w - reg;
-    const granted = grantedOvertimeMs(grants, entry.staffId, day);
+    const granted = grantedOvertimeMs(grants, entry.staffId, day, nowMs);
     const ot = Math.min(extra, granted);
     regularMs += reg;
     overtimeMs += ot;
@@ -349,7 +416,7 @@ export function overtimeUsedMsForDay(
   if (limitMs <= 0) return 0;
   const w = entryWorkByDay(entry, nowMs)[day] ?? 0;
   const extra = Math.max(0, w - limitMs);
-  return Math.min(extra, grantedOvertimeMs(grants, entry.staffId, day));
+  return Math.min(extra, grantedOvertimeMs(grants, entry.staffId, day, nowMs));
 }
 
 export const WORK_GATE_MESSAGES = {
@@ -359,6 +426,16 @@ export const WORK_GATE_MESSAGES = {
   onBreak: "Jesteś na przerwie – kliknij „Wracam” w zakładce „Zmiana”, żeby korzystać z kasy.",
   dailyLimit: "Osiągnięto dzienny limit godzin pracy. Poproś menedżera o nadgodziny.",
   noAccess: "Brak uprawnień do korzystania z kasy.",
+} as const;
+
+/** Komunikaty blokady całego panelu dla menedżera, który teraz nie pracuje. */
+export const PANEL_GATE_MESSAGES = {
+  noShift: "Brak otwartej zmiany – poczekaj, aż właściciel otworzy zmianę.",
+  notStarted: "Rozpocznij pracę, żeby korzystać z panelu.",
+  ended: "Zakończyłeś pracę na tej zmianie – panel jest zablokowany do następnej zmiany.",
+  onBreak: "Jesteś na przerwie – kliknij „Wracam”, żeby korzystać z panelu.",
+  dailyLimit: "Osiągnięto dzienny limit godzin pracy – panel jest zablokowany.",
+  noAccess: "Brak uprawnień do korzystania z panelu.",
 } as const;
 
 export interface WorkGate {
@@ -395,7 +472,7 @@ export function workGate(
     const todayWork = entryWorkByDay(entry, nowMs)[today] ?? 0;
     if (todayWork >= limitMs) {
       const extra = todayWork - limitMs;
-      const granted = grantedOvertimeMs(grants, actor.id, today);
+      const granted = grantedOvertimeMs(grants, actor.id, today, nowMs);
       const overtimeLeft = granted - Math.min(extra, granted);
       if (overtimeLeft <= 0) {
         return { ok: false, reason: WORK_GATE_MESSAGES.dailyLimit, dailyLimitReached: true };
