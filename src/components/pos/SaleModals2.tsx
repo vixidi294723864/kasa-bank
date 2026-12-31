@@ -1,10 +1,11 @@
 "use client";
 
 // Płatności (karta/gotówka), paragon po zakupie, okno kodu skanera.
-import { Banknote, CheckCircle2, CreditCard, Printer, ScanBarcode, Smartphone, Unlink, XCircle } from "lucide-react";
+import { Banknote, CheckCircle2, CreditCard, Landmark, Printer, ScanBarcode, Smartphone, Unlink, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
+import { BANK_INTEGRATION_MESSAGE } from "@/lib/bank-integration";
 import { pointsToGrosze } from "@/lib/money";
 import { fmtPln, fmtPlnPlain, fmtPoints, parsePln } from "@/lib/money";
 import type { Customer, PaymentMethod, Receipt, Store } from "@/lib/types";
@@ -200,6 +201,19 @@ export function PaymentModal({
               </button>
             ))}
           </div>
+          {/* Punkt integracji z bankiem BankSawrk – przygotowany, jeszcze nie połączony. */}
+          <button
+            type="button"
+            disabled
+            title={BANK_INTEGRATION_MESSAGE}
+            className="mt-2 flex w-full cursor-not-allowed items-center gap-3 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-3 text-left text-slate-400"
+          >
+            <Landmark className="h-6 w-6" />
+            <span>
+              <span className="block text-sm font-bold">Karta przez BankSawrk</span>
+              <span className="text-xs">Wkrótce – połączymy z bankiem</span>
+            </span>
+          </button>
         </div>
 
         {/* Karta */}

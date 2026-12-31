@@ -55,6 +55,7 @@ export type PosTab =
   | "wyplaty"
   | "raporty"
   | "karty"
+  | "podatki"
   | "ustawienia";
 
 export function canManageProducts(staff: Staff): boolean {
@@ -90,6 +91,7 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "zmiana", label: "Zmiana" },
         { id: "place", label: "Płace" },
         { id: "wyplaty", label: "Wypłaty" },
+        { id: "podatki", label: "Podatki" },
         { id: "historia", label: "Paragony" },
       ];
     case "owner":
@@ -107,6 +109,7 @@ export function tabsForRole(role: Staff["role"]): { id: PosTab; label: string }[
         { id: "wyplaty", label: "Wypłaty" },
         { id: "raporty", label: "Raporty" },
         { id: "karty", label: "Karty lojalnościowe" },
+        { id: "podatki", label: "Podatki" },
         { id: "historia", label: "Paragony" },
         { id: "ustawienia", label: "Ustawienia" },
       ];

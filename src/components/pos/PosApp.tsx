@@ -35,6 +35,7 @@ import { KuponyPanel } from "./panels/KuponyPanel";
 import { ProductsPanel } from "./panels/ProductsPanel";
 import { PromotionsPanel } from "./panels/PromotionsPanel";
 import { ReportsPanel } from "./panels/ReportsPanel";
+import { PodatkiPanel } from "./panels/PodatkiPanel";
 import { ReturnsPanel } from "./panels/ReturnsPanel";
 import { SettingsPanel } from "./panels/SettingsPanel";
 import { PlacePanel } from "./panels/PlacePanel";
@@ -58,6 +59,7 @@ const TAB_ICON: Record<PosTab, typeof ShoppingCart> = {
   wyplaty: Banknote,
   raporty: BarChart3,
   karty: CreditCard,
+  podatki: ReceiptText,
   ustawienia: Settings,
 };
 
@@ -261,6 +263,7 @@ export function PosApp({ pos, initialTab, onSwitchStaff, onExitStore }: {
             {tab === "wyplaty" ? <WyplatyPanel pos={ctx} /> : null}
             {tab === "raporty" ? <ReportsPanel pos={ctx} /> : null}
             {tab === "karty" ? <CardsPanel pos={ctx} /> : null}
+            {tab === "podatki" ? <PodatkiPanel pos={ctx} /> : null}
             {tab === "ustawienia" ? <SettingsPanel pos={ctx} /> : null}
           </div>
         ) : null}

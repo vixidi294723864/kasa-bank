@@ -1,0 +1,301 @@
+"use client";
+
+import { useState } from "react";
+import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
+import type { BankCtx } from "./ctx";
+import { loadKasaReceipts } from "@/lib/db";
+import {
+  LOAN_LABEL,
+  decideLoan,
+  orderSalary,
+  payTax,
+  runAutomation,
+  storeAccount,
+  syncTaxes,
+  vatFromReceipts,
+  monthKey,
+} from "@/lib/bank";
+import { fmtDate, fmtPln, parsePln } from "@/lib/format";
+
+type Sub = "statystyki" | "decyzje" | "wyplaty" | "podatki";
+
+export function ManagerView({ ctx }: { ctx: BankCtx }) {
+  const { state, actor, run, busy } = ctx;
+  const [sub, setSub] = useState<Sub>("statystyki");
+
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [salaryStaff, setSalaryStaff] = useState(state.staff[0]?.id ?? "");
+  const [salaryAmount, setSalaryAmount] = useState("");
+  const [salaryTitle, setSalaryTitle] = useState("Wynagrodzenie");
+  const [vatSummary, setVatSummary] = useState<string>("");
+
+  const pending = state.loans.filter((l) => l.status === "pending");
+  const approved = state.loans.filter((l) => l.status === "approved" || l.status === "paid");
+  const rejected = state.loans.filter((l) => l.status === "rejected");
+  const allInstallments = state.loans.flatMap((l) => l.installments);
+  const overdue = allInstallments.filter((i) => i.status === "overdue");
+  const store = storeAccount(state);
+  const storeTxs = state.txs.filter((t) => t.accountId === store.id).slice(0, 10);
+
+  const stats = [
+    { label: "Wnioski (wszystkie)", value: String(state.loans.length), sub: `Oczekuje: ${pending.length}` },
+    { label: "Wartość zatwierdzonych", value: fmtPln(approved.reduce((s, l) => s + l.amount, 0)), sub: `Zatwierdzone: ${approved.length} · odrzucone: ${rejected.length}` },
+    { label: "Zaległe raty", value: `${overdue.length}`, sub: `${fmtPln(overdue.reduce((s, i) => s + i.total, 0))} do zapłaty` },
+    { label: "Lokaty klientów", value: fmtPln(state.deposits.filter((d) => d.status === "active").reduce((s, d) => s + d.amount, 0)), sub: `Aktywne: ${state.deposits.filter((d) => d.status === "active").length}` },
+    { label: "Konta klientów", value: String(state.accounts.filter((a) => a.ownerType === "client").length), sub: `Klienci: ${state.clients.length}` },
+    { label: "Konto firmowe sklepu", value: fmtPln(store.balance), sub: "Saldo konta firmowego" },
+  ];
+
+  const subs: { id: Sub; label: string }[] = [
+    { id: "statystyki", label: "Statystyki" },
+    { id: "decyzje", label: `Decyzje kredytowe${pending.length > 0 ? ` (${pending.length})` : ""}` },
+    { id: "wyplaty", label: "Wynagrodzenia pracowników banku" },
+    { id: "podatki", label: "Podatki" },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+        {subs.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => setSub(s.id)}
+            className={cx(
+              "h-10 cursor-pointer rounded-xl px-4 text-sm font-bold transition",
+              sub === s.id ? "bg-red-600 text-white shadow-sm" : "text-slate-600 hover:bg-red-50",
+            )}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+
+      {sub === "statystyki" ? (
+        <>
+          <SectionTitle sub="Podsumowanie placówki: wnioski kredytowe, ich wartość, zaległości, lokaty i konto firmowe sklepu.">Statystyki</SectionTitle>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {stats.map((s) => (
+              <Card key={s.label} className="p-5">
+                <div className="text-xs font-bold uppercase tracking-wide text-slate-500">{s.label}</div>
+                <div className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900">{s.value}</div>
+                <div className="mt-1 text-xs text-slate-500">{s.sub}</div>
+              </Card>
+            ))}
+          </div>
+          <SectionTitle sub="Ostatnie operacje na koncie firmowym sklepu.">Konto firmowe sklepu</SectionTitle>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {storeTxs.map((t) => (
+                <li key={t.id} className="flex justify-between gap-3 px-5 py-2.5 text-sm">
+                  <span className="truncate text-slate-700">{fmtDate(t.createdAt)} · {t.title}</span>
+                  <span className={cx("shrink-0 font-bold tabular-nums", t.amount > 0 ? "text-emerald-700" : "text-slate-900")}>
+                    {t.amount > 0 ? "+" : "−"}{fmtPln(Math.abs(t.amount))}
+                  </span>
+                </li>
+              ))}
+              {storeTxs.length === 0 ? <li className="px-5 py-6 text-center text-sm text-slate-500">Brak operacji.</li> : null}
+            </ul>
+          </Card>
+        </>
+      ) : null}
+
+      {sub === "decyzje" ? (
+        <>
+          <SectionTitle sub="Menedżer zatwierdza wniosek (środki od razu wpływają na konto klienta, powstaje harmonogram rat) albo odrzuca z uzasadnieniem.">
+            Decyzje kredytowe
+          </SectionTitle>
+          <div className="space-y-4">
+            {pending.map((l) => (
+              <Card key={l.id} className="p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-base font-extrabold text-slate-900">
+                      {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {l.months} mies. · {l.ratePercent}% w skali roku · cel: {l.purpose} · złożony {fmtDate(l.createdAt)}
+                    </div>
+                  </div>
+                  <Badge color="amber">Oczekuje na decyzję</Badge>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_auto_auto]">
+                  <Field label="Uzasadnienie (wymagane przy odrzuceniu)">
+                    <Input
+                      value={reasons[l.id] ?? ""}
+                      onChange={(e) => setReasons((r) => ({ ...r, [l.id]: e.target.value }))}
+                      placeholder="np. za mała zdolność kredytowa"
+                      maxLength={200}
+                    />
+                  </Field>
+                  <div className="flex items-end gap-2">
+                    <Btn
+                      disabled={busy}
+                      onClick={() => void run((s) => decideLoan(s, { managerId: actor.id, loanId: l.id, approve: true, reason: reasons[l.id] ?? "" }))}
+                    >
+                      Zatwierdź
+                    </Btn>
+                    <Btn
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void run((s) => decideLoan(s, { managerId: actor.id, loanId: l.id, approve: false, reason: reasons[l.id] ?? "" }))}
+                    >
+                      Odrzuć
+                    </Btn>
+                  </div>
+                </div>
+              </Card>
+            ))}
+            {pending.length === 0 ? <Card className="p-5 text-sm text-slate-500">Brak wniosków oczekujących na decyzję.</Card> : null}
+          </div>
+          <SectionTitle>Rozpatrzone wnioski</SectionTitle>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {state.loans.filter((l) => l.status !== "pending").map((l) => (
+                <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)} · {l.months} mies.
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Decyzja {fmtDate(l.decidedAt)}{l.status === "rejected" ? ` · powód: ${l.rejectReason}` : ""}
+                    </div>
+                  </div>
+                  <Badge color={l.status === "approved" ? "green" : l.status === "rejected" ? "red" : "slate"}>
+                    {l.status === "approved" ? "Zatwierdzony" : l.status === "rejected" ? "Odrzucony" : "Spłacony"}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          <InfoNote>Raty pobiera automat z konta klienta w dniu terminu. Możesz uruchomić sprawdzenie od razu: „Pobierz należne raty”.</InfoNote>
+          <Btn size="sm" variant="secondary" disabled={busy} onClick={() => void run((s) => { const notes = runAutomation(s); return notes.length ? notes.join(" ") : "Brak nowych zaległych rat."; })}>
+            Pobierz należne raty
+          </Btn>
+        </>
+      ) : null}
+
+      {sub === "wyplaty" ? (
+        <>
+          <SectionTitle sub="Menedżer zleca wynagrodzenie pracownika banku. Pieniądze idą z rachunku operacyjnego banku na konto osobiste pracownika.">
+            Wynagrodzenia pracowników banku
+          </SectionTitle>
+          <Card className="p-5">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Pracownik">
+                <Select value={salaryStaff} onChange={(e) => setSalaryStaff(e.target.value)}>
+                  {state.staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} · {s.role === "manager" ? "menedżer" : "pracownik"}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Kwota (zł)">
+                <Input value={salaryAmount} onChange={(e) => setSalaryAmount(e.target.value)} placeholder="np. 7000,00" inputMode="decimal" />
+              </Field>
+              <Field label="Opis">
+                <Input value={salaryTitle} onChange={(e) => setSalaryTitle(e.target.value)} placeholder="np. Wynagrodzenie grudzień" maxLength={80} />
+              </Field>
+            </div>
+            <div className="mt-4">
+              <Btn
+                disabled={busy}
+                onClick={() => {
+                  const amount = parsePln(salaryAmount);
+                  void run((s) => {
+                    if (amount === null) throw new Error("Podaj poprawną kwotę wynagrodzenia, np. 7000,00.");
+                    const msg = orderSalary(s, { managerId: actor.id, staffId: salaryStaff, amount, title: salaryTitle });
+                    setSalaryAmount("");
+                    return msg;
+                  });
+                }}
+              >
+                Zleć wypłatę
+              </Btn>
+            </div>
+          </Card>
+          <SectionTitle>Konta osobiste pracowników banku</SectionTitle>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {state.staff.map((s) => {
+              const acc = state.accounts.find((a) => a.id === s.accountId);
+              return (
+                <Card key={s.id} className="p-4">
+                  <div className="text-sm font-extrabold text-slate-900">{s.name}</div>
+                  <div className="text-xs text-slate-500">{s.role === "manager" ? "Menedżer" : "Pracownik"} · PIN {s.pin}</div>
+                  <div className="mt-2 text-xl font-extrabold text-slate-900">{fmtPln(acc?.balance ?? 0)}</div>
+                </Card>
+              );
+            })}
+          </div>
+          <SectionTitle>Historia wypłat</SectionTitle>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {state.salaries.map((s) => (
+                <li key={s.id} className="flex justify-between gap-3 px-5 py-2.5 text-sm">
+                  <span className="truncate text-slate-700">
+                    {fmtDate(s.paidAt)} · {state.staff.find((x) => x.id === s.staffId)?.name ?? "—"} · {s.title}
+                  </span>
+                  <span className="shrink-0 font-bold tabular-nums text-slate-900">−{fmtPln(s.amount)}</span>
+                </li>
+              ))}
+              {state.salaries.length === 0 ? <li className="px-5 py-6 text-center text-sm text-slate-500">Brak wypłat.</li> : null}
+            </ul>
+          </Card>
+        </>
+      ) : null}
+
+      {sub === "podatki" ? (
+        <>
+          <SectionTitle sub="Podatki sklepu: VAT liczony z paragonów kasy (23% wliczone w cenę) oraz PIT i ZUS (kwoty demo). Zapłata idzie z konta firmowego sklepu.">
+            Podatki
+          </SectionTitle>
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center gap-3">
+              <Btn
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void run(async (s) => {
+                    const receipts = await loadKasaReceipts();
+                    const msg = syncTaxes(s, receipts);
+                    const v = vatFromReceipts(receipts, monthKey(new Date()));
+                    setVatSummary(`Paragony kasy w tym miesiącu: ${v.count}, sprzedaż ${fmtPln(v.gross)}, VAT ${fmtPln(v.vat)}.`);
+                    return msg;
+                  })
+                }
+              >
+                Odczytaj paragony kasy i policz VAT
+              </Btn>
+              <span className="text-xs text-slate-500">Dane pochodzą z tabeli paragonów kasy (Supabase), bez zmiany tabel kasy.</span>
+            </div>
+            {vatSummary ? <div className="mt-3"><Alert tone="info">{vatSummary}</Alert></div> : null}
+          </Card>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {state.taxes.map((t) => (
+                <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                  <div>
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {t.kind} za {t.period} · {fmtPln(t.amount)}
+                    </div>
+                    <div className="text-xs text-slate-500">{t.note}{t.status === "paid" ? ` · zapłacony ${fmtDate(t.paidAt)}` : ""}</div>
+                  </div>
+                  {t.status === "due" ? (
+                    <Btn size="sm" disabled={busy} onClick={() => void run((s) => payTax(s, { taxId: t.id }))}>
+                      Zapłać z konta firmowego
+                    </Btn>
+                  ) : (
+                    <Badge color="green">Zapłacony</Badge>
+                  )}
+                </li>
+              ))}
+              {state.taxes.length === 0 ? <li className="px-5 py-6 text-center text-sm text-slate-500">Brak podatków.</li> : null}
+            </ul>
+          </Card>
+          <InfoNote>VAT = sprzedaż brutto × 23 / 123. Płatność obciąża konto firmowe sklepu (saldo: {fmtPln(store.balance)}).</InfoNote>
+        </>
+      ) : null}
+    </div>
+  );
+}
