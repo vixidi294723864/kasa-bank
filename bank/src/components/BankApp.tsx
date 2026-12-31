@@ -7,7 +7,7 @@ import { ClientView } from "./ClientView";
 import { TellerView } from "./TellerView";
 import { ManagerView } from "./ManagerView";
 import type { Actor } from "./ctx";
-import { loadBankState, saveBankState, loadKasaStaff } from "@/lib/db";
+import { BankWriteConflict, loadBankState, saveBankState, loadKasaStaff } from "@/lib/db";
 import {
   bankNow,
   clientAccounts,
@@ -26,16 +26,16 @@ import { fmtPln } from "@/lib/format";
 import type { BankCtx } from "./ctx";
 
 async function latest(initialize = false) {
-  const saved = await loadBankState();
+  const snapshot = await loadBankState();
+  const saved = snapshot?.data;
   if (!saved && !initialize) throw Error("Brak aktualnego zapisu banku. Odśwież stronę.");
   const s = saved ?? buildInitialState();
   const before = JSON.stringify(saved);
   ensureBankExtras(s);
-  s.admin ??= buildInitialState().admin;
   const kasa = await loadKasaStaff().catch(() => null);
   if (kasa) syncKasaStaff(s, kasa.staff, kasa.stores, bankNow(s));
   runAutomation(s);
-  return { s, changed: before !== JSON.stringify(s) };
+  return { s, revision: snapshot?.updated_at ?? null, changed: before !== JSON.stringify(s) };
 }
 
 type Notice = { tone: "info" | "error" | "success"; text: string } | null;
@@ -65,8 +65,8 @@ export function BankApp() {
     pending.current = true;
     if (showSpinner) setLoading(true);
     try {
-      const { s, changed } = await latest(true);
-      if (changed) await saveBankState(s);
+      const { s, changed, revision } = await latest(true);
+      if (changed) await saveBankState(s, revision);
       setState(s);
       setLoadError("");
     } catch (e) {
@@ -93,18 +93,25 @@ export function BankApp() {
     pending.current = true;
     setBusy(true);
     try {
-      const { s } = await latest();
+      const { s, revision } = await latest();
       if (actor?.type === "client") {
         const c = s.clients.find((x) => x.id === actor.id);
         if (!c || !clientAccounts(s, c).some((a) => a.id === activeAccountId && a.status !== "closed"))
           throw Error("Brak dostępu do rachunku.");
       }
       const msg = await fn(s, bankNow(s));
-      await saveBankState(s);
+      await saveBankState(s, revision);
       setState(s);
       setLoadError("");
       setNotice({ tone: "success", text: msg });
     } catch (e) {
+      if (e instanceof BankWriteConflict) {
+        const snapshot = await loadBankState().catch(() => null);
+        if (snapshot) {
+          ensureBankExtras(snapshot.data);
+          setState(snapshot.data);
+        }
+      }
       setNotice({ tone: "error", text: e instanceof Error ? e.message : "Błąd operacji." });
     } finally {
       pending.current = false;

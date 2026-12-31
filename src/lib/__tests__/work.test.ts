@@ -508,33 +508,33 @@ describe("dzienny limit godzin i nadgodziny z tygodniową pulą", () => {
     // zlecenie 60 min na środę 30.12
     const g1 = await addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 60, day: "2026-12-30" }, at(16));
     expect(g1).toMatchObject({ staffId: SELLER.id, day: "2026-12-30", minutes: 60, grantedByName: MANAGER.name });
-    let grants = await loadOvertimeGrants(backend, STORE);
+    let grants = await loadOvertimeGrants(backend, STORE, at(16));
     // nowe zlecenie jest oczekujące – rezerwuje wspólną pulę, ale nie jest jeszcze zlecone
     expect(g1.status).toBe("pending");
-    expect(overtimeGrantedMinutes(grants, SELLER.id, "2026-12-30")).toBe(0);
-    expect(poolUsedMinutes(grants, SELLER.id, "2026-12-30")).toBe(60);
-    expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS)).toBe(540);
+    expect(overtimeGrantedMinutes(grants, SELLER.id, "2026-12-30", at(16).getTime())).toBe(0);
+    expect(poolUsedMinutes(grants, SELLER.id, "2026-12-30", at(16).getTime())).toBe(60);
+    expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS, at(16).getTime())).toBe(540);
 
     // za duże zlecenie w tym samym tygodniu – błąd z pozostałą pulą (w godzinach)
     await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 600, day: "2026-12-31" }, at(16))).rejects.toThrow(/Zostało tylko 9 godz/);
     // inny dzień tego samego tygodnia (31.12) – 540 min wyczerpuje wspólną pulę
     await addOvertimeGrantFor(OWNER, backend, STORE, { staffId: SELLER.id, minutes: 540, day: "2026-12-31" }, at(16));
-    grants = await loadOvertimeGrants(backend, STORE);
-    expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS)).toBe(0);
-    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 10, day: "2027-01-02" }, at(16))).rejects.toThrow(/wyczerpana/);
+    grants = await loadOvertimeGrants(backend, STORE, at(16));
+    expect(poolRemainingMinutes(grants, SELLER.id, "2026-12-30", RATES_SETTINGS, at(16).getTime())).toBe(0);
+    await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 15, day: "2027-01-02" }, at(16))).rejects.toThrow(/wyczerpana/);
 
     // wspólna pula: drugi sprzedawca nie dostanie godzin, gdy pula tygodnia jest wyczerpana
     await expect(addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER2.id, minutes: 120, day: "2026-12-30" }, at(16))).rejects.toThrow(/wyczerpana/);
     // nowy tydzień (poniedziałek 4.01.2027) – pula znowu pełna
     await addOvertimeGrantFor(MANAGER, backend, STORE, { staffId: SELLER.id, minutes: 60, day: "2027-01-04" }, at(16));
-    grants = await loadOvertimeGrants(backend, STORE);
-    expect(poolRemainingMinutes(grants, SELLER.id, "2027-01-04", RATES_SETTINGS)).toBe(540);
+    grants = await loadOvertimeGrants(backend, STORE, at(16));
+    expect(poolRemainingMinutes(grants, SELLER.id, "2027-01-04", RATES_SETTINGS, at(16).getTime())).toBe(540);
 
     // cofnięcie zlecenia wraca do puli
-    await expect(removeOvertimeGrantFor(SELLER, backend, STORE, g1.id)).rejects.toThrow(OVERTIME_MANAGE_MESSAGE);
-    await removeOvertimeGrantFor(MANAGER, backend, STORE, g1.id);
-    grants = await loadOvertimeGrants(backend, STORE);
-    expect(poolUsedMinutes(grants, SELLER.id, "2026-12-30")).toBe(540);
+    await expect(removeOvertimeGrantFor(SELLER, backend, STORE, g1.id, at(16))).rejects.toThrow(OVERTIME_MANAGE_MESSAGE);
+    await removeOvertimeGrantFor(MANAGER, backend, STORE, g1.id, at(16));
+    grants = await loadOvertimeGrants(backend, STORE, at(16));
+    expect(poolUsedMinutes(grants, SELLER.id, "2026-12-30", at(16).getTime())).toBe(540);
   });
 
   it("pula 0 wyłącza zlecanie; brak ustawień pracy daje domyślny limit 8 h i mnożnik 1,5", async () => {
@@ -816,7 +816,7 @@ describe("płace: stawki ról, nadgodziny z mnożnikiem, premie/dodatki/kary", (
     expect(payForHours(8, 2850, 0)).toEqual({ base: 22800, bonuses: 0, total: 22800 });
     expect(payForHours(7.5, 3000, 5000)).toEqual({ base: 22500, bonuses: 5000, total: 27500 });
     expect(payForHours(0, 3000, 1000)).toEqual({ base: 0, bonuses: 1000, total: 1000 });
-    expect(payForHours(-2, 3000, -50)).toEqual({ base: 0, bonuses: 0, total: 0 });
+    expect(payForHours(-2, 3000, -50)).toEqual({ base: 0, bonuses: -50, total: 0 });
 
     // 8 h zwykłych × 30 zł = 240 zł; 2 h nadgodzin × 30 zł × 1,5 = 90 zł; premie netto 50 zł
     expect(payForWork({ regularHours: 8, overtimeHours: 2, hourlyRate: 3000, multiplierPercent: 150, bonusesNet: 5000 })).toEqual({

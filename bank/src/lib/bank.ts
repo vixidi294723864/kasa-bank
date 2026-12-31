@@ -1,3 +1,4 @@
+import { buildInitialState } from "./initial";
 // Logika banku: typy, zegar banku, ocena zdolności kredytowej i operacje na stanie (bez UI i sieci).
 // Kwoty w groszach. Cały stan jest zapisywany w Supabase (tabela bank_records).
 
@@ -597,6 +598,7 @@ export function payCode(
   if (pc.amount > acc.balance) throw new Error("Brak środków na koncie.");
   const merchant = input.merchantNumber ? accountByNumber(state, input.merchantNumber) : storeAccount(state);
   if (!merchant) throw new Error("Nie znaleziono konta odbiorcy.");
+  assertActive(merchant);
   if (merchant.id === acc.id) throw new Error("Nie można zapłacić samemu sobie.");
   const at = now.toISOString();
   acc.balance -= pc.amount;
@@ -638,6 +640,8 @@ export function payByCard(
   if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
   const client = state.clients.find((c) => c.id === card.clientId);
   const merchant = storeAccount(state);
+  assertActive(merchant);
+  if (merchant.id === acc.id) throw new Error("Nie można zapłacić samemu sobie.");
   const at = now.toISOString();
   const title = (input.title || "Zakup w sklepie").slice(0, 80);
   acc.balance -= amount;
@@ -972,7 +976,7 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
     const acc = state.accounts.find((a) => a.id === loan.accountId);
     if (!acc) continue;
     for (const inst of loan.installments) {
-      if (inst.status !== "planned") continue;
+      if (inst.status === "paid") continue;
       if (Date.parse(inst.dueDate) > now.getTime()) continue;
       if (acc.status === "active" && acc.balance >= inst.total) {
         acc.balance -= inst.total;
@@ -1419,6 +1423,8 @@ export function payInvoice(state: BankState, input: { invoiceId: string }, now: 
   if (!inv.contractorNumber) throw new Error("Faktura nie ma konta kontrahenta w banku – nie można jej opłacić przelewem.");
   const to = accountByNumber(state, inv.contractorNumber);
   if (!to) throw new Error("Konto kontrahenta nie istnieje w banku.");
+  assertActive(to);
+  if (to.id === acc.id) throw new Error("Wybierz rachunek kontrahenta inny niż własny.");
   if (inv.amountGross > acc.balance) throw new Error("Brak środków na koncie firmowym.");
   const at = now.toISOString();
   acc.balance -= inv.amountGross;
@@ -1552,6 +1558,7 @@ export function payTax(state: BankState, input: { taxId: string }, now: Date = n
   if (!bill) throw new Error("Nie znaleziono podatku.");
   if (bill.status === "paid") throw new Error("Ten podatek jest już zapłacony.");
   const acc = storeAccount(state);
+  assertActive(acc);
   if (bill.amount > acc.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
   const taxAcc = taxAccount(state);
   acc.balance -= bill.amount;
@@ -1652,6 +1659,15 @@ export function syncKasaStaff(
   stores: { id: string; name: string }[],
   now: Date = new Date(),
 ): string[] {
+  const currentStaff = new Set(kasaStaff.map(row => row.id));
+  const knownStores = new Set(stores.map(row => row.id));
+  for (const client of state.clients) {
+    if (client.kasaRole === "owner" && client.kasaStaffId && client.kasaStoreId &&
+        knownStores.has(client.kasaStoreId) && !currentStaff.has(client.kasaStaffId)) {
+      // Zachowaj konto osobiste i historię. Po odejściu właściciel traci dostęp do konta sklepu.
+      delete client.kasaRole;
+    }
+  }
   const notes: string[] = [];
   for (const st of kasaStaff) {
     const sid = String(st.id || "").trim();
@@ -1734,6 +1750,11 @@ export function syncKasaStaff(
 
 /** Uzupełnia brakujące pola stanu (starsze zapisy w bazie). */
 export function ensureBankExtras(state: BankState, now: Date = new Date()): void {
+  state.admin ??= buildInitialState(now).admin;
+  for (const loan of state.loans) {
+    loan.requestedRatePercent ??= loan.ratePercent;
+    loan.rateChanged ??= false;
+  }
   if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
   if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
   if (!Array.isArray(state.invoices)) state.invoices = [];
@@ -1788,9 +1809,10 @@ export function processScheduled(state: BankState, now: Date): string[] {
     if (s.status !== "planned" || s.dueDate > today) continue;
     const from = state.accounts.find((a) => a.id === s.accountId);
     const to = accountByNumber(state, s.toNumber);
-    if (!from || !to || from.status !== "active" || s.amount > from.balance) {
+    const limitExceeded = from?.dailyLimit != null && outgoingToday(state, from.id, today) + s.amount > from.dailyLimit;
+    if (!from || !to || from.id === to.id || from.status !== "active" || to.status !== "active" || s.amount > from.balance || limitExceeded) {
       s.status = "failed";
-      s.note = !from || !to ? "Nie znaleziono konta." : from.status !== "active" ? "Konto źródłowe jest zablokowane." : "Brak środków na koncie.";
+      s.note = !from || !to || from.id === to.id ? "Nieprawidłowy rachunek." : from.status !== "active" || to.status !== "active" ? "Jeden z rachunków jest nieaktywny." : limitExceeded ? "Przekroczony dzienny limit." : "Brak środków na koncie.";
       notes.push(`Zlecenie przelewu ${s.id} nie powiodło się: ${s.note}`);
       continue;
     }
@@ -1807,7 +1829,8 @@ export function processScheduled(state: BankState, now: Date): string[] {
     if (!so.active || so.nextDate > today) continue;
     const from = state.accounts.find((a) => a.id === so.accountId);
     const to = accountByNumber(state, so.toNumber);
-    if (from && to && from.status === "active" && from.balance >= so.amount) {
+    const withinLimit = from?.dailyLimit == null || outgoingToday(state, from.id, today) + so.amount <= from.dailyLimit;
+    if (from && to && from.id !== to.id && from.status === "active" && to.status === "active" && from.balance >= so.amount && withinLimit) {
       from.balance -= so.amount;
       to.balance += so.amount;
       const at = now.toISOString();

@@ -1,7 +1,7 @@
 // API banku dla kasy (KasaSklep). Wspólny klucz: zmienna środowiskowa BANK_API_KEY (nie w repo).
 // Akcje: ping, pay (karta albo kod), payouts (wypłaty pracowników sklepu), taxes (podatki sklepu).
 import { NextRequest, NextResponse } from "next/server";
-import { loadBankState, loadKasaStaff, saveBankState } from "@/lib/db";
+import { BankWriteConflict, loadBankState, loadKasaStaff, saveBankState } from "@/lib/db";
 import {
   bankNow,
   ensureBankExtras,
@@ -18,10 +18,10 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function keyOk(req: NextRequest, bodyKey?: string): boolean {
+function keyOk(req: NextRequest): boolean {
   const expected = process.env.BANK_API_KEY || "";
   if (!expected) return false;
-  const given = req.headers.get("x-bank-key") || bodyKey || req.nextUrl.searchParams.get("key") || "";
+  const given = req.headers.get("x-bank-key") || "";
   return given.length > 0 && given === expected;
 }
 
@@ -29,52 +29,61 @@ function noKey() {
   return NextResponse.json({ ok: false, error: "Brak klucza BANK_API_KEY po stronie banku albo klucz się nie zgadza." }, { status: 401 });
 }
 
-async function withState(fn: (s: BankState, now: Date) => string | Record<string, unknown> | Promise<string | Record<string, unknown>>) {
-  let state = await loadBankState();
-  if (!state) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 500 });
-  state = structuredClone(state);
-  ensureBankExtras(state);
+async function withState(
+  fn: (s: BankState, now: Date) => Record<string, unknown>,
+  write = true,
+) {
   try {
-    const kasa = await loadKasaStaff();
-    syncKasaStaff(state, kasa.staff, kasa.stores, bankNow(state));
-  } catch {
-    // Brak dostępu do tabeli staff kasy nie blokuje płatności.
-  }
-  runAutomation(state);
-  const now = bankNow(state);
-  try {
-    const result = await fn(state, now);
-    await saveBankState(state);
-    return NextResponse.json(typeof result === "string" ? { ok: true, message: result } : { ok: true, ...result });
+    const snapshot = await loadBankState();
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    if (write) {
+      const kasa = await loadKasaStaff().catch(() => null);
+      if (kasa) syncKasaStaff(state, kasa.staff, kasa.stores, bankNow(state));
+      runAutomation(state);
+    }
+    let result: Record<string, unknown>;
+    try {
+      result = fn(state, bankNow(state));
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "Operacja nie udała się." }, { status: 400 });
+    }
+    if (write) await saveBankState(state, snapshot.updated_at);
+    return NextResponse.json({ ok: true, ...result });
   } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "Operacja nie udała się." }, { status: 400 });
+    if (e instanceof BankWriteConflict) return NextResponse.json({ ok: false, error: e.message }, { status: 409 });
+    return NextResponse.json({ ok: false, error: "Błąd zapisu lub odczytu banku. Sprawdź historię przed ponowieniem operacji." }, { status: 503 });
   }
 }
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ action: string }> }) {
   const { action } = await ctx.params;
   if (action === "ping") {
-    return NextResponse.json({ ok: keyOk(req), service: "banksawrk", time: new Date().toISOString() });
+    if (!keyOk(req)) return noKey();
+    return NextResponse.json({ ok: true, service: "banksawrk", time: new Date().toISOString() });
   }
   if (!keyOk(req)) return noKey();
   if (action === "payouts") {
-    return withState((s) => ({ orders: s.payoutOrders ?? [] }));
+    return withState((s) => ({ orders: s.payoutOrders ?? [] }), false);
   }
   if (action === "taxes") {
-    return withState((s) => ({ bills: s.taxes, storeBalance: s.accounts.find((a) => a.ownerType === "store")?.balance ?? 0 }));
+    return withState((s) => ({ bills: s.taxes, storeBalance: s.accounts.find((a) => a.ownerType === "store")?.balance ?? 0 }), false);
   }
   return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
 }
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ action: string }> }) {
   const { action } = await ctx.params;
+  if (!keyOk(req)) return noKey();
   let body: Record<string, unknown> = {};
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const input = await req.json();
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
+    body = input;
   } catch {
-    body = {};
+    return NextResponse.json({ ok: false, error: "Nieprawidłowe dane żądania." }, { status: 400 });
   }
-  if (!keyOk(req, typeof body.key === "string" ? body.key : undefined)) return noKey();
 
   if (action === "pay") {
     const method = body.method === "code" ? "code" : "card";
@@ -108,6 +117,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   if (action === "payouts") {
     const period = typeof body.period === "string" ? body.period : "";
     const rawItems = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
+    if (rawItems.some(it => !it || typeof it !== "object" || Array.isArray(it))) {
+      return NextResponse.json({ ok: false, error: "Nieprawidłowa lista wypłat." }, { status: 400 });
+    }
     const items = rawItems.map((it) => ({
       staffId: String(it.staffId ?? ""),
       name: String(it.name ?? ""),

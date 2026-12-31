@@ -13,13 +13,20 @@ async function forward(req: NextRequest, path: string[]) {
     return NextResponse.json({ ok: false, error: "Brak klucza BANK_API_KEY w kasie (ustaw zmienną środowiskową)." }, { status: 500 });
   }
   const action = path.join("/");
-  const search = req.nextUrl.search || "";
-  const url = `${BANK_URL}/api/kasa/${action}${search}`;
+  const allowed = req.method === "GET" ? ["ping", "payouts", "taxes"] : ["pay", "payouts", "taxes"];
+  if (path.length !== 1 || !allowed.includes(action)) {
+    return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
+  }
+  if (req.headers.get("sec-fetch-site") === "cross-site") {
+    return NextResponse.json({ ok: false, error: "Niedozwolone źródło żądania." }, { status: 403 });
+  }
+  const url = `${BANK_URL}/api/kasa/${action}`;
   try {
     const init: RequestInit = {
       method: req.method,
       headers: { "Content-Type": "application/json", "x-bank-key": key },
       cache: "no-store",
+      redirect: "error",
     };
     if (req.method !== "GET" && req.method !== "HEAD") {
       const body = await req.text();
@@ -31,7 +38,7 @@ async function forward(req: NextRequest, path: string[]) {
     try {
       json = JSON.parse(text);
     } catch {
-      json = { ok: false, error: text || `Bank odpowiedział kodem ${res.status}.` };
+      json = { ok: false, error: `Bank odpowiedział kodem ${res.status}.` };
     }
     return NextResponse.json(json, { status: res.status });
   } catch (e) {
