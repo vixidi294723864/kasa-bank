@@ -108,6 +108,7 @@ export function workFromSnapshot(token:string,snapshot:WorkSnapshot) {
   // Shared work rules above use only these four repository methods.
   const repository = backend as Backend;
   return {
+    repository,
     status: async () => {
       const gate = await getWorkGateFor(repository, snapshot.store, actor);
       return { role: actor.role, open: !!open, maySell: gate.ok, reason: gate.reason };
