@@ -54,33 +54,74 @@ function authorizeOperator(): Promise<string> {
   });
 }
 
+export class BankRejected extends Error {}
+export class OperatorLoginFailed extends Error {}
+const pendingOperations = new Map<string, { body: string; id: ReturnType<typeof crypto.randomUUID> }>();
+let authentication: Promise<void> | undefined;
+const requestHeaders = { "Content-Type": "application/json", "x-bank-request": "1" };
+export async function endOperatorSession() {
+  const result = await fetch("/api/bank/logout", { method: "POST", headers: requestHeaders });
+  if (!result.ok) throw Error("Nie udało się zamknąć sesji bankowej.");
+}
+function signInOperator() {
+  authentication ??= (async () => {
+    const code = await authorizeOperator();
+    if (!code) throw Error("Anulowano dostęp do banku.");
+    const result = await fetch("/api/bank/session", {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify({ code }),
+    });
+    if (!result.ok) throw Error("Nie udało się zalogować operatora bankowego.");
+  })().finally(() => {
+    authentication = undefined;
+  });
+  return authentication;
+}
+
 async function callBank<T>(
   action: string,
   body?: unknown,
+  suppliedId?: ReturnType<typeof crypto.randomUUID>,
 ): Promise<T & { ok: boolean; error?: string; message?: string }> {
-  const operator = await authorizeOperator();
-  if (!operator) throw Error("Anulowano dostęp do banku.");
-  const operationId = crypto.randomUUID();
-  let res: Response;
-  try {
-    const send = () =>
-      fetch(`/api/bank/${action}`, {
-        method: body === undefined ? "GET" : "POST",
-        headers: { "Content-Type": "application/json", "x-operator": operator, "idempotency-key": operationId },
-        cache: "no-store",
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
+  const serialized = body === undefined ? undefined : JSON.stringify(body);
+  const pending = serialized && !suppliedId ? pendingOperations.get(action) : undefined;
+  if (pending && pending.body !== serialized) throw Error("Najpierw rozlicz poprzednią próbę z tymi samymi danymi.");
+  const id = suppliedId ?? pending?.id ?? crypto.randomUUID();
+  if (serialized && !suppliedId) pendingOperations.set(action, { body: serialized, id });
+  const send = () =>
+    fetch(`/api/bank/${action}`, {
+      method: serialized === undefined ? "GET" : "POST",
+      headers: { ...requestHeaders, "idempotency-key": id },
+      cache: "no-store",
+      body: serialized,
+    });
+  let res = await send().catch(() => send());
+  if (res.status === 401) {
+    try {
+      await signInOperator();
+    } catch (error) {
+      if (serialized && !suppliedId && !pending) pendingOperations.delete(action);
+      throw new OperatorLoginFailed(error instanceof Error ? error.message : "Nie udało się zalogować.");
+    }
     res = await send().catch(() => send());
-  } catch {
-    throw new Error("Brak połączenia z bankiem. Sprawdź internet i spróbuj ponownie.");
   }
+  if (res.status === 409 || res.status >= 500) res = await send();
   let data: { ok?: boolean; error?: string; message?: string };
   try {
     data = (await res.json()) as { ok?: boolean; error?: string; message?: string };
   } catch {
     throw new Error(`Bank odpowiedział niepoprawnie (kod ${res.status}).`);
   }
-  if (!data?.ok) throw new Error(data?.error || `Bank odrzucił operację (kod ${res.status}).`);
+  if (!data?.ok) {
+    const message = data?.error || `Bank odrzucił operację (kod ${res.status}).`;
+    if (res.status === 400) {
+      if (serialized && !suppliedId) pendingOperations.delete(action);
+      throw new BankRejected(message);
+    }
+    throw new Error(message);
+  }
+  if (serialized && !suppliedId) pendingOperations.delete(action);
   return data as T & { ok: boolean; error?: string; message?: string };
 }
 
@@ -89,16 +130,19 @@ export async function bankPing(): Promise<{ service: string; time: string }> {
 }
 
 /** Płatność w kasie przez bank: kartą (numer/kod kreskowy) albo kodem 6-cyfrowym. */
-export async function bankPay(input: {
-  method: "card" | "code";
-  amount: number;
-  cardNumber?: string;
-  barcode?: string;
-  code?: string;
-  pin?: string;
-  title?: string;
-}): Promise<{ message: string; clientName?: string; amount: number }> {
-  return callBank("pay", { ...input, title: input.title || "Zakup w sklepie" });
+export async function bankPay(
+  input: {
+    method: "card" | "code";
+    amount: number;
+    cardNumber?: string;
+    barcode?: string;
+    code?: string;
+    pin?: string;
+    title?: string;
+  },
+  operationId?: ReturnType<typeof crypto.randomUUID>,
+): Promise<{ message: string; clientName?: string; amount: number }> {
+  return callBank("pay", { ...input, title: input.title || "Zakup w sklepie" }, operationId);
 }
 
 export async function bankOrderPayouts(input: {

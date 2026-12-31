@@ -1,5 +1,7 @@
 "use client";
 
+import { endOperatorSession } from "@/lib/bank-integration";
+
 // Strona kasy: brama sklepu (sesja), logowanie PIN-em i główny panel kasy.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -97,7 +99,17 @@ export default function KasaPage() {
     };
   }, [loadAll, router]);
 
-  const exitStore = () => {
+  const closeBankSession = async () => {
+    try {
+      await endOperatorSession();
+      return true;
+    } catch {
+      window.alert("Nie udało się wylogować operatora BankSawrk. Spróbuj ponownie.");
+      return false;
+    }
+  };
+  const exitStore = async () => {
+    if (!(await closeBankSession())) return;
     storeSession.clear();
     router.push("/sklep");
   };
@@ -190,7 +202,8 @@ export default function KasaPage() {
     <PosApp
       pos={pos}
       initialTab={initialTab}
-      onSwitchStaff={() => {
+      onSwitchStaff={async () => {
+        if (!(await closeBankSession())) return;
         staffSession.clear(bundle.store.id);
         setCurrentStaff(null);
         setPhase("pin");

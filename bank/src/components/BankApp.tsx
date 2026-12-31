@@ -77,7 +77,8 @@ export function BankApp() {
       const command = await fn(state, bankNow(state));
       const body = { action: "run", id: crypto.randomUUID(), command };
       const result = await request(body).catch((e) => {
-        if (e instanceof TypeError) return request(body);
+        if (e instanceof TypeError || (e instanceof Error && "status" in e && (e.status === 409 || e.status === 503)))
+          return request(body);
         throw e;
       });
       setData(result);
@@ -158,7 +159,7 @@ export function BankApp() {
                   setData(null);
                   setNotice(null);
                 } catch {
-                  setNotice({tone:"error", text:"Wylogowanie nie powiodło się. Spróbuj ponownie."});
+                  setNotice({ tone: "error", text: "Wylogowanie nie powiodło się. Spróbuj ponownie." });
                 } finally {
                   pending.current = false;
                   setBusy(false);

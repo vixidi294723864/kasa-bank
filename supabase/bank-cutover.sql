@@ -40,6 +40,20 @@ language sql security definer set search_path='' as $$
 $$;
 revoke all on function public.bank_login_allowed() from public,anon,authenticated;
 grant execute on function public.bank_login_allowed() to service_role;
+create table if not exists bank_private.payment_window (
+  singleton boolean primary key check(singleton), started timestamptz not null, attempts integer not null
+);
+revoke all on bank_private.payment_window from public, anon, authenticated, service_role;
+create or replace function public.bank_payment_allowed() returns boolean
+language sql security definer set search_path='' as $$
+  insert into bank_private.payment_window as w values(true,now(),1)
+  on conflict(singleton) do update set
+    started=case when w.started<=now()-interval '1 minute' then now() else w.started end,
+    attempts=case when w.started<=now()-interval '1 minute' then 1 else least(w.attempts+1,31) end
+  returning attempts<=30;
+$$;
+revoke all on function public.bank_payment_allowed() from public,anon,authenticated;
+grant execute on function public.bank_payment_allowed() to service_role;
 select txid_current() as backup_batch, count(*) as verified_rows
 from bank_private.snapshots where batch=txid_current();
 commit;

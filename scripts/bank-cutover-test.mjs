@@ -5,6 +5,12 @@ const db = new PGlite();
 await db.exec(
   'create role anon;create role authenticated;create role service_role bypassrls;create table bank_records(id text primary key,data jsonb,updated_at timestamptz default now());grant all on bank_records to anon,authenticated;insert into bank_records values(\'demo\',\'{"accounts":[{"balance":1234}],"txs":[{}],"kasaLinks":[{}]}\',now())',
 );
+// Legacy-shaped payload with identifiers, money, payment history, loans and links.
+await db.query("update bank_records set data=$1 where id='demo'",[JSON.stringify({
+  version:1,accounts:[{id:"old-account",balance:1234}],txs:[{id:"old-tx",amount:-12}],
+  loans:[{id:"old-loan",installments:[{no:1,status:"paid"},{no:2,status:"planned"}]}],
+  cards:[{id:"old-card",pin:"4321"}],kasaLinks:[{staffId:"old-staff",accountId:"old-account"}]
+})]);
 const sql = (name) => fs.readFileSync("supabase/" + name + ".sql", "utf8");
 const before = await db.query("select data from bank_records");
 await db.exec(sql("bank-cutover"));
@@ -26,6 +32,7 @@ for (const role of ["anon", "authenticated"]) {
     "update bank_records set data=data where false",
     "select * from bank_private.snapshots",
     "select bank_login_allowed()",
+    "select bank_payment_allowed()",
   ])
     await assert.rejects(db.exec(q), /permission denied/);
   await db.exec("reset role");
@@ -40,4 +47,6 @@ await db.exec(
   "select id from bank_records;update bank_records set data=data where false",
 );
 console.log("SQL OK");
+for (let i=0;i<31;i++)
+  assert.equal((await db.query("select bank_payment_allowed() as allowed")).rows[0].allowed,i<30);
 await db.close();

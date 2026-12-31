@@ -1,13 +1,11 @@
-import { once, sync, Forbidden, matches } from "@/lib/server";
+import { once, sync, Forbidden, matches, secureCardPayment, secureCodePayment } from "@/lib/server";
 // API banku dla kasy (KasaSklep). Wspólny klucz: zmienna środowiskowa BANK_API_KEY (nie w repo).
 // Akcje: ping, pay (karta albo kod), payouts (wypłaty pracowników sklepu), taxes (podatki sklepu).
 import { NextRequest, NextResponse } from "next/server";
-import { BankWriteConflict, loadBankState, saveBankState } from "@/lib/db";
+import { BankWriteConflict, loadBankState, saveBankState, loginAllowed } from "@/lib/db";
 import {
   bankNow,
   ensureBankExtras,
-  payByCard,
-  payCode,
   payKasaPayouts,
   payKasaTax,
   runAutomation,
@@ -32,6 +30,8 @@ function noKey() {
   );
 }
 
+class PaymentLimit extends Error {}
+
 async function withState(
   fn: (s: BankState, now: Date) => Record<string, unknown>,
   operation?: { id: string; action: string; body: unknown },
@@ -50,10 +50,11 @@ async function withState(
       );
     await sync(state);
     runAutomation(state);
-    const { result, replay } = await once(state, "kasa:" + operation.action, operation.id, operation.body, () =>
-      fn(state, bankNow(state)),
-    ).catch((e) => {
-      if (e instanceof Forbidden) throw e;
+    const { result, replay } = await once(state, "kasa:" + operation.action, operation.id, operation.body, async () => {
+      if (operation.action === "pay" && !(await loginAllowed("payment"))) throw new PaymentLimit();
+      return fn(state, bankNow(state));
+    }).catch((e) => {
+      if (e instanceof Forbidden || e instanceof PaymentLimit) throw e;
       return { result: null, replay: false };
     });
     if (!result)
@@ -61,6 +62,8 @@ async function withState(
     if (!replay) await saveBankState(state, snapshot.updated_at);
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {
+    if (e instanceof PaymentLimit)
+      return NextResponse.json({ ok: false, error: "Limit prób płatności. Spróbuj za minutę." }, { status: 429 });
     if (e instanceof Forbidden)
       return NextResponse.json({ ok: false, error: "Brak dostępu lub niezgodne żądanie." }, { status: 403 });
     if (e instanceof BankWriteConflict) return NextResponse.json({ ok: false, error: e.message }, { status: 409 });
@@ -118,10 +121,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
             `Kod jest na kwotę ${(pc.amount / 100).toFixed(2)} zł, a do zapłaty jest ${(amount / 100).toFixed(2)} zł.`,
           );
         }
-        const msg = payCode(s, { code, pin: String(body.pin ?? ""), title }, now);
+        const msg = secureCodePayment(s, { code, pin: String(body.pin ?? ""), title }, now);
         return { message: msg.replace("kodem", "kodem z banku"), amount };
       }
-      const res = payByCard(
+      const res = secureCardPayment(
         s,
         {
           cardNumber: typeof body.cardNumber === "string" ? body.cardNumber : undefined,

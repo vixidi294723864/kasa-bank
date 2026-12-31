@@ -83,6 +83,15 @@ export function Cards({ ctx, accountId }: { ctx: BankCtx; accountId?: string }) 
           />
           <details className="rounded-xl bg-white p-3">
             <summary className="cursor-pointer font-bold text-sm">Zmień limity karty</summary>
+            {(actor.role === "admin" || actor.role === "manager") && (
+              <Form
+                ctx={ctx}
+                label="Ustaw nowy PIN karty"
+                action={(_s, _n, get) => command("rotateCardPin", { cardId: c.id, pin: get("pin") })}
+              >
+                <Pin />
+              </Form>
+            )}
             <Form
               ctx={ctx}
               label="Zapisz limity"

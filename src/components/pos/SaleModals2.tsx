@@ -1,11 +1,21 @@
 "use client";
 
 // Płatności (karta/gotówka), paragon po zakupie, okno kodu skanera.
-import { Banknote, CheckCircle2, CreditCard, Landmark, Printer, ScanBarcode, Smartphone, Unlink, XCircle } from "lucide-react";
+import {
+  Banknote,
+  CheckCircle2,
+  CreditCard,
+  Landmark,
+  Printer,
+  ScanBarcode,
+  Smartphone,
+  Unlink,
+  XCircle,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
-import { BANK_PIN_THRESHOLD, bankPay } from "@/lib/bank-integration";
+import { BANK_PIN_THRESHOLD, BankRejected, OperatorLoginFailed, bankPay } from "@/lib/bank-integration";
 import { pointsToGrosze } from "@/lib/money";
 import { fmtPln, fmtPlnPlain, fmtPoints, parsePln } from "@/lib/money";
 import type { Customer, PaymentMethod, Receipt, Store } from "@/lib/types";
@@ -69,7 +79,7 @@ export function PaymentModal({
   }, [due]);
 
   async function confirmCard() {
-    if (cardState !== "idle") return;
+    if (cardState !== "idle" || bankAttempt.current) return;
     setError("");
     setCardState("processing");
     await new Promise((r) => setTimeout(r, 1700));
@@ -79,6 +89,7 @@ export function PaymentModal({
   }
 
   async function confirmCash() {
+    if (bankAttempt.current) return;
     if (cashGiven === null) {
       setError("Wpisz kwotę otrzymaną od klienta.");
       return;
@@ -90,35 +101,46 @@ export function PaymentModal({
     await finalize({ pointsUsed, method: "cash", cashGiven, change: cashGiven - due });
   }
 
+  const bankAttempt = useRef<{
+    id: ReturnType<typeof crypto.randomUUID>;
+    payload: Parameters<typeof bankPay>[0];
+    pointsUsed: number;
+  } | null>(null);
   async function confirmBank() {
     if (busy || cardState !== "idle") return;
     setBankError("");
     setError("");
     const raw = bankCardOrBarcode.replace(/\D/g, "");
-    if (bankMethod === "card" && !raw) {
+    if (!bankAttempt.current && bankMethod === "card" && !raw) {
       setBankError("Wpisz numer karty albo zeskanuj kod kreskowy karty.");
       return;
     }
-    if (bankMethod === "code" && bankCode.replace(/\D/g, "").length !== 6) {
+    if (!bankAttempt.current && bankMethod === "code" && bankCode.replace(/\D/g, "").length !== 6) {
       setBankError("Wpisz 6-cyfrowy kod z banku.");
       return;
     }
     setBusy(true);
+    const wasPending = Boolean(bankAttempt.current);
     try {
-      const res = await bankPay({
-        method: bankMethod,
-        amount: due,
-        cardNumber: bankMethod === "card" && raw.length !== 13 ? raw : undefined,
-        barcode: bankMethod === "card" && raw.length === 13 ? raw : undefined,
-        code: bankMethod === "code" ? bankCode.replace(/\D/g, "") : undefined,
-        pin: bankPin.replace(/\D/g, ""),
-        title: "Zakup w sklepie",
-      });
-      setBankOpen(false);
+      const attempt = bankAttempt.current ?? {
+        id: crypto.randomUUID(),
+        payload: {
+          method: bankMethod,
+          amount: due,
+          cardNumber: bankMethod === "card" && raw.length !== 13 ? raw : undefined,
+          barcode: bankMethod === "card" && raw.length === 13 ? raw : undefined,
+          code: bankMethod === "code" ? bankCode.replace(/\D/g, "") : undefined,
+          pin: bankPin.replace(/\D/g, ""),
+          title: "Zakup w sklepie",
+        },
+        pointsUsed,
+      };
+      bankAttempt.current = attempt;
+      await bankPay(attempt.payload, attempt.id);
       setCardState("done");
-      await new Promise((r) => setTimeout(r, 450));
-      await finalize({ pointsUsed, method: "card", cashGiven: due, change: 0 });
+      await finalize({ pointsUsed: attempt.pointsUsed, method: "card", cashGiven: attempt.payload.amount, change: 0 });
     } catch (e) {
+      if (e instanceof BankRejected || (!wasPending && e instanceof OperatorLoginFailed)) bankAttempt.current = null;
       setBankError(e instanceof Error ? e.message : "Bank odrzucił płatność.");
       setBusy(false);
     }
@@ -129,7 +151,13 @@ export function PaymentModal({
     try {
       await onConfirm(result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Nie udało się zapisać paragonu.");
+      setError(
+        bankAttempt.current
+          ? "Płatność zapisana w banku. Ponów zapis paragonu tym samym przyciskiem."
+          : e instanceof Error
+            ? e.message
+            : "Nie udało się zapisać paragonu.",
+      );
       setCardState("idle");
       setBusy(false);
     }
@@ -141,7 +169,7 @@ export function PaymentModal({
     <Modal
       open
       onClose={() => {
-        if (!locked) onClose();
+        if (!locked && !bankAttempt.current) onClose();
       }}
       title="Płatność"
       subtitle={customer ? `Klient: ${customer.firstName} ${customer.lastName}` : "Bez karty klienta"}
@@ -166,7 +194,8 @@ export function PaymentModal({
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-emerald-900">
-                Punkty klienta: {fmtPoints(customer.points)} <span className="font-normal text-emerald-700">(1 punkt = 1 zł)</span>
+                Punkty klienta: {fmtPoints(customer.points)}{" "}
+                <span className="font-normal text-emerald-700">(1 punkt = 1 zł)</span>
               </div>
               <button
                 type="button"
@@ -194,8 +223,9 @@ export function PaymentModal({
               </span>
               {pointsUsed > 0 || pointsEarned > 0 ? (
                 <span className="text-sm text-emerald-800">
-                  Po zakupie klient będzie miał <b>{fmtPoints(Math.round((customer.points - pointsUsed + pointsEarned) * 100) / 100)}</b>{" "}
-                  (+{fmtPoints(pointsEarned)})
+                  Po zakupie klient będzie miał{" "}
+                  <b>{fmtPoints(Math.round((customer.points - pointsUsed + pointsEarned) * 100) / 100)}</b> (+
+                  {fmtPoints(pointsEarned)})
                 </span>
               ) : null}
             </div>
@@ -224,14 +254,16 @@ export function PaymentModal({
               <button
                 key={m.id}
                 type="button"
-                disabled={locked}
+                disabled={locked || Boolean(bankAttempt.current)}
                 onClick={() => {
                   setMethod(m.id);
                   setError("");
                 }}
                 className={cx(
                   "flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-4 text-left transition active:scale-[0.98] disabled:opacity-60",
-                  method === m.id ? "border-emerald-500 bg-emerald-50" : "border-slate-200 bg-white hover:border-slate-300",
+                  method === m.id
+                    ? "border-emerald-500 bg-emerald-50"
+                    : "border-slate-200 bg-white hover:border-slate-300",
                 )}
               >
                 <m.icon className={cx("h-7 w-7", method === m.id ? "text-emerald-700" : "text-slate-500")} />
@@ -245,7 +277,7 @@ export function PaymentModal({
           {/* Płatność przez bank BankSawrk: karta (kod kreskowy/numer) albo kod 6-cyfrowy. */}
           <button
             type="button"
-            disabled={locked || pointsTooHigh}
+            disabled={locked || pointsTooHigh || Boolean(bankAttempt.current)}
             onClick={() => setBankOpen((o) => !o)}
             className={cx(
               "mt-2 flex w-full cursor-pointer items-center gap-3 rounded-2xl border-2 p-3 text-left transition active:scale-[0.99] disabled:opacity-50",
@@ -255,7 +287,9 @@ export function PaymentModal({
             <Landmark className="h-6 w-6 text-red-600" />
             <span>
               <span className="block text-sm font-bold text-slate-900">Zapłać przez BankSawrk</span>
-              <span className="text-xs text-slate-500">Karta bankowa (kod kreskowy) albo kod 6-cyfrowy z banku – prawdziwe saldo w banku</span>
+              <span className="text-xs text-slate-500">
+                Karta bankowa (kod kreskowy) albo kod 6-cyfrowy z banku – prawdziwe saldo w banku
+              </span>
             </span>
           </button>
           {bankOpen && method === "card" && cardState === "idle" ? (
@@ -277,7 +311,9 @@ export function PaymentModal({
                     }}
                     className={cx(
                       "h-10 cursor-pointer rounded-xl border px-3 text-sm font-bold transition",
-                      bankMethod === m.id ? "border-red-500 bg-white text-red-700" : "border-slate-200 bg-white/60 text-slate-600",
+                      bankMethod === m.id
+                        ? "border-red-500 bg-white text-red-700"
+                        : "border-slate-200 bg-white/60 text-slate-600",
                     )}
                   >
                     {m.label}
@@ -285,7 +321,10 @@ export function PaymentModal({
                 ))}
               </div>
               {bankMethod === "card" ? (
-                <Field label="Numer karty albo kod kreskowy karty" hint="Wpisz 16 cyfr karty (np. 5160000011112222) albo zeskanuj 13-cyfrowy kod kreskowy.">
+                <Field
+                  label="Numer karty albo kod kreskowy karty"
+                  hint="Wpisz 16 cyfr karty (np. 5160000011112222) albo zeskanuj 13-cyfrowy kod kreskowy."
+                >
                   <Input
                     value={bankCardOrBarcode}
                     disabled={locked}
@@ -298,7 +337,10 @@ export function PaymentModal({
                   />
                 </Field>
               ) : (
-                <Field label="6-cyfrowy kod płatności z banku" hint="Klient generuje kod w banku (ważny 10 minut, jednorazowy).">
+                <Field
+                  label="6-cyfrowy kod płatności z banku"
+                  hint="Klient generuje kod w banku (ważny 10 minut, jednorazowy)."
+                >
                   <Input
                     value={bankCode}
                     disabled={locked}
@@ -314,7 +356,11 @@ export function PaymentModal({
               )}
               <Field
                 label={bankMethod === "card" ? "PIN karty" : "PIN klienta z banku"}
-                hint={bankMethod === "card" ? `Wymagany przy kwocie od 50 zł (teraz: ${fmtPln(due)}).` : "Zawsze wymagany przy płatności kodem."}
+                hint={
+                  bankMethod === "card"
+                    ? `Wymagany przy kwocie od 50 zł (teraz: ${fmtPln(due)}).`
+                    : "Zawsze wymagany przy płatności kodem."
+                }
               >
                 <Input
                   value={bankPin}
@@ -330,12 +376,19 @@ export function PaymentModal({
                 />
               </Field>
               {bankError ? <Alert tone="error">{bankError}</Alert> : null}
-              <Btn className="w-full" size="lg" onClick={confirmBank} disabled={locked || pointsTooHigh}>
-                {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać przez bank {fmtPln(due)}
+              <Btn
+                className="w-full"
+                size="lg"
+                onClick={confirmBank}
+                disabled={locked || (pointsTooHigh && !bankAttempt.current)}
+              >
+                {busy ? <Spinner /> : <Landmark className="h-5 w-5" />}{" "}
+                {bankAttempt.current ? "Ponów tę samą operację" : "Zapłać przez bank " + fmtPln(due)}
               </Btn>
               <p className="text-xs text-slate-500">
-                Bank sprawdza kartę albo kod, saldo i limity. Po potwierdzeniu kwota schodzi z konta klienta na konto firmowe sklepu z tytułem
-                „Zakup w sklepie”.{due >= BANK_PIN_THRESHOLD ? "" : " Przy kwocie poniżej 50 zł PIN karty nie jest wymagany."}
+                Bank sprawdza kartę albo kod, saldo i limity. Po potwierdzeniu kwota schodzi z konta klienta na konto
+                firmowe sklepu z tytułem „Zakup w sklepie”.
+                {due >= BANK_PIN_THRESHOLD ? "" : " Przy kwocie poniżej 50 zł PIN karty nie jest wymagany."}
               </p>
             </div>
           ) : null}
@@ -347,7 +400,12 @@ export function PaymentModal({
             {cardState === "idle" ? (
               <>
                 <p className="text-sm text-slate-600">Przyłóż kartę do terminala (symulacja płatności).</p>
-                <Btn size="xl" className="w-full max-w-xs" onClick={confirmCard} disabled={locked || pointsTooHigh}>
+                <Btn
+                  size="xl"
+                  className="w-full max-w-xs"
+                  onClick={confirmCard}
+                  disabled={locked || pointsTooHigh || Boolean(bankAttempt.current)}
+                >
                   <CreditCard className="h-6 w-6" /> Płacę kartą {fmtPln(due)}
                 </Btn>
               </>
@@ -400,7 +458,9 @@ export function PaymentModal({
             </div>
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-amber-50 px-5 py-4">
               <span className="font-semibold text-amber-900">Reszta do wydania</span>
-              <span className={cx("text-3xl font-extrabold tabular-nums", change < 0 ? "text-rose-600" : "text-amber-900")}>
+              <span
+                className={cx("text-3xl font-extrabold tabular-nums", change < 0 ? "text-rose-600" : "text-amber-900")}
+              >
                 {cashGiven === null ? "—" : change < 0 ? `brakuje ${fmtPln(-change)}` : fmtPln(change)}
               </span>
             </div>
@@ -469,7 +529,8 @@ export function ReceiptModal({
           </Btn>
         </div>
         <p className="text-center text-xs text-slate-500">
-          „Drukuj paragon” otwiera okno drukowania przeglądarki. Wybierz drukarkę termiczną ({store.paperWidth} mm) albo „Zapisz jako PDF”.
+          „Drukuj paragon” otwiera okno drukowania przeglądarki. Wybierz drukarkę termiczną ({store.paperWidth} mm) albo
+          „Zapisz jako PDF”.
         </p>
       </div>
 
@@ -508,11 +569,18 @@ export function ScannerModal({
 }) {
   const digits = code.padStart(6, " ").split("");
   return (
-    <Modal open onClose={onClose} title="Skaner na telefonie" subtitle="Telefon jako skaner kodów kreskowych dla tej kasy" size="lg">
+    <Modal
+      open
+      onClose={onClose}
+      title="Skaner na telefonie"
+      subtitle="Telefon jako skaner kodów kreskowych dla tej kasy"
+      size="lg"
+    >
       <div className="flex flex-col gap-5">
         <div className="rounded-3xl bg-slate-900 px-6 py-7 text-center text-white">
           <div className="mb-4 flex items-center justify-center gap-2 text-sm font-medium text-slate-300">
-            <Smartphone className="h-4 w-4" /> Wpisz ten kod na telefonie na stronie <b className="text-white">/skaner</b>
+            <Smartphone className="h-4 w-4" /> Wpisz ten kod na telefonie na stronie{" "}
+            <b className="text-white">/skaner</b>
           </div>
           <div className="flex items-center justify-center gap-2 sm:gap-3">
             {digits.map((d, i) => (
@@ -524,16 +592,27 @@ export function ScannerModal({
               </span>
             ))}
           </div>
-          <div className={cx("mt-5 inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold", connected ? "bg-emerald-500/20 text-emerald-300" : "bg-white/10 text-slate-300")}>
+          <div
+            className={cx(
+              "mt-5 inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold",
+              connected ? "bg-emerald-500/20 text-emerald-300" : "bg-white/10 text-slate-300",
+            )}
+          >
             <span className={cx("h-2 w-2 rounded-full", connected ? "bg-emerald-400" : "bg-slate-400 anim-pulse")} />
             {connected ? "Telefon podłączony" : "Czekam na telefon…"}
           </div>
         </div>
 
-        <div className={cx("flex items-start gap-3 rounded-2xl p-4 text-sm", connected ? "bg-emerald-50 text-emerald-900" : "bg-slate-50 text-slate-600")}>
+        <div
+          className={cx(
+            "flex items-start gap-3 rounded-2xl p-4 text-sm",
+            connected ? "bg-emerald-50 text-emerald-900" : "bg-slate-50 text-slate-600",
+          )}
+        >
           <ScanBarcode className="mt-0.5 h-5 w-5 shrink-0" />
           <div>
-            <b>Możesz zamknąć to okno.</b> Skaner zostaje połączony, dopóki nie dotkniesz przycisku <b>Odłącz</b>. Przy ikonce skanera świeci się wtedy zielona kropka. Po odświeżeniu strony kasa pamięta parowanie.
+            <b>Możesz zamknąć to okno.</b> Skaner zostaje połączony, dopóki nie dotkniesz przycisku <b>Odłącz</b>. Przy
+            ikonce skanera świeci się wtedy zielona kropka. Po odświeżeniu strony kasa pamięta parowanie.
           </div>
         </div>
 
@@ -542,7 +621,8 @@ export function ScannerModal({
             <b>Produkt:</b> dodaje się do paragonu. Dwa skany to dwie sztuki.
           </div>
           <div className="rounded-2xl bg-amber-50 p-4 text-sm text-amber-900">
-            <b>Wiele sztuk:</b> w kasie ustaw ilość (teraz: <b>×{qty}</b>) albo wybierz ją na telefonie. Pierwszy skan doda tyle sztuk.
+            <b>Wiele sztuk:</b> w kasie ustaw ilość (teraz: <b>×{qty}</b>) albo wybierz ją na telefonie. Pierwszy skan
+            doda tyle sztuk.
           </div>
           <div className="rounded-2xl bg-blue-50 p-4 text-sm text-blue-900">
             <b>Karta klienta:</b> skan numeru karty dodaje klienta do rachunku.
@@ -558,7 +638,13 @@ export function ScannerModal({
           ) : (
             <ul className="flex max-h-48 flex-col gap-2 overflow-y-auto">
               {acks.map((a, i) => (
-                <li key={i} className={cx("flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium", a.ok ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-800")}>
+                <li
+                  key={i}
+                  className={cx(
+                    "flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium",
+                    a.ok ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-800",
+                  )}
+                >
                   {a.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
                   {a.text}
                 </li>
@@ -568,7 +654,12 @@ export function ScannerModal({
         </div>
 
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
-          <Btn variant="secondary" size="lg" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={onUnpair}>
+          <Btn
+            variant="secondary"
+            size="lg"
+            className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+            onClick={onUnpair}
+          >
             <Unlink className="h-5 w-5" /> Odłącz
           </Btn>
           <Btn size="lg" onClick={onClose}>

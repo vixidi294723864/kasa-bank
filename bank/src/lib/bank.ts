@@ -580,6 +580,7 @@ export function payCode(
   state: BankState,
   input: { code: string; pin: string; merchantNumber?: string; title?: string },
   now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
 ): string {
   const code = String(input.code ?? "").replace(/\D/g, "");
   const pc = state.codes.find((c) => c.code === code);
@@ -591,7 +592,7 @@ export function payCode(
   }
   const client = state.clients.find((c) => c.id === pc.clientId);
   if (!client) throw new Error("Nie znaleziono klienta.");
-  if (client.pin !== String(input.pin ?? "").trim()) throw new Error("Błędny PIN. Płatność odrzucona.");
+  if (!verifyPin(client.pin, String(input.pin ?? "").trim())) throw new Error("Błędny PIN. Płatność odrzucona.");
   const acc = state.accounts.find((a) => a.id === pc.accountId);
   if (!acc) throw new Error("Nie znaleziono konta.");
   assertActive(acc);
@@ -617,13 +618,15 @@ export function payByCard(
   state: BankState,
   input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string },
   now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
+  isCardReady = (_pin: string) => true,
 ): { message: string; clientName: string; amount: number } {
   const num = String(input.cardNumber ?? "").replace(/\D/g, "");
   const bar = String(input.barcode ?? "").replace(/\D/g, "");
   if (!num && !bar) throw new Error("Podaj numer karty albo zeskanuj kod kreskowy karty.");
   const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
   if (!card) throw new Error("Nie znaleziono karty w banku.");
-  if (!card.active) throw new Error("Karta jest zablokowana.");
+  if (!card.active || !isCardReady(card.pin)) throw new Error("Karta jest zablokowana lub wymaga wymiany PIN-u.");
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
   if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);
@@ -632,7 +635,7 @@ export function payByCard(
   if (spent + amount > card.limitDaily) throw new Error(`Kwota przekracza dzienny limit karty (${(card.limitDaily / 100).toFixed(2)} zł, wykorzystano ${(spent / 100).toFixed(2)} zł).`);
   if (amount >= 5000) {
     if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty (wymagany przy kwocie od 50 zł).");
-    if (card.pin !== String(input.pin)) throw new Error("Błędny PIN karty.");
+    if (!verifyPin(card.pin, String(input.pin))) throw new Error("Błędny PIN karty.");
   }
   const acc = state.accounts.find((a) => a.id === card.accountId);
   if (!acc) throw new Error("Nie znaleziono konta karty.");

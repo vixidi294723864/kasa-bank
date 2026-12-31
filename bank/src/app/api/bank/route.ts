@@ -4,6 +4,7 @@ import { buildInitialState } from "@/lib/initial";
 import { runAutomation } from "@/lib/bank";
 import { execute, Forbidden, login, once, session, sync, ticket, view } from "@/lib/server";
 
+class PaymentLimit extends Error {}
 const cookie = "bank-session";
 function reply(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -43,11 +44,14 @@ export async function POST(req: NextRequest) {
     let message = "";
     if (body.action === "run") {
       try {
-        const op = await once(s, actor.type + ":" + actor.id, body.id, body.command, () =>
-          execute(s, actor, body.command),
-        );
+        const op = await once(s, actor.type + ":" + actor.id, body.id, body.command, async () => {
+          if (["payCode", "payByCard"].includes(body.command?.name) && !(await loginAllowed("payment")))
+            throw new PaymentLimit();
+          return execute(s, actor, body.command);
+        });
         message = op.result;
       } catch (e) {
+        if (e instanceof PaymentLimit) return reply({ error: "Limit prób płatności. Spróbuj za minutę." }, 429);
         if (e instanceof Forbidden) return reply({ error: "Brak dostępu do operacji." }, 403);
         return reply(
           { error: e instanceof Error && !(e instanceof TypeError) ? e.message : "Nieprawidłowe dane." },

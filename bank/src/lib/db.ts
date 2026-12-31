@@ -116,8 +116,8 @@ export async function loadKasaReceipts(): Promise<KasaReceipt[]> {
 }
 
 // Wspólny licznik dla wszystkich instancji serwera, również po zimnym starcie.
-export async function loginAllowed(): Promise<boolean> {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/bank_login_allowed`, {
+export async function loginAllowed(operation: "login" | "payment" = "login"): Promise<boolean> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/bank_${operation}_allowed`, {
     method: "POST",
     headers: headers(),
     body: "{}",

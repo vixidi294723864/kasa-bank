@@ -1,7 +1,8 @@
 import "server-only";
-import { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import * as bank from "./bank";
 import type { Actor } from "@/components/ctx";
+import { hashPassword, verifyPassword, pinDigest, verifyPin } from "./credentials";
 import type { Command } from "./command";
 import { loadKasaStaff, loadKasaReceipts } from "./db";
 
@@ -37,14 +38,20 @@ export function login(s: State, role: string, email: string, password: string, p
     return identity(s, "admin", s.admin.id);
   }
   if (role === "client" || role === "business") {
-    const c = email.trim() ? bank.loginClient(s, email, password) : bank.loginClientPin(s, pin);
+    const c = email.trim()
+      ? s.clients.find(
+          (x) => x.email.toLowerCase() === email.trim().toLowerCase() && verifyPassword(x.password, password),
+        )
+      : s.clients.find((x) => verifyPin(x.pin, pin));
+    requireAccess(c);
     requireAccess(email.trim() || /^\d{4}$/.test(pin));
     if (role === "business")
       requireAccess(bank.clientAccounts(s, c).some((a) => a.kind === "business" && a.status !== "closed"));
     return identity(s, "client", c.id);
   }
   requireAccess(/^\d{4}$/.test(pin));
-  const st = bank.loginStaff(s, pin);
+  const st = s.staff.find((x) => verifyPin(x.pin, pin));
+  requireAccess(st);
   requireAccess(role === (st.role === "manager" ? "manager" : "staff"));
   return identity(s, "staff", st.id);
 }
@@ -81,7 +88,11 @@ export async function sync(s: State) {
       delete c.kasaRole;
   const before = new Set(s.clients.map((x) => x.id));
   bank.syncKasaStaff(s, approved, stores, bank.bankNow(s));
-  for (const c of s.clients) if (!before.has(c.id)) c.password = randomBytes(32).toString("hex");
+  for (const c of s.clients)
+    if (!before.has(c.id)) {
+      c.password = "";
+      c.pin = "";
+    }
 }
 
 export function view(s: State, a: Actor) {
@@ -91,12 +102,17 @@ export function view(s: State, a: Actor) {
   const ids = new Set(accounts.map((x) => x.id));
   const visible = (x: { accountId: string }) => ids.has(x.accountId);
   const transactions = s.txs.filter(visible);
-  const tellerHistory = new Set(a.role === "teller"
-    ? s.clients.flatMap(c => {
-        const own = new Set(bank.clientAccounts(s,c).map(acc=>acc.id));
-        return transactions.filter(t=>own.has(t.accountId)).slice(0,5).map(t=>t.id);
-      })
-    : []);
+  const tellerHistory = new Set(
+    a.role === "teller"
+      ? s.clients.flatMap((c) => {
+          const own = new Set(bank.clientAccounts(s, c).map((acc) => acc.id));
+          return transactions
+            .filter((t) => own.has(t.accountId))
+            .slice(0, 5)
+            .map((t) => t.id);
+        })
+      : [],
+  );
   const state = {
     version: s.version,
     clock: s.clock,
@@ -111,8 +127,20 @@ export function view(s: State, a: Actor) {
       kasaStoreId,
     })),
     staff: manager ? s.staff.map(({ id, name, role, accountId }) => ({ id, name, role, accountId })) : [],
-    cards: s.cards.filter(visible).map(({ pin, ...card }) => card),
-    txs: a.role === "teller" ? transactions.filter(t=>tellerHistory.has(t.id)) : transactions,
+    cards: s.cards
+      .filter(visible)
+      .map(({ id, accountId, clientId, number, barcode, limitSingle, limitDaily, active, virtual }) => ({
+        id,
+        accountId,
+        clientId,
+        number,
+        barcode,
+        limitSingle,
+        limitDaily,
+        active,
+        virtual,
+      })),
+    txs: a.role === "teller" ? transactions.filter((t) => tellerHistory.has(t.id)) : transactions,
     codes: client ? s.codes.filter((x) => x.clientId === a.id && visible(x)) : [],
     deposits: s.deposits.filter((x) => manager || (client && x.clientId === a.id && visible(x))),
     loans: s.loans
@@ -142,6 +170,27 @@ export function view(s: State, a: Actor) {
   return { actor: { type: a.type, id: a.id, name: a.name, role: a.role }, state };
 }
 
+export const secureCardPayment = (s: State, input: Parameters<typeof bank.payByCard>[1], now: Date) =>
+  bank.payByCard(s, input, now, verifyPin, (pin) => typeof pin === "string" && pin.startsWith("pin1:"));
+export const secureCodePayment = (s: State, input: Parameters<typeof bank.payCode>[1], now: Date) =>
+  bank.payCode(s, input, now, verifyPin);
+
+function requirePin(pin: unknown): asserts pin is string {
+  if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) throw new Error("Podaj czterocyfrowy PIN.");
+}
+function uniqueLoginPin(s: State, pin: unknown, skip?: string) {
+  requirePin(pin);
+  if (
+    [...s.clients, ...s.staff].some(
+      (person) => person.id !== skip && (person.pin === pin || verifyPin(person.pin, pin)),
+    )
+  )
+    throw new Error("Ten PIN jest już zajęty.");
+}
+function newPassword(value: unknown): asserts value is string {
+  if (typeof value !== "string" || value.length < 12 || value.length > 256)
+    throw new Error("Hasło musi mieć od 12 do 256 znaków.");
+}
 export async function execute(s: State, a: Actor, c: Command) {
   const n = bank.bankNow(s);
   const client = s.clients.find((x) => x.id === a.id && a.type === "client");
@@ -192,7 +241,7 @@ export async function execute(s: State, a: Actor, c: Command) {
         requireAccess(
           s.accounts.some((x) => x.number === c.input.merchantNumber && ["store", "bank"].includes(x.ownerType)),
         );
-      return bank.payCode(s, c.input, n);
+      return secureCodePayment(s, c.input, n);
     }
     case "openDeposit":
       requireAccess(owns(c.input.accountId));
@@ -205,7 +254,9 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.repayLoan(s, c.input, n);
     case "createVirtualCard":
       requireAccess(owns(c.input.accountId));
+      requirePin(c.input.pin);
       bank.createVirtualCard(s, { accountId: c.input.accountId, clientId: a.id, pin: c.input.pin }, n);
+      s.cards[0].pin = pinDigest(c.input.pin);
       return "Karta wirtualna utworzona.";
     case "setCardActive":
       requireAccess(employee || mine(s.cards.find((x) => x.id === c.input.cardId)));
@@ -239,15 +290,44 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.submitLoan(s, { ...c.input, tellerId: a.id }, n);
     case "payByCard":
       requireAccess(employee);
-      return bank.payByCard(s, c.input, n).message;
+      return secureCardPayment(s, c.input, n).message;
   }
   requireAccess(manager);
   switch (c.name) {
-    case "createClient":
-      requireAccess(typeof c.input.password === "string" && c.input.password.trim().length >= 4);
-      return "Dodano klienta · " + bank.createClient(s, c.input, n).client.email;
-    case "updateClient":
-      return bank.updateClient(s, c.input);
+    case "createClient": {
+      newPassword(c.input.password);
+      uniqueLoginPin(s, c.input.pin);
+      const { client } = bank.createClient(s, c.input, n);
+      client.password = hashPassword(c.input.password);
+      client.pin = pinDigest(client.pin);
+      return "Dodano klienta · " + client.email;
+    }
+    case "updateClient": {
+      const { password, pin, ...profile } = c.input;
+      const client = s.clients.find((x) => x.id === profile.clientId);
+      requireAccess(client);
+      if (password) newPassword(password);
+      if (pin) uniqueLoginPin(s, pin, client.id);
+      const message = bank.updateClient(s, profile);
+      if (password) client.password = hashPassword(password);
+      if (pin) client.pin = pinDigest(pin);
+      return message;
+    }
+    case "rotateStaffPin": {
+      requireAccess(a.role === "admin");
+      const employee = s.staff.find((x) => x.id === c.input.staffId);
+      requireAccess(employee);
+      uniqueLoginPin(s, c.input.pin, employee.id);
+      employee.pin = pinDigest(c.input.pin);
+      return "Ustawiono nowy PIN pracownika.";
+    }
+    case "rotateCardPin": {
+      const card = s.cards.find((x) => x.id === c.input.cardId);
+      requireAccess(card);
+      requirePin(c.input.pin);
+      card.pin = pinDigest(c.input.pin);
+      return "Ustawiono nowy PIN karty.";
+    }
     case "openAccount":
       return bank.openAccount(s, c.input, n).message;
     case "setAccountStatus":
@@ -255,11 +335,18 @@ export async function execute(s: State, a: Actor, c: Command) {
     case "setAccountDailyLimit":
       return bank.setAccountDailyLimit(s, c.input);
     case "openCardForAccount":
+      requirePin(c.input.pin);
       bank.openCardForAccount(s, c.input, n);
+      s.cards[0].pin = pinDigest(c.input.pin);
       return "Karta wydana.";
     case "createBankEmployee":
+      if (c.input.role === "manager") requireAccess(a.role === "admin");
+      uniqueLoginPin(s, c.input.pin);
       bank.createBankEmployee(s, c.input, n);
-      s.clients[s.clients.length - 1].password = randomBytes(32).toString("hex");
+      s.staff.at(-1)!.pin = pinDigest(s.staff.at(-1)!.pin);
+      const personal = s.clients.at(-1)!;
+      personal.password = "";
+      personal.pin = "";
       return "Dodano pracownika i konto osobiste.";
     case "orderSalary":
       return bank.orderSalary(s, { ...c.input, managerId: a.id }, n);

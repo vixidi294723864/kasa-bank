@@ -22,7 +22,6 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const [salaryAmount, setSalaryAmount] = useState("");
   const [salaryTitle, setSalaryTitle] = useState("Wynagrodzenie");
 
-
   const pending = state.loans.filter((l) => l.status === "pending");
   const approved = state.loans.filter((l) => l.status === "approved" || l.status === "paid");
   const rejected = state.loans.filter((l) => l.status === "rejected");
@@ -341,6 +340,26 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
               </Btn>
             </div>
           </Card>
+          {actor.role === "admin" && state.staff.length > 0 && (
+            <Card className="p-5">
+              <Form
+                ctx={ctx}
+                label="Ustaw nowy PIN pracownika"
+                action={(_s, _n, get) => command("rotateStaffPin", { staffId: get("staff"), pin: get("pin") })}
+              >
+                <Field label="Pracownik">
+                  <Select name="staff">
+                    {state.staff.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Pin />
+              </Form>
+            </Card>
+          )}
           <SectionTitle>Konta osobiste pracowników banku</SectionTitle>
           <div className="grid gap-3 sm:grid-cols-3">
             {state.staff.map((s) => {
@@ -430,7 +449,6 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 Dane pochodzą z tabeli paragonów kasy (Supabase), bez zmiany tabel kasy.
               </span>
             </div>
-
           </Card>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-slate-100">

@@ -30,7 +30,12 @@ type Operation =
   | "payTax"
   | "setClockSpeed"
   | "advanceClock";
-type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & { syncTaxes: object; runAutomation: object };
+type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & {
+  syncTaxes: object;
+  rotateStaffPin: { staffId: string; pin: string };
+  rotateCardPin: { cardId: string; pin: string };
+  runAutomation: object;
+};
 export type Command = { [K in keyof Inputs]: { name: K; input: Inputs[K] } }[keyof Inputs];
 export function command<K extends keyof Inputs>(name: K, input: Inputs[K]): Command {
   return { name, input } as Command;
