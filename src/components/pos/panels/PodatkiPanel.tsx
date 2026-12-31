@@ -1,68 +1,251 @@
 "use client";
 
-// Zakładka „Podatki”: przygotowane miejsce pod integrację z bankiem BankSawrk (jeszcze nie połączone).
-// Tu będą podatki sklepu (VAT z paragonów, PIT, ZUS), statystyki i płatność z konta firmowego.
+// Zakładka „Podatki”: VAT liczony z paragonów kasy (23% wliczone w cenę) oraz PIT i ZUS (kwoty demo).
+// Płatność to prawdziwy przelew z konta firmowego sklepu na konto Urzędu Skarbowego w BankSawrk.
 import { Landmark, ReceiptText, Wallet } from "lucide-react";
-import { Alert, Badge, Card } from "@/components/ui";
-import { BANK_APP_URL, BANK_INTEGRATION_MESSAGE, BANK_STORE_ACCOUNT_NUMBER } from "@/lib/bank-integration";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Badge, Card, Spinner } from "@/components/ui";
+import { fmtPln } from "@/lib/money";
+import { bankListTaxes, bankPayTax, type BankTaxBill } from "@/lib/bank-integration";
 import type { PosCtx } from "../ctx";
 
+type Kind = "VAT" | "PIT" | "ZUS";
+
+interface TaxRow {
+  kind: Kind;
+  period: string;
+  amount: number;
+  note: string;
+  paid: boolean;
+  paidAt: string | null;
+}
+
+const KIND_LABEL: Record<Kind, string> = { VAT: "VAT", PIT: "PIT (zaliczka)", ZUS: "ZUS" };
+/** Stała składka ZUS w wersji demo (grosze). */
+const ZUS_DEMO = 237210;
+
+function monthKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function prevMonthKey(key: string, back: number): string {
+  const [y, m] = key.split("-").map(Number);
+  const d = new Date(y, m - 1 - back, 1);
+  return monthKey(d);
+}
+
 export function PodatkiPanel({ pos }: { pos: PosCtx }) {
-  const isOwner = pos.staff.role === "owner";
+  const { backend, store, toast } = pos;
+  const [receipts, setReceipts] = useState<{ total: number; createdAt: string }[]>([]);
+  const [bills, setBills] = useState<BankTaxBill[]>([]);
+  const [storeBalance, setStoreBalance] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [busyKey, setBusyKey] = useState("");
+  const [msg, setMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [rcp, tax] = await Promise.all([
+        backend.listReceipts(store.id),
+        bankListTaxes().catch(() => ({ bills: [] as BankTaxBill[], storeBalance: 0 })),
+      ]);
+      setReceipts(rcp.map((r) => ({ total: r.total, createdAt: r.createdAt })));
+      setBills(tax.bills);
+      setStoreBalance(tax.storeBalance);
+      setLoadError("");
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać danych podatków.");
+    } finally {
+      setLoaded(true);
+    }
+  }, [backend, store.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const currentMonth = useMemo(() => monthKey(new Date()), []);
+
+  const months = useMemo(() => {
+    const keys = new Set<string>([currentMonth, prevMonthKey(currentMonth, 1)]);
+    for (const r of receipts) {
+      const k = String(r.createdAt).slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(k)) keys.add(k);
+    }
+    return [...keys].sort((a, b) => b.localeCompare(a)).slice(0, 6);
+  }, [receipts, currentMonth]);
+
+  const rowsByMonth = useMemo(() => {
+    const map: Record<string, TaxRow[]> = {};
+    for (const m of months) {
+      const list = receipts.filter((r) => String(r.createdAt).slice(0, 7) === m);
+      const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0);
+      const vat = Math.round((gross * 23) / 123);
+      const pit = Math.round((gross - vat) * 0.12);
+      const base: { kind: Kind; amount: number; note: string }[] = [
+        { kind: "VAT", amount: vat, note: `VAT 23% z ${list.length} paragonów kasy (sprzedaż ${fmtPln(gross)})` },
+        { kind: "PIT", amount: pit, note: `Zaliczka PIT 12% od sprzedaży netto (${fmtPln(Math.max(0, gross - vat))}) – kwota demo` },
+        { kind: "ZUS", amount: ZUS_DEMO, note: "Składki ZUS – stała kwota demo" },
+      ];
+      map[m] = base.map((b) => {
+        const bill = bills.find((x) => x.kind === b.kind && x.period === m);
+        return { ...b, period: m, paid: bill?.status === "paid", paidAt: bill?.paidAt ?? null };
+      });
+    }
+    return map;
+  }, [months, receipts, bills]);
+
+  async function payOne(row: TaxRow) {
+    if (busyKey) return;
+    if (row.amount <= 0) {
+      setMsg({ tone: "error", text: `${row.kind} za ${row.period} wynosi 0 zł – nie ma czego płacić.` });
+      return;
+    }
+    setBusyKey(`${row.period}-${row.kind}`);
+    setMsg(null);
+    try {
+      const res = await bankPayTax({ kind: row.kind, period: row.period, amount: row.amount, note: row.note });
+      setMsg({ tone: "success", text: res.message });
+      toast(res.message);
+      await load();
+    } catch (e) {
+      setMsg({ tone: "error", text: e instanceof Error ? e.message : "Płatność nie udała się." });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+  async function payAll(month: string) {
+    if (busyKey) return;
+    const rows = (rowsByMonth[month] ?? []).filter((r) => !r.paid && r.amount > 0);
+    if (rows.length === 0) {
+      setMsg({ tone: "error", text: `Brak nieopłaconych podatków za ${month}.` });
+      return;
+    }
+    setBusyKey(`all-${month}`);
+    setMsg(null);
+    const done: string[] = [];
+    const errors: string[] = [];
+    for (const r of rows) {
+      try {
+        const res = await bankPayTax({ kind: r.kind, period: r.period, amount: r.amount, note: r.note });
+        done.push(`${r.kind} ${fmtPln(r.amount)}`);
+        setMsg({ tone: "success", text: res.message });
+      } catch (e) {
+        errors.push(`${r.kind}: ${e instanceof Error ? e.message : "błąd"}`);
+      }
+    }
+    await load();
+    if (errors.length > 0) {
+      setMsg({ tone: "error", text: `Zapłacono: ${done.join(", ") || "nic"}. Błędy: ${errors.join("; ")}` });
+    } else {
+      const text = `Zapłacono wszystkie podatki za ${month}: ${done.join(", ")}.`;
+      setMsg({ tone: "success", text });
+      toast(text);
+    }
+    setBusyKey("");
+  }
+
+  if (!loaded) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-16 text-slate-500">
+        <Spinner /> Wczytuję podatki…
+      </div>
+    );
+  }
+
+  const cur = rowsByMonth[currentMonth] ?? [];
+  const curGross = receipts.filter((r) => String(r.createdAt).slice(0, 7) === currentMonth).reduce((s, r) => s + r.total, 0);
+  const curCount = receipts.filter((r) => String(r.createdAt).slice(0, 7) === currentMonth).length;
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Podatki sklepu</h1>
-        <p className="mt-0.5 text-sm text-slate-500">Miejsce pod integrację z bankiem BankSawrk. Na razie tylko przygotowane, jeszcze nie połączone.</p>
-      </div>
-      <Alert tone="info">{BANK_INTEGRATION_MESSAGE}</Alert>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Card className="p-5">
-          <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <ReceiptText className="h-4 w-4 text-emerald-600" /> VAT z paragonów kasy
-            <Badge color="amber">wkrótce</Badge>
-          </div>
-          <p className="mt-2 text-sm text-slate-600">
-            Po połączeniu z bankiem policzymy VAT (23% wliczone w cenę) z paragonów kasy za wybrany miesiąc i pokażemy go w
-            zakładce „Podatki” w banku. Teraz podatki policzysz w banku: zaloguj się jako menedżer i wybierz „Podatki”.
-          </p>
-        </Card>
-        <Card className="p-5">
-          <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Wallet className="h-4 w-4 text-emerald-600" /> Płatność z konta firmowego
-            <Badge color="amber">wkrótce</Badge>
-          </div>
-          <p className="mt-2 text-sm text-slate-600">
-            Płatność podatku będzie szła z konta firmowego sklepu w banku: <span className="font-mono text-xs">{BANK_STORE_ACCOUNT_NUMBER}</span>.
-          </p>
-        </Card>
+        <p className="mt-0.5 text-sm text-slate-500">
+          VAT liczony z paragonów kasy. Płatność to przelew z konta firmowego sklepu na konto Urzędu Skarbowego w BankSawrk.
+        </p>
       </div>
 
-      {isOwner ? (
-        <Card className="p-5">
-          <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Landmark className="h-4 w-4 text-emerald-600" /> Zlecenie wypłat pracowników
-            <Badge color="amber">wkrótce</Badge>
-          </div>
-          <p className="mt-2 text-sm text-slate-600">
-            Przycisk zlecenia wypłat (na podstawie tabeli „Wypłaty”) pojawi się tutaj po połączeniu z bankiem. Wzajemne wypłaty
-            pracowników banku ustawiasz w banku jako menedżer.
-          </p>
-          <button
-            type="button"
-            disabled
-            className="mt-3 inline-flex h-10 cursor-not-allowed items-center gap-2 rounded-xl bg-slate-100 px-4 text-sm font-bold text-slate-400"
-            title={BANK_INTEGRATION_MESSAGE}
-          >
-            Zleć wypłaty pracowników (wkrótce)
-          </button>
-        </Card>
+      {loadError ? <Alert tone="error">{loadError}</Alert> : null}
+      {msg ? <Alert tone={msg.tone === "error" ? "error" : "success"}>{msg.text}</Alert> : null}
+      {storeBalance !== null ? (
+        <div className="px-1 text-xs font-medium text-slate-500">
+          Saldo konta firmowego sklepu w banku: <b className="text-slate-800">{fmtPln(storeBalance)}</b>
+        </div>
       ) : null}
 
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+            <ReceiptText className="h-4 w-4 text-emerald-600" /> Sprzedaż ({currentMonth})
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-slate-900">{fmtPln(curGross)}</div>
+          <div className="text-xs text-slate-500">{curCount} paragonów kasy</div>
+        </Card>
+        {cur.map((r) => (
+          <Card key={r.kind} className="p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold uppercase tracking-wide text-slate-500">{KIND_LABEL[r.kind]}</div>
+              <Badge color={r.paid ? "emerald" : r.amount > 0 ? "amber" : "slate"}>{r.paid ? "zapłacony" : r.amount > 0 ? "do zapłaty" : "0 zł"}</Badge>
+            </div>
+            <div className="mt-1 text-2xl font-extrabold text-slate-900">{fmtPln(r.amount)}</div>
+          </Card>
+        ))}
+      </div>
+
+      {months.map((m) => {
+        const rows = rowsByMonth[m] ?? [];
+        const unpaid = rows.filter((r) => !r.paid && r.amount > 0);
+        return (
+          <Card key={m} className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-3">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <Wallet className="h-4 w-4 text-emerald-600" /> Podatki za {m}
+                {unpaid.length === 0 ? <Badge color="emerald">wszystko zapłacone</Badge> : <Badge color="amber">{unpaid.length} do zapłaty</Badge>}
+              </div>
+              <button
+                type="button"
+                onClick={() => void payAll(m)}
+                disabled={Boolean(busyKey) || unpaid.length === 0}
+                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-sm shadow-emerald-600/20 transition hover:bg-emerald-700 disabled:pointer-events-none disabled:opacity-45"
+              >
+                <Landmark className="h-4 w-4" /> {busyKey === `all-${m}` ? "Płacę…" : "Zapłać wszystkie"}
+              </button>
+            </div>
+            <ul className="divide-y divide-slate-100">
+              {rows.map((r) => (
+                <li key={r.kind} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {KIND_LABEL[r.kind]} · {fmtPln(r.amount)}
+                      {r.paid ? <span className="ml-2 text-xs font-semibold text-emerald-700">zapłacony{r.paidAt ? ` ${new Date(r.paidAt).toLocaleDateString("pl-PL")}` : ""}</span> : null}
+                    </div>
+                    <div className="text-xs text-slate-500">{r.note}</div>
+                  </div>
+                  {r.paid ? (
+                    <Badge color="emerald">zapłacony w banku</Badge>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void payOne(r)}
+                      disabled={Boolean(busyKey) || r.amount <= 0}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-sm font-bold text-white transition hover:bg-slate-800 disabled:pointer-events-none disabled:opacity-45"
+                    >
+                      {busyKey === `${r.period}-${r.kind}` ? "Płacę…" : "Zapłać"}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        );
+      })}
+
       <p className="px-1 text-xs font-medium text-slate-500">
-        Bank BankSawrk: <a className="font-semibold text-emerald-700 underline" href={BANK_APP_URL} target="_blank" rel="noreferrer">{BANK_APP_URL}</a>.
-        Integracja (płatność kartą przez bank, zlecenie wypłat, podatki) będzie włączona w następnym kroku.
+        VAT = sprzedaż brutto × 23 / 123 (23% wliczone w cenę). PIT i ZUS to kwoty demo do nauki. Po zapłacie podatek ma status
+        „zapłacony” w banku (zakładka „Podatki” menedżera) i widać go w historii konta firmowego sklepu.
       </p>
     </div>
   );

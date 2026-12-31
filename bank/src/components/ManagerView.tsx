@@ -228,6 +228,35 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
               );
             })}
           </div>
+          <SectionTitle sub="Zlecenia przesłane z kasy (KasaSklep): bank przelewa kwoty netto pracowników sklepu z konta firmowego sklepu na ich konta osobiste w banku. Zlecenie widać też w kasie w zakładce „Wypłaty”.">
+            Zlecenia wypłat z kasy
+          </SectionTitle>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {(state.payoutOrders ?? []).map((o) => (
+                <li key={o.id} className="px-5 py-3">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-extrabold text-slate-900">Zlecenie {o.id}</span>
+                    <span className="text-xs text-slate-500">{new Date(o.createdAt).toLocaleString("pl-PL")} · {o.period || "—"}</span>
+                    <Badge color={o.status === "paid" ? "green" : o.status === "partial" ? "amber" : "red"}>
+                      {o.status === "paid" ? "wykonane" : o.status === "partial" ? "częściowo wykonane" : "nieudane"}
+                    </Badge>
+                  </div>
+                  <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
+                    {o.items.map((it) => (
+                      <li key={it.staffId}>
+                        <span className="font-semibold text-slate-800">{it.name}</span> · {fmtPln(it.amount)} ·{" "}
+                        {it.status === "paid" ? "wypłacono przelewem" : it.message}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+              {(state.payoutOrders ?? []).length === 0 ? (
+                <li className="px-5 py-6 text-center text-sm text-slate-500">Brak zleceń z kasy. Zlecenie wypłat sklep wysyła z zakładki „Wypłaty” w kasie.</li>
+              ) : null}
+            </ul>
+          </Card>
           <SectionTitle>Historia wypłat</SectionTitle>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-slate-100">

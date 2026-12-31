@@ -66,6 +66,8 @@ export function buildSeedState(now: Date = new Date()): BankState {
     loans: [],
     taxes: [],
     salaries: [],
+    kasaLinks: [],
+    payoutOrders: [],
     seq: 1000,
   };
 

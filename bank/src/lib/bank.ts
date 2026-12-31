@@ -21,7 +21,7 @@ export interface BankStaff {
   accountId: string;
 }
 
-export type AccountOwnerType = "client" | "staff" | "store" | "bank";
+export type AccountOwnerType = "client" | "staff" | "store" | "bank" | "tax";
 
 export interface Account {
   id: string;
@@ -195,6 +195,31 @@ export interface SalaryOrder {
   paidAt: string;
 }
 
+export interface PayoutItem {
+  staffId: string;
+  name: string;
+  amount: number;
+  status: "paid" | "no_account" | "error";
+  message: string;
+}
+
+export interface PayoutOrder {
+  id: string;
+  source: "kasa";
+  createdAt: string;
+  period: string;
+  status: "paid" | "partial" | "failed";
+  items: PayoutItem[];
+}
+
+export interface KasaLink {
+  /** Id pracownika sklepu w kasie. */
+  staffId: string;
+  staffName: string;
+  /** Konto osobiste pracownika w banku. */
+  accountId: string;
+}
+
 export interface BankState {
   version: number;
   clients: Client[];
@@ -207,6 +232,10 @@ export interface BankState {
   loans: Loan[];
   taxes: TaxBill[];
   salaries: SalaryOrder[];
+  /** Powiązania pracowników sklepu (kasy) z kontami w banku. */
+  kasaLinks: KasaLink[];
+  /** Zlecenia wypłat pracowników sklepu przesłane z kasy. */
+  payoutOrders: PayoutOrder[];
   seq: number;
 }
 
@@ -345,7 +374,7 @@ export function generateCode(
 
 export function payCode(
   state: BankState,
-  input: { code: string; pin: string; merchantNumber?: string },
+  input: { code: string; pin: string; merchantNumber?: string; title?: string },
   now: Date = new Date(),
 ): string {
   const code = String(input.code ?? "").replace(/\D/g, "");
@@ -370,8 +399,9 @@ export function payCode(
   merchant.balance += pc.amount;
   pc.status = "used";
   pc.usedAt = at;
-  addTx(state, { accountId: acc.id, type: "code_pay", amount: -pc.amount, title: `Płatność kodem ${pc.code}`, counterparty: merchant.name, createdAt: at });
-  addTx(state, { accountId: merchant.id, type: "code_receive", amount: pc.amount, title: `Płatność kodem ${pc.code}`, counterparty: `${client.name} · ${acc.number}`, createdAt: at });
+  const title = (input.title || `Płatność kodem ${pc.code}`).slice(0, 80);
+  addTx(state, { accountId: acc.id, type: "code_pay", amount: -pc.amount, title, counterparty: merchant.name, createdAt: at });
+  addTx(state, { accountId: merchant.id, type: "code_receive", amount: pc.amount, title, counterparty: `${client.name} · ${acc.number}`, createdAt: at });
   return `Zapłacono ${(pc.amount / 100).toFixed(2)} zł kodem.`;
 }
 
@@ -739,10 +769,166 @@ export function payTax(
   return `${bill.kind} za ${bill.period} zapłacony z konta firmowego.`;
 }
 
+/* ------------------------------ integracja z kasą (API) ------------------------------ */
+
+/**
+ * Płatność kartą bankową w sklepie (terminal kasy).
+ * Karta jest sprawdzana po numerze albo kodzie kreskowym. PIN karty jest wymagany, gdy kwota ≥ 50 zł.
+ * Pieniądze idą z konta klienta na konto firmowe sklepu, tytuł: „Zakup w sklepie”.
+ */
+export function payByCard(
+  state: BankState,
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string },
+  now: Date = new Date(),
+): { message: string; clientName: string; amount: number } {
+  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
+  const bar = String(input.barcode ?? "").replace(/\D/g, "");
+  if (!num && !bar) throw new Error("Podaj numer karty albo zeskanuj kod kreskowy karty.");
+  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
+  if (!card) throw new Error("Nie znaleziono karty w banku.");
+  if (!card.active) throw new Error("Karta jest zablokowana.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
+  if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);
+  const today = dayKey(now);
+  const spent = card.spentDay === today ? card.spentToday : 0;
+  if (spent + amount > card.limitDaily) throw new Error(`Kwota przekracza dzienny limit karty (${(card.limitDaily / 100).toFixed(2)} zł, wykorzystano ${(spent / 100).toFixed(2)} zł).`);
+  if (amount >= 5000) {
+    if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty (wymagany przy kwocie od 50 zł).");
+    if (card.pin !== String(input.pin)) throw new Error("Błędny PIN karty.");
+  }
+  const acc = state.accounts.find((a) => a.id === card.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta karty.");
+  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  const client = state.clients.find((c) => c.id === card.clientId);
+  const merchant = storeAccount(state);
+  const at = now.toISOString();
+  const title = (input.title || "Zakup w sklepie").slice(0, 80);
+  acc.balance -= amount;
+  merchant.balance += amount;
+  card.spentDay = today;
+  card.spentToday = spent + amount;
+  addTx(state, { accountId: acc.id, type: "code_pay", amount: -amount, title, counterparty: merchant.name, createdAt: at });
+  addTx(state, { accountId: merchant.id, type: "code_receive", amount, title, counterparty: `${client?.name ?? acc.name} · ${acc.number}`, createdAt: at });
+  return { message: `Zapłacono kartą ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
+}
+
+/** Dodaje brakujące elementy integracji (konto urzędu skarbowego, konta pracowników sklepu). */
+export function ensureBankExtras(state: BankState, now: Date = new Date()): void {
+  if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
+  if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
+  if (!state.accounts.some((a) => a.ownerType === "tax")) {
+    state.accounts.push({
+      id: "acc_tax",
+      ownerId: "tax",
+      ownerType: "tax",
+      kind: "business",
+      name: "Urząd Skarbowy – rachunek podatków",
+      number: "12102000010000000000001010",
+      balance: 0,
+      createdAt: now.toISOString(),
+    });
+  }
+  // Pracownicy sklepu, którzy mają konto w banku. Ola Wyrwij i Piotr Zieliński celowo nie mają konta (test braku konta).
+  const kasaStaff: { staffId: string; staffName: string; clientId: string; clientPin: string; accId: string; number: string; balance: number }[] = [
+    { staffId: "staff_seller", staffName: "Kasia Wiśniewska", clientId: "cli_kasia", clientPin: "4567", accId: "acc_kasia", number: "12102000010000000000001111", balance: 150000 },
+    { staffId: "staff_manager", staffName: "Marek Nowak", clientId: "cli_marek", clientPin: "5678", accId: "acc_marek", number: "12102000010000000000001212", balance: 240000 },
+  ];
+  for (const k of kasaStaff) {
+    if (!state.clients.some((c) => c.id === k.clientId)) {
+      state.clients.push({ id: k.clientId, name: k.staffName, email: `${k.clientId.replace("cli_", "")}@sklep.pl`, password: "sklep123", pin: k.clientPin, phone: "—" });
+    }
+    if (!state.accounts.some((a) => a.id === k.accId)) {
+      state.accounts.push({ id: k.accId, ownerId: k.clientId, ownerType: "client", kind: "personal", name: `${k.staffName} – konto osobiste (pracownik sklepu)`, number: k.number, balance: k.balance, createdAt: now.toISOString() });
+    }
+    if (!state.kasaLinks.some((l) => l.staffId === k.staffId)) {
+      state.kasaLinks.push({ staffId: k.staffId, staffName: k.staffName, accountId: k.accId });
+    }
+  }
+}
+
+/** Realizuje zlecenie wypłat pracowników sklepu z kasy (przelew z konta firmowego sklepu). */
+export function payKasaPayouts(
+  state: BankState,
+  input: { period: string; items: { staffId: string; name: string; amount: number }[] },
+  now: Date = new Date(),
+): PayoutOrder {
+  ensureBankExtras(state, now);
+  const store = storeAccount(state);
+  const items: PayoutItem[] = [];
+  for (const it of input.items) {
+    const name = String(it.name ?? "").slice(0, 80);
+    const amount = Math.round(Number(it.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      items.push({ staffId: it.staffId, name, amount: 0, status: "error", message: "Nieprawidłowa kwota wypłaty." });
+      continue;
+    }
+    const link = state.kasaLinks.find((l) => l.staffId === it.staffId);
+    const acc = link ? state.accounts.find((a) => a.id === link.accountId) : undefined;
+    if (!link || !acc) {
+      items.push({ staffId: it.staffId, name, amount, status: "no_account", message: `${name} nie ma konta osobistego w BankSawrk.` });
+      continue;
+    }
+    if (store.balance < amount) {
+      items.push({ staffId: it.staffId, name, amount, status: "error", message: "Brak środków na koncie firmowym sklepu." });
+      continue;
+    }
+    const at = now.toISOString();
+    const title = `Wypłata pracownika – ${name}${input.period ? ` (${input.period})` : ""}`.slice(0, 80);
+    store.balance -= amount;
+    acc.balance += amount;
+    addTx(state, { accountId: store.id, type: "salary", amount: -amount, title, counterparty: `${name} · ${acc.number}`, createdAt: at });
+    addTx(state, { accountId: acc.id, type: "salary", amount, title: `Wypłata z KasaSklep${input.period ? ` (${input.period})` : ""}`, counterparty: "KasaSklep – konto firmowe sklepu", createdAt: at });
+    items.push({ staffId: it.staffId, name, amount, status: "paid", message: `Wypłacono ${(amount / 100).toFixed(2)} zł na konto ${acc.number}.` });
+  }
+  const paid = items.filter((i) => i.status === "paid").length;
+  const status: PayoutOrder["status"] = paid === items.length && items.length > 0 ? "paid" : paid > 0 ? "partial" : "failed";
+  const order: PayoutOrder = { id: nid(state, "zle"), source: "kasa", createdAt: now.toISOString(), period: input.period, status, items };
+  state.payoutOrders.unshift(order);
+  return order;
+}
+
+/** Płatność podatku sklepu (VAT/PIT/ZUS) z kasy: przelew z konta firmowego sklepu na konto Urzędu Skarbowego. */
+export function payKasaTax(
+  state: BankState,
+  input: { kind: TaxKind; period: string; amount: number; note?: string },
+  now: Date = new Date(),
+): TaxBill {
+  ensureBankExtras(state, now);
+  const kind: TaxKind = input.kind === "PIT" ? "PIT" : input.kind === "ZUS" ? "ZUS" : "VAT";
+  const period = String(input.period ?? "").slice(0, 20);
+  if (!/^\d{4}-\d{2}$/.test(period)) throw new Error("Podaj okres podatku w formacie RRRR-MM.");
+  let bill = state.taxes.find((t) => t.kind === kind && t.period === period);
+  if (bill?.status === "paid") throw new Error(`${kind} za ${period} jest już zapłacony.`);
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Kwota podatku musi być większa od zera.");
+  const store = storeAccount(state);
+  if (amount > store.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
+  const taxAcc = state.accounts.find((a) => a.ownerType === "tax");
+  if (!taxAcc) throw new Error("Brak konta Urzędu Skarbowego.");
+  const at = now.toISOString();
+  const note = String(input.note ?? "").slice(0, 160) || `Podatek ${kind} za ${period} (z kasy)`;
+  if (!bill) {
+    bill = { id: nid(state, "pod"), kind, period, amount, note, status: "due", paidAt: null };
+    state.taxes.unshift(bill);
+  } else {
+    bill.amount = amount;
+    bill.note = note;
+  }
+  store.balance -= amount;
+  taxAcc.balance += amount;
+  bill.status = "paid";
+  bill.paidAt = at;
+  addTx(state, { accountId: store.id, type: "tax", amount: -amount, title: `${kind} za ${period}`, counterparty: "Urząd Skarbowy", createdAt: at });
+  addTx(state, { accountId: taxAcc.id, type: "tax", amount, title: `${kind} za ${period} – KasaSklep`, counterparty: "KasaSklep – konto firmowe sklepu", createdAt: at });
+  return bill;
+}
+
 /* ------------------------------ automatyczne porządki ------------------------------ */
 
 /** Wygaszenie przeterminowanych kodów, pobranie rat, oznaczenie zaległości. */
 export function runAutomation(state: BankState, now: Date = new Date()): string[] {
+  ensureBankExtras(state, now);
   const notes: string[] = [];
   for (const c of state.codes) {
     if (c.status === "active" && Date.parse(c.expiresAt) <= now.getTime()) {

@@ -5,7 +5,7 @@ import { Banknote, CheckCircle2, CreditCard, Landmark, Printer, ScanBarcode, Sma
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
-import { BANK_INTEGRATION_MESSAGE } from "@/lib/bank-integration";
+import { BANK_PIN_THRESHOLD, bankPay } from "@/lib/bank-integration";
 import { pointsToGrosze } from "@/lib/money";
 import { fmtPln, fmtPlnPlain, fmtPoints, parsePln } from "@/lib/money";
 import type { Customer, PaymentMethod, Receipt, Store } from "@/lib/types";
@@ -39,6 +39,13 @@ export function PaymentModal({
   const [cardState, setCardState] = useState<"idle" | "processing" | "done">("idle");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Płatność przez BankSawrk (prawdziwa: karta z kodem kreskowym/numerem albo kod 6-cyfrowy).
+  const [bankOpen, setBankOpen] = useState(false);
+  const [bankMethod, setBankMethod] = useState<"card" | "code">("card");
+  const [bankCardOrBarcode, setBankCardOrBarcode] = useState("");
+  const [bankCode, setBankCode] = useState("");
+  const [bankPin, setBankPin] = useState("");
+  const [bankError, setBankError] = useState("");
 
   const maxPoints = customer ? Math.min(customer.points, Math.floor(total) / 100) : 0;
   const pointsEntered = Number(pointsStr.replace(",", ".")) || 0;
@@ -81,6 +88,40 @@ export function PaymentModal({
       return;
     }
     await finalize({ pointsUsed, method: "cash", cashGiven, change: cashGiven - due });
+  }
+
+  async function confirmBank() {
+    if (busy || cardState !== "idle") return;
+    setBankError("");
+    setError("");
+    const raw = bankCardOrBarcode.replace(/\D/g, "");
+    if (bankMethod === "card" && !raw) {
+      setBankError("Wpisz numer karty albo zeskanuj kod kreskowy karty.");
+      return;
+    }
+    if (bankMethod === "code" && bankCode.replace(/\D/g, "").length !== 6) {
+      setBankError("Wpisz 6-cyfrowy kod z banku.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await bankPay({
+        method: bankMethod,
+        amount: due,
+        cardNumber: bankMethod === "card" && raw.length !== 13 ? raw : undefined,
+        barcode: bankMethod === "card" && raw.length === 13 ? raw : undefined,
+        code: bankMethod === "code" ? bankCode.replace(/\D/g, "") : undefined,
+        pin: bankPin.replace(/\D/g, ""),
+        title: "Zakup w sklepie",
+      });
+      setBankOpen(false);
+      setCardState("done");
+      await new Promise((r) => setTimeout(r, 450));
+      await finalize({ pointsUsed, method: "card", cashGiven: due, change: 0 });
+    } catch (e) {
+      setBankError(e instanceof Error ? e.message : "Bank odrzucił płatność.");
+      setBusy(false);
+    }
   }
 
   async function finalize(result: PaymentResult) {
@@ -201,19 +242,103 @@ export function PaymentModal({
               </button>
             ))}
           </div>
-          {/* Punkt integracji z bankiem BankSawrk – przygotowany, jeszcze nie połączony. */}
+          {/* Płatność przez bank BankSawrk: karta (kod kreskowy/numer) albo kod 6-cyfrowy. */}
           <button
             type="button"
-            disabled
-            title={BANK_INTEGRATION_MESSAGE}
-            className="mt-2 flex w-full cursor-not-allowed items-center gap-3 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-3 text-left text-slate-400"
+            disabled={locked || pointsTooHigh}
+            onClick={() => setBankOpen((o) => !o)}
+            className={cx(
+              "mt-2 flex w-full cursor-pointer items-center gap-3 rounded-2xl border-2 p-3 text-left transition active:scale-[0.99] disabled:opacity-50",
+              bankOpen ? "border-red-500 bg-red-50" : "border-red-200 bg-white hover:bg-red-50",
+            )}
           >
-            <Landmark className="h-6 w-6" />
+            <Landmark className="h-6 w-6 text-red-600" />
             <span>
-              <span className="block text-sm font-bold">Karta przez BankSawrk</span>
-              <span className="text-xs">Wkrótce – połączymy z bankiem</span>
+              <span className="block text-sm font-bold text-slate-900">Zapłać przez BankSawrk</span>
+              <span className="text-xs text-slate-500">Karta bankowa (kod kreskowy) albo kod 6-cyfrowy z banku – prawdziwe saldo w banku</span>
             </span>
           </button>
+          {bankOpen && method === "card" && cardState === "idle" ? (
+            <div className="mt-2 space-y-3 rounded-2xl border border-red-200 bg-red-50/40 p-4">
+              <div className="flex gap-2">
+                {(
+                  [
+                    { id: "card", label: "Karta bankowa" },
+                    { id: "code", label: "Kod z banku (6 cyfr)" },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={locked}
+                    onClick={() => {
+                      setBankMethod(m.id);
+                      setBankError("");
+                    }}
+                    className={cx(
+                      "h-10 cursor-pointer rounded-xl border px-3 text-sm font-bold transition",
+                      bankMethod === m.id ? "border-red-500 bg-white text-red-700" : "border-slate-200 bg-white/60 text-slate-600",
+                    )}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              {bankMethod === "card" ? (
+                <Field label="Numer karty albo kod kreskowy karty" hint="Wpisz 16 cyfr karty (np. 5160000011112222) albo zeskanuj 13-cyfrowy kod kreskowy.">
+                  <Input
+                    value={bankCardOrBarcode}
+                    disabled={locked}
+                    onChange={(e) => {
+                      setBankCardOrBarcode(e.target.value);
+                      setBankError("");
+                    }}
+                    placeholder="Numer karty lub kod kreskowy"
+                    className="bg-white font-mono"
+                  />
+                </Field>
+              ) : (
+                <Field label="6-cyfrowy kod płatności z banku" hint="Klient generuje kod w banku (ważny 10 minut, jednorazowy).">
+                  <Input
+                    value={bankCode}
+                    disabled={locked}
+                    onChange={(e) => {
+                      setBankCode(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      setBankError("");
+                    }}
+                    placeholder="000000"
+                    inputMode="numeric"
+                    className="bg-white text-center font-mono text-xl font-bold tracking-widest"
+                  />
+                </Field>
+              )}
+              <Field
+                label={bankMethod === "card" ? "PIN karty" : "PIN klienta z banku"}
+                hint={bankMethod === "card" ? `Wymagany przy kwocie od 50 zł (teraz: ${fmtPln(due)}).` : "Zawsze wymagany przy płatności kodem."}
+              >
+                <Input
+                  value={bankPin}
+                  disabled={locked}
+                  onChange={(e) => {
+                    setBankPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+                    setBankError("");
+                  }}
+                  placeholder="••••"
+                  inputMode="numeric"
+                  type="password"
+                  className="bg-white text-center font-mono text-xl tracking-widest"
+                />
+              </Field>
+              {bankError ? <Alert tone="error">{bankError}</Alert> : null}
+              <Btn className="w-full" size="lg" onClick={confirmBank} disabled={locked || pointsTooHigh}>
+                {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać przez bank {fmtPln(due)}
+              </Btn>
+              <p className="text-xs text-slate-500">
+                Bank sprawdza kartę albo kod, saldo i limity. Po potwierdzeniu kwota schodzi z konta klienta na konto firmowe sklepu z tytułem
+                „Zakup w sklepie”.{due >= BANK_PIN_THRESHOLD ? "" : " Przy kwocie poniżej 50 zł PIN karty nie jest wymagany."}
+              </p>
+            </div>
+          ) : null}
         </div>
 
         {/* Karta */}
