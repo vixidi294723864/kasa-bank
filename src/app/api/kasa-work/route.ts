@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
   if (typeof action !== "string" || (action !== "status" && !Object.hasOwn(workOperations, action)))
     return reply({ error: "Nieznane polecenie." }, 400);
   try {
-    const work = await loadWork(token);
+    const work = await loadWork(token,action==="close");
     if (!work) return reply({ error: "Brak dostępu do zmiany lub publiczne uprawnienia są jeszcze otwarte." }, 403);
     if (action === "status") return reply(await work.status());
     await work.run(action as keyof typeof workOperations);

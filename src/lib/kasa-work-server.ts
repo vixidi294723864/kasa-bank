@@ -1,9 +1,11 @@
+import {couponFromRow,receiptFromRow,refundFromRow} from "./supabase-backend";
 import "server-only";
 import type { Backend } from "./backend";
 import type { Role, Shift } from "./types";
 import {
   getWorkGateFor,
   openShiftFor,
+  closeShiftFor,
   startWorkFor,
   startBreakFor,
   endBreakFor,
@@ -13,7 +15,7 @@ import {
 } from "./work-actions";
 import { rpc } from "./kasa-pin-server";
 
-type Snapshot = {
+export type WorkSnapshot = {
   name: string;
   role: Role;
   staff: string;
@@ -32,18 +34,26 @@ type Snapshot = {
   } | null;
   settings: unknown;
   grants: unknown;
+  close_receipts?:Record<string,unknown>[];
+  close_refunds?:Record<string,unknown>[];
+  close_coupons?:Record<string,unknown>[];
 };
 export const workOperations = {
   open: openShiftFor,
+  close: closeShiftFor,
   start: startWorkFor,
   pause: startBreakFor,
   resume: endBreakFor,
   end: endWorkFor,
 };
 
-export async function loadWork(token: string) {
-  const snapshot = await rpc<Snapshot | null>("kasa_pin_work_read", { p_token: token });
+export async function loadWork(token: string, closing=false) {
+  const snapshot = await rpc<WorkSnapshot | null>(closing?"kasa_pin_work_close_read":"kasa_pin_work_read", { p_token: token });
   if (!snapshot) return null;
+  return workFromSnapshot(token,snapshot);
+}
+
+export function workFromSnapshot(token:string,snapshot:WorkSnapshot) {
   const { shift } = snapshot;
   const actor = { id: snapshot.staff, name: snapshot.name, role: snapshot.role };
   const open: Shift | null = shift
@@ -71,6 +81,9 @@ export async function loadWork(token: string) {
             ? snapshot.grants
             : null
         : null,
+    listReceipts:async (store:string)=>store===snapshot.store?(snapshot.close_receipts??[]).map(receiptFromRow):[],
+    listRefunds:async (store:string)=>store===snapshot.store?(snapshot.close_refunds??[]).map(refundFromRow):[],
+    listCoupons:async (store:string)=>store===snapshot.store?(snapshot.close_coupons??[]).map(couponFromRow):[],
     saveShift: async (next: Shift) => {
       const result = await rpc("kasa_pin_work_save", {
         p_token: token,
@@ -82,13 +95,16 @@ export async function loadWork(token: string) {
           opened_by_id: next.openedById,
           opened_by_name: next.openedByName,
           closed_at: next.closedAt,
+          closed_by_id:next.closedById,
+          closed_by_name:next.closedByName,
+          report:next.report,
           work: next.work,
         },
       });
       if (result === "conflict") throw new WorkConflict();
       if (result !== "ok") throw Error("Brak uprawnień do zapisu zmiany.");
     },
-  } satisfies Pick<Backend, "mode" | "getSetting" | "listShifts" | "saveShift">;
+  } satisfies Pick<Backend, "mode" | "getSetting" | "listShifts" | "saveShift" | "listReceipts" | "listRefunds" | "listCoupons">;
   // Shared work rules above use only these four repository methods.
   const repository = backend as Backend;
   return {

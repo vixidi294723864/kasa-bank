@@ -35,6 +35,7 @@ export function PaymentModal({
   pointsPercent,
   onConfirm,
   onClose,
+  bankEnabled = true,
 }: {
   /** Kwota do zapłaty przed odjęciem punktów (grosze). */
   total: number;
@@ -42,6 +43,7 @@ export function PaymentModal({
   pointsPercent: number;
   onConfirm: (result: PaymentResult) => Promise<void>;
   onClose: () => void;
+  bankEnabled?: boolean;
 }) {
   const [method, setMethod] = useState<PaymentMethod>("card");
   const [pointsStr, setPointsStr] = useState("");
@@ -274,6 +276,7 @@ export function PaymentModal({
               </button>
             ))}
           </div>
+          {bankEnabled && <>
           {/* Płatność przez bank BankSawrk: karta (kod kreskowy/numer) albo kod 6-cyfrowy. */}
           <button
             type="button"
@@ -392,6 +395,7 @@ export function PaymentModal({
               </p>
             </div>
           ) : null}
+          </>}
         </div>
 
         {/* Karta */}

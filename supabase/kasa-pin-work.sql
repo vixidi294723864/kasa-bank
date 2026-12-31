@@ -23,6 +23,23 @@ language sql stable security definer set search_path='' as $$
  where kasa_private.work_ready() and p.role<>'viewer';
 $$;
 
+create or replace function public.kasa_pin_work_close_read(p_token text) returns jsonb
+language sql stable security definer set search_path='' as $$
+ select work || jsonb_build_object(
+   'close_receipts',coalesce((select jsonb_agg(to_jsonb(r) order by r.id) from public.receipts r
+     where r.store_id=work->>'store' and r.created_at >= (work->'shift'->>'opened_at')::timestamptz),'[]'::jsonb),
+   'close_refunds',coalesce((select jsonb_agg(to_jsonb(r) order by r.id) from public.refunds r
+     where r.store_id=work->>'store' and r.created_at >= (work->'shift'->>'opened_at')::timestamptz),'[]'::jsonb),
+   'close_coupons',coalesce((select jsonb_agg(to_jsonb(c) order by c.id) from public.coupons c
+     where c.store_id=work->>'store' and (c.created_at >= (work->'shift'->>'opened_at')::timestamptz
+       or c.used_at >= (work->'shift'->>'opened_at')::timestamptz)),'[]'::jsonb)
+ )
+ from public.kasa_pin_work_read(p_token) work
+ where public.kasa_pin_ready() and work->>'role' in ('owner','manager') and work->'shift'<>'null'::jsonb;
+$$;
+revoke all on function public.kasa_pin_work_close_read(text) from public,anon,authenticated;
+grant execute on function public.kasa_pin_work_close_read(text) to service_role;
+
 create or replace function public.kasa_pin_work_save(p_token text,p_before jsonb,p_shift jsonb) returns text
 language plpgsql security definer set search_path='' as $$
 declare actor record;
@@ -32,19 +49,28 @@ begin
  select * into actor from public.kasa_pin_session(p_token) where role<>'viewer';
  if not found then return 'denied'; end if;
  perform 1 from public.stores where id=actor.store_id for update;
- expected := public.kasa_pin_work_read(p_token);
+ expected := case when p_before ? 'close_receipts' then public.kasa_pin_work_close_read(p_token)
+                 else public.kasa_pin_work_read(p_token) end;
  if expected is null then return 'denied'; end if;
  if expected is distinct from p_before then return 'conflict'; end if;
  next_shift := jsonb_populate_record(null::public.shifts,p_shift);
- if next_shift.store_id is distinct from actor.store_id or next_shift.closed_at is not null then return 'denied'; end if;
+ if next_shift.store_id is distinct from actor.store_id then return 'denied'; end if;
  if expected->'shift' = 'null'::jsonb then
    if actor.role not in ('owner','manager') or next_shift.opened_by_id is distinct from actor.staff_id
-      or next_shift.work is distinct from '[]'::jsonb then return 'denied'; end if;
+      or next_shift.closed_at is not null or next_shift.work is distinct from '[]'::jsonb then return 'denied'; end if;
    insert into public.shifts(id,store_id,opened_at,opened_by_id,opened_by_name,work)
      values(next_shift.id,next_shift.store_id,next_shift.opened_at,next_shift.opened_by_id,next_shift.opened_by_name,next_shift.work);
  else
    if next_shift.id is distinct from expected->'shift'->>'id' then return 'denied'; end if;
-   update public.shifts set work=next_shift.work where id=next_shift.id and store_id=actor.store_id and closed_at is null;
+   if next_shift.closed_at is not null then
+     if not (p_before ? 'close_receipts') or actor.role not in ('owner','manager')
+        or next_shift.closed_by_id is distinct from actor.staff_id or next_shift.report is null then return 'denied'; end if;
+     update public.shifts set work=next_shift.work,closed_at=next_shift.closed_at,
+       closed_by_id=next_shift.closed_by_id,closed_by_name=next_shift.closed_by_name,report=next_shift.report
+       where id=next_shift.id and store_id=actor.store_id and closed_at is null;
+   else
+     update public.shifts set work=next_shift.work where id=next_shift.id and store_id=actor.store_id and closed_at is null;
+   end if;
    if not found then return 'conflict'; end if;
  end if;
  return 'ok';

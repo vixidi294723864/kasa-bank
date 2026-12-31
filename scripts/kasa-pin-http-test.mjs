@@ -9,8 +9,13 @@ await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into 
 await db.exec(
   "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
+await db.exec(`
+  insert into categories(id,store_id,name) values ('food','s','Żywność');
+  insert into products(id,store_id,name,price,category_id) values('item','s','Produkt testowy',500,'food');
+  insert into customers(id,store_id,first_name,last_name,number,points) values('customer','s','Test','Klient','8888',10);
+`);
 let forwarded = 0;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
@@ -32,7 +37,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_save)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|scan|sale_read|sale_result|sale_commit|sale_history)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -100,6 +105,46 @@ try {
   assert.equal((await post("/api/kasa-work", { action: "resume" }, seller)).status, 200);
   assert.equal((await post("/api/bank/pay", {}, seller)).status, 503);
   assert.equal(forwarded, 0);
+  const sale=(command,cookie=seller)=>post("/api/kasa-sale",command,cookie);
+  const baseSale={action:"sale",lines:[{productId:"item",qty:2,price:1}],customerId:"customer",pointsCents:200,method:"cash",cashGiven:1000,expectedTotal:800};
+  assert.equal((await sale({...baseSale,expectedTotal:2,operation:crypto.randomUUID()})).status,400);
+  const command={...baseSale,operation:crypto.randomUUID()};
+  const receipts=await Promise.all([sale(command),sale(command)]);
+  assert.deepEqual(receipts.map(r=>r.status),[200,200]);
+  const first=(await receipts[0].json()).receipt;
+  assert.equal(first.total,800);
+  assert.equal(first.change,200);
+  const replay=(await receipts[1].json()).receipt;
+  assert.deepEqual(first,replay);
+  const viewReceipt=await (await sale({action:"history"})).json();
+  assert.equal(viewReceipt.receipts.length,1);
+  const refund={action:"refund",operation:crypto.randomUUID(),receiptId:first.id,method:"points",picks:{0:1}};
+  const receiptAfter=await(await sale(refund)).json();
+  assert.equal(receiptAfter.receipt.refundedTotal,400);
+  assert.equal((await sale({...refund,operation:crypto.randomUUID(),picks:{0:2}})).status,400);
+  assert.deepEqual(await(await sale(refund)).json(),receiptAfter);
+  assert.equal((await sale({...command,cashGiven:900})).status,409);
+  // Independent concurrent checkouts must either serialize at commit or ask the client to retry.
+  const a={...baseSale,operation:crypto.randomUUID()}, b={...baseSale,operation:crypto.randomUUID()};
+  const responses=await Promise.all([sale(a),sale(b)]);
+  assert.ok(responses.every(r=>r.status===200||r.status===409));
+  for(const [index,response] of responses.entries()){
+    if(response.status===409)assert.equal((await sale(index===0?a:b)).status,200);
+  }
+  assert.equal((await db.query("select count(distinct number)::integer as n from receipts")).rows[0].n,3);
+  assert.equal((await db.query("select count(*)::integer as n from refunds")).rows[0].n,1);
+  const openedScan=await (await post("/api/kasa-scan",{action:"open"},owner)).json();
+  assert.ok(openedScan.pair);
+  assert.equal((await post("/api/kasa-scan",{action:"join",code:openedScan.code},seller)).status,403);
+  const phoneLogin=await auth({action:"login",store:"s",staff:"o",pin:"8231"});
+  const phone=phoneLogin.headers.get("set-cookie").split(";")[0];
+  assert.equal((await post("/api/kasa-scan",{action:"join",code:openedScan.code},phone)).status,200);
+  const scanEvent={action:"send",pair:openedScan.pair,event:crypto.randomUUID(),barcode:"5901234"};
+  assert.equal((await post("/api/kasa-scan",scanEvent,phone)).status,200);
+  assert.equal((await post("/api/kasa-scan",scanEvent,phone)).status,200);
+  const events=await (await post("/api/kasa-scan",{action:"poll",pair:openedScan.pair,after:0},owner)).json();
+  assert.equal(events.events.length,1);
+  assert.equal(events.events[0].barcode,"5901234");
   assert.equal((await post("/api/kasa-work", { action: "end" }, seller)).status, 200);
   assert.equal((await auth({ action: "logout" }, seller)).status, 200);
   assert.equal((await post("/api/bank/pay", {}, seller)).status, 401);
@@ -119,6 +164,12 @@ try {
     await page.getByRole("button", { name: "Zaloguj", exact: true }).click();
     await page.waitForURL("**/kasa");
     await page.getByText("Zmiana otwarta", { exact: true }).waitFor();
+    await page.getByRole("button",{name:/Produkt testowy/}).click();
+    await page.getByRole("button",{name:"Do płatności"}).click();
+    await page.getByRole("button",{name:/Gotówka/}).first().click();
+    await page.getByPlaceholder("np. 50,00").fill("10");
+    await page.getByRole("button",{name:/Zapłacone gotówką/}).click();
+    await page.getByRole("button",{name:"Gotowe",exact:true}).waitFor();
     await page.goto(origin + "/skaner");
     await page.getByText("Sesja PIN działa.", { exact: false }).waitFor();
     await page.goto(origin + "/admin");
@@ -128,7 +179,10 @@ try {
   } finally {
     await browser.close();
   }
-  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, praca, CSRF i blokada banku");
+  assert.equal((await post("/api/kasa-work",{action:"close"},owner)).status,200);
+  const closed=(await db.query("select report from shifts where closed_at is not null")).rows[0].report;
+  assert.ok(closed);
+  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, zamknięcie zmiany, CSRF i blokada banku");
 } finally {
   server.close();
   await db.close();

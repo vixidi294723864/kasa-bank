@@ -4,12 +4,15 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Alert, Btn } from "@/components/ui";
 import Access from "./Access";
+import SecureSale from "./SecureSale";
+import SecureScanner from "./SecureScanner";
 import { pinRequest } from "./request";
 
-type Profile = { person: { role: string }; store: { name: string } };
+type Profile = { person: { role: string }; store: { id:string;name: string;address:string;paper_width:number } };
 type Work = { role: string; open: boolean; maySell: boolean; reason?: string };
 const buttons = {
   open: "Otwórz zmianę",
+  close: "Zamknij zmianę",
   start: "Rozpocznij pracę",
   pause: "Przerwa",
   resume: "Wracam",
@@ -62,8 +65,8 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
           <div className="flex flex-wrap gap-2">
             {Object.entries(buttons)
               .filter(([action]) =>
-                action === "open"
-                  ? !work.open && (work.role === "owner" || work.role === "manager")
+                (action === "open" || action === "close")
+                  ? (action === "close" ? work.open : !work.open) && (work.role === "owner" || work.role === "manager")
                   : work.open && (work.role === "manager" || work.role === "seller"),
               )
               .map(([action, label]) => (
@@ -91,11 +94,13 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
           </div>
         </section>
       )}
+      {!scanner && work?.maySell && <SecureSale shop={profile.store} />}
+      {scanner && profile.person.role !== "viewer" && <SecureScanner />}
       {error && <Alert tone="error">{error}</Alert>}
       <Alert tone="info">
         {scanner
-          ? "Sesja PIN działa. Parowanie i przesyłanie skanów oczekują na zabezpieczony kanał."
-          : "Sesja PIN działa. Sprzedaż, zwroty i raporty oczekują na serwerową obsługę."}
+          ? "Sesja PIN działa. Skaner wymaga aktywnego parowania z kasą."
+          : "Płatności bankowe oraz zatwierdzanie raportów wymagają osobnej obsługi serwerowej."}
       </Alert>
     </main>
   );

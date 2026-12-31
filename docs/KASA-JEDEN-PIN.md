@@ -59,3 +59,15 @@ Minimalna dalsza ścieżka:
 4. Dodać kanał skanera związany z sesją sklepu i jednorazowym parowaniem. Sprawdzić wszystkie ścieżki z prawdziwym, izolowanym PostgREST, porównać kopię i przećwiczyć odtworzenie. Dopiero po przejściu tych testów uzgodnić wyłączenie publicznego dostępu na produkcji.
 
 Przebiegi `scripts/kasa-pin-test.mjs` i `scripts/kasa-pin-http-test.mjs` obejmują kopię, konflikty zapisu, role, sesje i blokadę banku. Drugi uruchamia Chromium i wymaga dodatkowo playwright-core oraz @sparticuz/chromium w tymczasowym katalogu zależności, builda PIN i testowego KASA_SYSTEM_ADMIN_SECRET. HTTP nadal imituje PostgREST i bank. Próby nie sprawdzają rozliczenia sprzedaży w trybie PIN.
+
+## Checkpoint sprzedaży i skanera
+
+Po migracjach PIN, management i work zastosuj na stagingu `kasa-pin-sale.sql` i `kasa-pin-scanner.sql`. Tryb PIN na /kasa korzysta z serwerowego katalogu, cen, rabatów zapisanych w sklepie, aktywnych promocji, numeru karty klienta, kuponów i punktów. Nowy ekran sprzedaży zachowuje istniejące okna płatności i wydruku. Nie ma jeszcze całego układu POS i wszystkich opcji legacy. Wspiera gotówkę, symulację terminala, anulowanie otwartego koszyka i zwrot wybranych pozycji z widocznego paragonu. Ostatnie 50 paragonów sprzedawcy obejmuje tylko jego własne paragony. Menedżer i właściciel widzą paragony sklepu przy aktywnych uprawnieniach do sprzedaży.
+
+Płatności i zwroty zapisują paragon, licznik, stan punktów i kuponu oraz rejestr ponowień atomowo w bazie. Obie operacje oraz zamykanie zmiany używają blokady sklepu. Zmiana danych źródłowych kończy się konfliktem. Po niejednoznacznej odpowiedzi ponów polecenie w otwartym oknie. Po zamknięciu strony sprawdź historię przed przyjęciem kolejnej płatności. Kwota z przeglądarki służy do wykrycia zmiany ceny. Serwer oblicza końcową kwotę i odrzuca różnicę.
+
+Na /skaner zaloguj tę samą osobę w drugiej sesji i podaj kod z kasy. Serwer wiąże parę ze sklepem, osobą i sesjami. Parowanie wygasa po 30 minutach. Jedno połączenie przechowuje do 300 skanów. Test obejmuje przesłanie i odczyt kodu oraz powtórkę wiadomości. Fizyczna kamera wymaga osobnej próby. Raport przy zamknięciu zmiany jest liczony z paragonów, zwrotów i kuponów od otwarcia zmiany.
+
+Pozostają płatność przez bank z serwerowym zleceniem i rekoncyliacją zapisu, zamknięcie całej ścieżki płac i raportów, przygotowanie katalogu oraz klientów i promocji do zarządzania przez serwer, rzeczywiste ścieżki cron/import/eksport i pełne odtworzenie układu POS. Nadal obowiązuje blokada danych publicznych oraz blokada zapisu do banku w trybie PIN. Checkpoint nie nadaje się do przełączenia produkcji. Weryfikacja trwa na lokalnym PGlite z imitacją PostgREST oraz w Chromium.
+
+W planowaniu rollbacku uwzględnij również nowy rejestr operacji `kasa_private.pos_operations`. Przed jego ewentualnym odtworzeniem porównaj identyfikatory operacji i późniejsze zapisy. Samo cofnięcie wersji aplikacji nie powinno wycofywać przyjętych płatności ani zwrotów.

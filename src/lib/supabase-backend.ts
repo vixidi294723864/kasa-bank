@@ -76,7 +76,7 @@ const staffToRow = (s: Staff): Row => ({
   card_code: s.cardCode ?? null,
 });
 
-const categoryFromRow = (r: Row): Category => ({
+export const categoryFromRow = (r: Row): Category => ({
   id: r.id,
   storeId: r.store_id,
   name: r.name,
@@ -93,7 +93,7 @@ const categoryToRow = (c: Category): Row => ({
   sort_order: c.order,
 });
 
-const productFromRow = (r: Row): Product => ({
+export const productFromRow = (r: Row): Product => ({
   id: r.id,
   storeId: r.store_id,
   name: r.name,
@@ -118,7 +118,7 @@ const productToRow = (p: Product): Row => ({
   barcode: p.barcode,
 });
 
-const discountFromRow = (r: Row): Discount => ({
+export const discountFromRow = (r: Row): Discount => ({
   id: r.id,
   storeId: r.store_id,
   name: r.name,
@@ -148,7 +148,7 @@ const promoDiscountFromDb = (v: unknown): PromotionDiscountType =>
     ? v
     : "percent";
 
-const promotionFromRow = (r: Row): Promotion => ({
+export const promotionFromRow = (r: Row): Promotion => ({
   id: r.id,
   storeId: r.store_id,
   name: r.name ?? "",
@@ -201,7 +201,7 @@ const couponTypeFromDb = (v: unknown): CouponType =>
     ? v
     : "percent";
 const couponStatusFromDb = (v: unknown): CouponStatus => (v === "used" || v === "cancelled" ? v : "active");
-const couponFromRow = (r: Row): Coupon => ({
+export const couponFromRow = (r: Row): Coupon => ({
   id: r.id,
   storeId: r.store_id,
   customerId: r.customer_id,
@@ -238,7 +238,7 @@ const couponToRow = (c: Coupon): Row => ({
   auto_day: c.autoDay ?? null,
 });
 
-const customerFromRow = (r: Row): Customer => ({
+export const customerFromRow = (r: Row): Customer => ({
   id: r.id,
   storeId: r.store_id,
   firstName: r.first_name,
@@ -316,7 +316,7 @@ const payBonusToRow = (b: PayBonus): Row => ({
   created_at: b.createdAt,
 });
 
-const receiptFromRow = (r: Row): Receipt => ({
+export const receiptFromRow = (r: Row): Receipt => ({
   id: r.id,
   storeId: r.store_id,
   number: r.number,
@@ -338,7 +338,7 @@ const receiptFromRow = (r: Row): Receipt => ({
   pointsEarned: Number(r.points_earned ?? 0),
   refundedTotal: Number(r.refunded_total ?? 0),
 });
-const receiptToRow = (r: Receipt): Row => ({
+export const receiptToRow = (r: Receipt): Row => ({
   id: r.id,
   store_id: r.storeId,
   number: r.number,
@@ -361,7 +361,7 @@ const receiptToRow = (r: Receipt): Row => ({
   refunded_total: r.refundedTotal,
 });
 
-const refundFromRow = (r: Row): Refund => ({
+export const refundFromRow = (r: Row): Refund => ({
   id: r.id,
   storeId: r.store_id,
   receiptId: r.receipt_id,
@@ -375,7 +375,7 @@ const refundFromRow = (r: Row): Refund => ({
   amount: Number(r.amount),
   method: r.method === "points" ? "points" : "cash",
 });
-const refundToRow = (r: Refund): Row => ({
+export const refundToRow = (r: Refund): Row => ({
   id: r.id,
   store_id: r.storeId,
   receipt_id: r.receiptId,
