@@ -7,14 +7,15 @@ const db = new PGlite();
 await db.exec("create role anon;create role authenticated;create role service_role bypassrls");
 await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into admins")[0]);
 await db.exec(
-  "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy')",
+  "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy'),('m','s','Manager','manager','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
 await db.exec(`
   insert into categories(id,store_id,name) values ('food','s','Żywność');
   insert into products(id,store_id,name,price,category_id) values('item','s','Produkt testowy',500,'food');
   insert into customers(id,store_id,first_name,last_name,number,points) values('customer','s','Test','Klient','8888',10);
+  insert into pay_bonuses(id,store_id,staff_id,name,amount,kind) values ('bonus','s','p','Premia',400,'bonus'),('penalty','s','p','Kara',100,'penalty');
 `);
 let forwarded = 0;
 const server = http.createServer(async (req, res) => {
@@ -37,7 +38,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|scan|sale_read|sale_result|sale_commit|sale_history)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|scan|sale_read|sale_result|sale_commit|sale_history)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -182,7 +183,20 @@ try {
   assert.equal((await post("/api/kasa-work",{action:"close"},owner)).status,200);
   const closed=(await db.query("select report from shifts where closed_at is not null")).rows[0].report;
   assert.ok(closed);
-  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, zamknięcie zmiany, CSRF i blokada banku");
+  const reportId=(await db.query("select id from shifts where closed_at is not null")).rows[0].id;
+  const pay=(command,cookie=owner)=>post("/api/kasa-pay",command,cookie);
+  assert.equal((await pay({action:"summary"},seller)).status,403);
+  assert.equal((await pay({action:"submit",shift:reportId,note:"Test"})).status,200);
+  assert.equal((await pay({action:"approve",shift:reportId})).status,200);
+  const summary=await (await pay({action:"summary",period:"all"})).json();
+  assert.equal(summary.reports[0].status,"approved");
+  assert.equal(summary.rows.find(r=>r.id==="p").bonuses,300);
+  assert.equal((await auth({action:"issue",staff:"m",pin:"8271",active:true},owner)).status,200);
+  const managerResponse=await auth({action:"login",store:"s",staff:"m",pin:"8271"});
+  const manager=managerResponse.headers.get("set-cookie").split(";")[0];
+  assert.equal((await pay({action:"summary"},manager)).status,403);
+  assert.ok(summary.rows.every(r=>Number.isFinite(r.total)));
+  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, raporty i płace, CSRF i blokada banku");
 } finally {
   server.close();
   await db.close();

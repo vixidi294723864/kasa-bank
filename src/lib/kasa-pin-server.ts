@@ -16,9 +16,11 @@ export function kasaDb() {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
+export class KasaStorageError extends Error {}
+
 export async function rpc<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await kasaDb().rpc(name, args);
-  if (error) throw new Error("Usługa poświadczeń jest niedostępna.");
+  if (error) throw new KasaStorageError("Usługa danych jest niedostępna.");
   return data as T;
 }
 

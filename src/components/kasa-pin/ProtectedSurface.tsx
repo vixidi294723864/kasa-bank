@@ -6,6 +6,7 @@ import { Alert, Btn } from "@/components/ui";
 import Access from "./Access";
 import SecureSale from "./SecureSale";
 import SecureScanner from "./SecureScanner";
+import Payroll from "./Payroll";
 import { pinRequest } from "./request";
 
 type Profile = { person: { role: string }; store: { id:string;name: string;address:string;paper_width:number } };
@@ -95,12 +96,13 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
         </section>
       )}
       {!scanner && work?.maySell && <SecureSale shop={profile.store} />}
+      {!scanner && (profile.person.role==="owner"||profile.person.role==="manager") && <Payroll />}
       {scanner && profile.person.role !== "viewer" && <SecureScanner />}
       {error && <Alert tone="error">{error}</Alert>}
       <Alert tone="info">
         {scanner
           ? "Sesja PIN działa. Skaner wymaga aktywnego parowania z kasą."
-          : "Płatności bankowe oraz zatwierdzanie raportów wymagają osobnej obsługi serwerowej."}
+          : "Płatności bankowe i zlecanie wypłat oczekują na połączenie serwerowe."}
       </Alert>
     </main>
   );

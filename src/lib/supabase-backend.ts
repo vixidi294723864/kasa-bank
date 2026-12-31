@@ -257,7 +257,7 @@ const customerToRow = (c: Customer): Row => ({
   created_at: c.createdAt,
 });
 
-const shiftFromRow = (r: Row): Shift => ({
+export const shiftFromRow = (r: Row): Shift => ({
   id: r.id,
   storeId: r.store_id,
   openedAt: r.opened_at,
