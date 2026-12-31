@@ -9,7 +9,7 @@ await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into 
 await db.exec(
   "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy'),('m','s','Manager','manager','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
 await db.exec(`
   insert into categories(id,store_id,name) values ('food','s','Żywność');
@@ -39,7 +39,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|overtime_read|overtime_save|scan|sale_read|sale_result|sale_commit|sale_history)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -194,6 +194,20 @@ try {
   const sellerAgain=(await auth({action:"login",store:"s",staff:"p",pin:"8151"})).headers.get("set-cookie").split(";")[0];
   assert.equal((await overtime({...grant,operation:crypto.randomUUID()},sellerAgain)).status,403);
   assert.equal((await overtime({action:"respond",operation:crypto.randomUUID(),grant:grants[0].id,accept:true},sellerAgain)).status,200);
+  const catalog=(body,cookie=owner)=>post("/api/kasa-catalog",body,cookie);
+  const catalogProduct={id:"test-import",name:"Import testowy",price:123,vat:23,categoryId:"food",byWeight:false,image:"/images/placeholder.svg",barcode:"99999"};
+  assert.equal((await catalog({action:"products",rows:[catalogProduct]},sellerAgain)).status,403);
+  assert.equal((await catalog({action:"products",rows:[catalogProduct,{...catalogProduct,id:"bad",categoryId:"foreign"}]})).status,400);
+  assert.equal((await db.query("select count(*)::int as n from products where id='test-import'")).rows[0].n,0);
+  assert.equal((await catalog({action:"products",rows:[catalogProduct]})).status,200);
+  assert.equal((await db.query("select price from products where id='test-import'")).rows[0].price,123);
+  await db.exec(`insert into app_settings(store_id,key,value) values('s','coupon_settings',
+    '{"enabled":true,"dailyCount":1,"allowedTypes":["percent"],"maxPercent":10,"validityDays":7}'::jsonb)`);
+  assert.equal((await fetch(origin+"/api/cron/automation")).status,401);
+  const runCron=()=>fetch(origin+"/api/cron/automation",{headers:{Authorization:"Bearer "+process.env.CRON_SECRET}});
+  assert.equal((await runCron()).status,200);
+  assert.equal((await runCron()).status,200);
+  assert.equal((await db.query("select count(*)::integer as n from coupons where source='auto'")).rows[0].n,1);
   const reportId=(await db.query("select id from shifts where closed_at is not null")).rows[0].id;
   const pay=(command,cookie=owner)=>post("/api/kasa-pay",command,cookie);
   assert.equal((await pay({action:"summary"},seller)).status,403);
@@ -207,7 +221,7 @@ try {
   const manager=managerResponse.headers.get("set-cookie").split(";")[0];
   assert.equal((await pay({action:"summary"},manager)).status,403);
   assert.ok(summary.rows.every(r=>Number.isFinite(r.total)));
-  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, raporty, płace i nadgodziny, CSRF i blokada banku");
+  console.log("OK: /sklep → /kasa, sesja /skaner, panel /admin, sprzedaż, zwrot, skaner, raporty, płace, nadgodziny i import katalogu, cron, CSRF i blokada banku");
 } finally {
   server.close();
   await db.close();

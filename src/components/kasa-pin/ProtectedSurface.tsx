@@ -7,6 +7,7 @@ import Access from "./Access";
 import SecureSale from "./SecureSale";
 import SecureScanner from "./SecureScanner";
 import Payroll from "./Payroll";
+import CatalogPanel from "./CatalogPanel";
 import Overtime from "./Overtime";
 import { pinRequest } from "./request";
 
@@ -98,6 +99,7 @@ export default function ProtectedSurface({ scanner = false }: { scanner?: boolea
       )}
       {!scanner && work?.maySell && <SecureSale shop={profile.store} />}
       {!scanner && (profile.person.role==="owner"||profile.person.role==="manager") && <Payroll />}
+      {!scanner && (profile.person.role==="owner"||profile.person.role==="manager") && <CatalogPanel shop={profile.store} role={profile.person.role} />}
       {!scanner && profile.person.role!=="viewer" && <Overtime />}
       {scanner && profile.person.role !== "viewer" && <SecureScanner />}
       {error && <Alert tone="error">{error}</Alert>}

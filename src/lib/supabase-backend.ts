@@ -169,7 +169,7 @@ export const promotionFromRow = (r: Row): Promotion => ({
   usageCount: Number(r.usage_count ?? 0),
   autoDay: r.auto_day ?? null,
 });
-const promotionToRow = (p: Promotion): Row => ({
+export const promotionToRow = (p: Promotion): Row => ({
   id: p.id,
   store_id: p.storeId,
   name: p.name,
@@ -219,7 +219,7 @@ export const couponFromRow = (r: Row): Coupon => ({
   source: r.source === "auto" ? "auto" : "manual",
   autoDay: r.auto_day ?? null,
 });
-const couponToRow = (c: Coupon): Row => ({
+export const couponToRow = (c: Coupon): Row => ({
   id: c.id,
   store_id: c.storeId,
   customer_id: c.customerId,
