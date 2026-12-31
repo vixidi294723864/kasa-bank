@@ -1,3 +1,4 @@
+import {manageLoyalty} from "@/lib/kasa-customer-server";
 import {NextRequest,NextResponse} from "next/server";
 import {requestAllowed,sessionHash,useOnePin,KasaStorageError} from "@/lib/kasa-pin-server";
 import {bankCheckout,catalog,history,lookupCustomer,sale,SaleConflict,SaleDenied} from "@/lib/kasa-sale-server";
@@ -16,6 +17,8 @@ export async function POST(req:NextRequest){
     if(command.action==="catalog")return reply(await catalog(token));
     if(command.action==="history")return reply(await history(token));
     if(command.action==="customer")return reply(await lookupCustomer(token,command.number));
+    if (["customers-list","customers-save","customers-remove"].includes(command.action))
+      return reply(await manageLoyalty(token,command));
     if (["checkout-open","checkout-reserve","checkout-charge","checkout-status","checkout-cancel"].includes(command.action))
       return reply(await bankCheckout(token,command));
     return reply(await sale(token,command));
