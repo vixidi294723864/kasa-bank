@@ -188,8 +188,8 @@ function uniqueLoginPin(s: State, pin: unknown, skip?: string) {
     throw new Error("Ten PIN jest już zajęty.");
 }
 function newPassword(value: unknown): asserts value is string {
-  if (typeof value !== "string" || value.length < 12 || value.length > 256)
-    throw new Error("Hasło musi mieć od 12 do 256 znaków.");
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > 256)
+    throw new Error("Hasło nie może być puste ani przekraczać 256 znaków.");
 }
 export async function execute(s: State, a: Actor, c: Command) {
   const n = bank.bankNow(s);
