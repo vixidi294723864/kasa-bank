@@ -289,6 +289,14 @@ function LoginScreen({ onLogin }: { onLogin: (result: Result, firm: boolean) => 
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
+  const [emails, setEmails] = useState<string[]>([]);
+
+  useEffect(() => {
+    fetch("/api/bank", { method: "GET" })
+      .then((r) => r.json())
+      .then((d) => Array.isArray(d.emails) && setEmails(d.emails))
+      .catch(() => setEmails([]));
+  }, []);
 
   async function submit() {
     setErr("");
@@ -390,7 +398,12 @@ function LoginScreen({ onLogin }: { onLogin: (result: Result, firm: boolean) => 
               {role !== "staff" && role !== "manager" ? (
                 <>
                   <Field label={role === "admin" ? "Login" : "E-mail"}>
-                    <Input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
+                    <Input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" list="bank-emails" />
+                    <datalist id="bank-emails">
+                      {emails.map((e) => (
+                        <option key={e} value={e} />
+                      ))}
+                    </datalist>
                   </Field>
                   <Field label="Hasło">
                     <Input

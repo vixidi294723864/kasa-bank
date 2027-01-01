@@ -2021,7 +2021,7 @@ export function createClient(
   const pin = /^\d{4}$/.test(String(input.pin ?? "")) ? String(input.pin) : uniquePin(state);
   if (state.clients.some((c) => c.pin === pin)) throw new Error("Ten PIN jest już zajęty.");
   const password = String(input.password ?? "").trim();
-  const pass = password.length >= 4 ? password : "bank123";
+  const pass = password.length >= 6 ? password : "bank123";
   const client: Client = {
     id: nid(state, "cli"),
     name,
@@ -2053,7 +2053,7 @@ export function updateClient(
     c.email = e;
   }
   if (input.phone !== undefined) c.phone = String(input.phone).slice(0, 20);
-  if (input.password !== undefined && String(input.password).length >= 4) c.password = String(input.password);
+  if (input.password !== undefined && String(input.password).length >= 6) c.password = String(input.password);
   if (input.pin !== undefined && String(input.pin).length > 0) {
     if (!/^\d{4}$/.test(String(input.pin))) throw new Error("PIN musi mieć 4 cyfry.");
     if (state.clients.some((x) => x.id !== c.id && x.pin === String(input.pin))) throw new Error("Ten PIN jest już zajęty.");

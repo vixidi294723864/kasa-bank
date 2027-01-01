@@ -39,7 +39,7 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
             <Entry name="name" label="Imię i nazwisko" />
             <Entry name="email" label="E-mail (opcjonalny)" type="email" required={false} />
             <Entry name="phone" label="Telefon" required={false} />
-            <Entry name="password" label="Hasło" type="password" minLength={12} />
+            <Entry name="password" label="Hasło" type="password" minLength={6} />
             <Pin />
           </Form>
         </details>
@@ -80,7 +80,7 @@ export function Administration({ ctx }: { ctx: BankCtx }) {
                   label="Nowe hasło (opcjonalne)"
                   name="password"
                   type="password"
-                  minLength={12}
+                  minLength={6}
                   required={false}
                 />
                 <Entry label="Nowy PIN (opcjonalny)" name="pin" type="password" pattern="[0-9]{4}" required={false} />

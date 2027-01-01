@@ -9,6 +9,12 @@ const cookie = "bank-session";
 function reply(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 }
+export async function GET() {
+  const row = await loadBankState();
+  const s = row?.data ?? buildInitialState();
+  return NextResponse.json({ emails: s.clients.map((c) => c.email).filter(Boolean) }, { headers: { "Cache-Control": "no-store" } });
+}
+
 export async function POST(req: NextRequest) {
   if (
     req.headers.get("origin") !== (process.env.BANK_ORIGIN || req.nextUrl.origin) ||
