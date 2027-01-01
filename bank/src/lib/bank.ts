@@ -2014,7 +2014,7 @@ export function createBankEmployee(
     name,
     email,
     password: "bank123",
-    pin: uniquePin(state),
+    pin,
     phone: "",
   };
   const account: Account = {
@@ -2033,7 +2033,7 @@ export function createBankEmployee(
   state.clients.push(client);
   state.accounts.push(account);
   state.staff.push({ id: nid(state, "st"), name, role: input.role === "manager" ? "manager" : "teller", pin, accountId: account.id });
-  return `Pracownik banku ${name} (${input.role === "manager" ? "menedżer" : "pracownik"}) dodany. PIN: ${pin}. Konto osobiste do wynagrodzeń: ${account.number}.`;
+  return `Pracownik banku ${name} (${input.role === "manager" ? "menedżer" : "pracownik"}) dodany. PIN: ${pin}. Konto osobiste do wynagrodzeń: ${account.number}. Logowanie klienta tym samym PIN-em.`;
 }
 
 /* ------------------------------ wynagrodzenia pracowników banku ------------------------------ */
@@ -2515,6 +2515,11 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
   state.tellerShifts ??= [];
   state.loanPenaltyPercent ??= 10;
   for (const a of state.accounts) a.negativeCovered ??= 0;
+  for (const s of state.staff) {
+    const acc = state.accounts.find((a) => a.id === s.accountId);
+    const client = acc ? state.clients.find((c) => c.id === acc.ownerId) : undefined;
+    if (client) client.pin = s.pin;
+  }
   for (const l of state.loans) for (const i of l.installments ?? []) { i.penalty ??= 0; i.penaltyCharged ??= false; }
   if (!state.accounts.some((a) => a.ownerType === "bank")) {
     state.accounts.push({
