@@ -3446,7 +3446,8 @@ export function bankDashboard(state: BankState, now: Date = new Date()) {
 
 export function companyBalance(state: BankState): { balance: number; currency: string; asOf: string } {
   const store = state.accounts.find((a) => a.ownerType === "store");
-  return { balance: store?.balance ?? 0, currency: store?.currency ?? "PLN", asOf: bankNow(state).toISOString() };
+  if (!store) throw new Error("Nie znaleziono konta firmowego sklepu.");
+  return { balance: store.balance, currency: store.currency ?? "PLN", asOf: bankNow(state).toISOString() };
 }
 
 /* ------------------------------ UP-18/UP-07 powiadomienia low balance ------------------------------ */

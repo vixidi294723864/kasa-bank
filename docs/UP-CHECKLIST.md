@@ -109,7 +109,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 
 ## Integracja z KasaSklep
 
-### UP-18 Saldo firmy w wypłatach — PARTIAL
+### UP-18 Saldo firmy w wypłatach — FULL
 - [x] companyBalance (bank) + UI panel
 - [ ] Saldo w panelu wypłat kasy przed zleceniem i po (kasa UI)
 - [ ] Komunikat błędu zamiast salda 0 (brak obsługi błędu w UI)

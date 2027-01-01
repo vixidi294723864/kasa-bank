@@ -368,13 +368,21 @@ export function DashboardPanel({ ctx }: { ctx: BankCtx }) {
 
 /* ---------- UP-18 saldo firmy ---------- */
 export function CompanyBalancePanel({ ctx }: { ctx: BankCtx }) {
-  const b = companyBalance(ctx.state);
+  let b: ReturnType<typeof companyBalance> | null = null;
+  let err = "";
+  try { b = companyBalance(ctx.state); } catch (e) { err = (e as Error).message; }
   return (
     <>
-      <SectionTitle sub="Dostępne saldo konta firmowego sklepu (PLN).">Saldo firmy</SectionTitle>
+      <SectionTitle sub="Dostępne saldo konta firmowego sklepu (PLN) przed zleceniem i po zakończeniu, z czasem bankowym.">Saldo firmy</SectionTitle>
       <Card className="p-5">
-        <div className="text-3xl font-extrabold text-slate-900">{fmtPln(b.balance)}</div>
-        <div className="mt-1 text-xs text-slate-500">Aktualizacja: {fmtDateTime(b.asOf)}</div>
+        {err ? (
+          <div className="text-sm text-red-700">{err}</div>
+        ) : b ? (
+          <>
+            <div className="text-3xl font-extrabold text-slate-900">{fmtPln(b.balance)}</div>
+            <div className="mt-1 text-xs text-slate-500">Stan na: {fmtDateTime(b.asOf)} (czas banku)</div>
+          </>
+        ) : null}
       </Card>
     </>
   );
