@@ -1742,14 +1742,14 @@ export function decideSavingsCloseRequest(
 
 export function transferToSavings(
   state: BankState,
-  input: { clientId: string; amount: number },
+  input: { clientId: string; fromAccountId: string; savingsAccountId: string; amount: number },
   now: Date = new Date(),
 ): string {
   const client = state.clients.find((c) => c.id === input.clientId);
   if (!client) throw new Error("Nie znaleziono klienta.");
-  const personal = state.accounts.find((a) => a.ownerId === client.id && a.kind === "personal" && a.status === "active");
+  const personal = state.accounts.find((a) => a.id === input.fromAccountId && a.ownerType === "client" && a.ownerId === client.id && (a.currency ?? "PLN") === "PLN" && a.kind === "personal" && a.status === "active");
   if (!personal) throw new Error("Brak aktywnego konta osobistego.");
-  const savings = state.accounts.find((a) => a.ownerId === client.id && a.kind === "savings" && a.status === "active");
+  const savings = state.accounts.find((a) => a.id === input.savingsAccountId && a.ownerType === "client" && a.ownerId === client.id && (a.currency ?? "PLN") === "PLN" && (a.parentId == null || a.parentId === personal.id) && a.kind === "savings" && a.status === "active");
   if (!savings) throw new Error("Brak aktywnego konta oszczędnościowego.");
   const amount = Math.round(Number(input.amount));
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");

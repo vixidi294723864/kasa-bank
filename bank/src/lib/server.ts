@@ -326,7 +326,7 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.decideSavingsCloseRequest(s, { managerId: a.id, requestId: String(c.input.requestId), approve: c.input.approve === true, reason: String(c.input.reason ?? "") }, n);
     case "transferToSavings":
       requireAccess(client);
-      return bank.transferToSavings(s, { clientId: a.id, amount: Number(c.input.amount) }, n);
+      return bank.transferToSavings(s, { clientId: a.id, fromAccountId: String(c.input.fromAccountId ?? ""), savingsAccountId: String(c.input.savingsAccountId ?? ""), amount: Number(c.input.amount) }, n);
     case "closeSavingsAccount":
       requireAccess(client && c.input.savingsAccountId && owns(String(c.input.savingsAccountId)));
       return bank.closeSavingsAccount(s, { clientId: a.id, savingsAccountId: String(c.input.savingsAccountId), targetAccountId: c.input.targetAccountId ? String(c.input.targetAccountId) : undefined }, n);
