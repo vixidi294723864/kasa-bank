@@ -33,7 +33,7 @@ export interface BankAdmin {
   password: string;
 }
 
-export type AccountOwnerType = "client" | "store" | "bank" | "tax";
+export type AccountOwnerType = "client" | "store" | "bank" | "tax" | "staff";
 export type AccountStatus = "active" | "blocked" | "closed";
 export type Currency = "PLN" | "EUR" | "USD" | "GBP";
 export const CURRENCIES: Currency[] = ["PLN", "EUR", "USD", "GBP"];

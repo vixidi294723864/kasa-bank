@@ -458,12 +458,17 @@ export async function execute(s: State, a: Actor, c: Command) {
       newPassword(c.input.password);
       const email = String(c.input.email ?? "").trim().toLowerCase();
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Podaj poprawny e-mail.");
-      const account = s.accounts.find(x => x.id === staff.accountId);
-      if (account && (account.ownerType !== "client" || account.kind !== "personal" ||
-          (staff.clientId && account.ownerId !== staff.clientId))) {
+      const matchingAccounts = s.accounts.filter(x => x.id === staff.accountId);
+      const account = matchingAccounts[0];
+      const legacy = account?.ownerType === "staff" && account.ownerId === staff.id &&
+        !staff.clientId && (account.currency ?? "PLN") === "PLN" &&
+        s.accounts.filter(x => x.ownerType === "staff" && x.ownerId === staff.id).length === 1 &&
+        !s.clients.some(x => x.id === staff.id);
+      if (matchingAccounts.length > 1 || (account && ((!legacy && account.ownerType !== "client") ||
+          account.kind !== "personal" || (staff.clientId && account.ownerId !== staff.clientId)))) {
         throw new Error("Powiązanie rachunku wymaga sprawdzenia.");
       }
-      const clientId = staff.clientId || account?.ownerId;
+      const clientId = staff.clientId || (legacy ? undefined : account?.ownerId);
       let profile = s.clients.find(x => x.id === clientId);
       if ((clientId && !profile) || (staff.accountId && !account) ||
           s.staff.some(x => x.id !== staff.id &&
@@ -476,12 +481,19 @@ export async function execute(s: State, a: Actor, c: Command) {
       const personalAccounts = profile ? s.accounts.filter(x => x.ownerType === "client" &&
         x.ownerId === profile!.id && x.kind === "personal" && (x.currency ?? "PLN") === "PLN") : [];
       if (!account && personalAccounts.length > 1) throw new Error("Pracownik ma kilka rachunków osobistych.");
+      const legacyCards = legacy ? s.cards.filter(card => card.accountId === account.id) : [];
+      if (legacyCards.some(card => card.clientId !== staff.id)) throw new Error("Powiązanie karty wymaga sprawdzenia.");
       const password = hashPassword(c.input.password);
       if (!profile) {
         profile = bank.createClient(s, { name: staff.name, email }, n).client;
         profile.pin = "";
       }
       const personal = account ?? personalAccounts[0] ?? bank.openAccount(s, { clientId: profile.id, kind: "personal" }, n).account;
+      if (legacy) {
+        personal.ownerType = "client";
+        personal.ownerId = profile.id;
+        for (const card of legacyCards) card.clientId = profile.id;
+      }
       profile.email = email;
       profile.password = password;
       staff.clientId = profile.id;
