@@ -109,6 +109,8 @@ export interface CardSale {
   net: number;
   day: string;
   createdAt: string;
+  refunded?: number;
+  feeRefunded?: number;
 }
 
 export interface CardReport {
@@ -165,6 +167,120 @@ export interface CashSettlement {
   createdAt: string;
 }
 
+export interface CashPoint {
+  id: string;
+  kind: "vault" | "branch" | "atm";
+  name: string;
+  balance: number;
+  active: boolean;
+}
+
+export interface FeeRecord {
+  id: string;
+  accountId: string;
+  month: string;
+  amount: number;
+  status: "charged" | "skipped";
+  note: string;
+  createdAt: string;
+}
+
+export interface Notification {
+  id: string;
+  clientId: string;
+  kind: string;
+  title: string;
+  body: string;
+  ref?: string;
+  day: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface Recipient {
+  id: string;
+  clientId: string;
+  name: string;
+  accountNumber: string;
+  currency: Currency;
+  favorite: boolean;
+  templateAmount: number | null;
+  templateTitle: string;
+  createdAt: string;
+}
+
+export interface Budget {
+  id: string;
+  clientId: string;
+  category: string;
+  currency: Currency;
+  amount: number;
+  createdAt: string;
+}
+
+export interface Complaint {
+  id: string;
+  clientId: string;
+  txId: string;
+  category: string;
+  description: string;
+  status: "submitted" | "in_review" | "awaiting_decision" | "accepted" | "rejected" | "refunded";
+  workerId: string;
+  managerId: string;
+  decisionReason: string;
+  refundAmount: number;
+  refundedTotal: number;
+  refundTxId: string | null;
+  history: { at: string; by: string; status: string; note: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceTicket {
+  id: string;
+  number: number;
+  clientId: string;
+  category: string;
+  subject: string;
+  description: string;
+  process: string;
+  status: "new" | "assigned" | "in_progress" | "waiting" | "resolved" | "cancelled";
+  assignedTo: string;
+  createdAt: string;
+  updatedAt: string;
+  history: { at: string; by: string; status: string; note: string }[];
+}
+
+export interface AuditEntry {
+  id: string;
+  at: string;
+  bankAt: string;
+  actorId: string;
+  actorRole: string;
+  action: string;
+  target: string;
+  result: string;
+  reason: string;
+  ref: string;
+}
+
+export interface TellerShift {
+  id: string;
+  tellerId: string;
+  tellerName: string;
+  openedAt: string;
+  openingBalance: number;
+  cashIn: number;
+  cashOut: number;
+  expectedBalance: number;
+  countedBalance: number | null;
+  difference: number;
+  note: string;
+  status: "open" | "closed";
+  closedAt: string | null;
+  managerApproved: boolean;
+}
+
 export interface BankCard {
   id: string;
   accountId: string;
@@ -179,6 +295,16 @@ export interface BankCard {
   createdAt: string;
   spentToday: number;
   spentDay: string;
+  /** Tymczasowe zamrożenie przez klienta (odwracalne). */
+  frozen?: boolean;
+  onlineEnabled?: boolean;
+  foreignEnabled?: boolean;
+  atmEnabled?: boolean;
+  atmLimitSingle?: number;
+  atmLimitDaily?: number;
+  atmSpentToday?: number;
+  atmSpentDay?: string;
+  blockedReason?: string;
 }
 
 export type TxType =
@@ -187,6 +313,7 @@ export type TxType =
   | "code_pay"
   | "code_receive"
   | "card_fee"
+  | "card_fee_refund"
   | "exchange_out"
   | "exchange_in"
   | "cash_settlement"
@@ -202,7 +329,11 @@ export type TxType =
   | "invoice_pay"
   | "invoice_receive"
   | "standing"
-  | "scheduled";
+  | "scheduled"
+  | "fee"
+  | "atm_withdraw"
+  | "atm_deposit"
+  | "complaint_refund";
 
 export const TX_LABEL: Record<TxType, string> = {
   transfer_out: "Przelew wychodzący",
@@ -210,6 +341,11 @@ export const TX_LABEL: Record<TxType, string> = {
   code_pay: "Płatność kartą / kodem",
   code_receive: "Wpływ z płatności",
   card_fee: "Prowizja kartowa",
+  card_fee_refund: "Zwrot prowizji kartowej",
+  fee: "Opłata z taryfy",
+  atm_withdraw: "Wypłata z bankomatu",
+  atm_deposit: "Wpłata w bankomacie",
+  complaint_refund: "Zwrot z reklamacji",
   exchange_out: "Wymiana walut – sprzedaż",
   exchange_in: "Wymiana walut – kupno",
   cash_settlement: "Wpłata gotówkowa – rozliczenie kasy",
@@ -237,6 +373,10 @@ export interface Tx {
   counterparty: string;
   createdAt: string;
   status: "done";
+  /** Opcjonalna kategoria wydatku (metadane, nie zmienia księgowania). */
+  category?: string;
+  /** Odwołanie do źródła (paragon, sprawa, transakcja). */
+  ref?: string;
 }
 
 export interface PayCode {
@@ -462,6 +602,15 @@ export interface BankState {
   cardSales?: CardSale[];
   cardReports?: CardReport[];
   cashSettlements?: CashSettlement[];
+  cashPoints?: CashPoint[];
+  fees?: FeeRecord[];
+  notifications?: Notification[];
+  recipients?: Recipient[];
+  budgets?: Budget[];
+  complaints?: Complaint[];
+  serviceTickets?: ServiceTicket[];
+  auditLog?: AuditEntry[];
+  tellerShifts?: TellerShift[];
   clock: BankClock;
   seq: number;
 }
@@ -659,7 +808,9 @@ export function transfer(
   assertActive(to);
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę przelewu.");
-  if (amount > from.balance) throw new Error(`Brak środków. Na koncie jest ${(from.balance / 100).toFixed(2)} zł.`);
+  const tariff = activeTariff(state, now);
+  const fee = (from.currency ?? "PLN") === "PLN" ? Math.round(Number(tariff.transferFee) || 0) : 0;
+  if (amount + fee > from.balance) throw new Error(`Brak środków. Na koncie jest ${(from.balance / 100).toFixed(2)} zł.`);
   if (from.dailyLimit !== null) {
     const used = outgoingToday(state, from.id, dayKey(now));
     if (used + amount > from.dailyLimit) {
@@ -668,11 +819,21 @@ export function transfer(
   }
   const title = String(input.title ?? "").trim().slice(0, 80) || "Przelew";
   const at = now.toISOString();
-  from.balance -= amount;
+  from.balance -= amount + fee;
   to.balance += amount;
   addTx(state, { accountId: from.id, type: "transfer_out", amount: -amount, title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
   addTx(state, { accountId: to.id, type: "transfer_in", amount, title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
-  return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} zł wykonany.`;
+  if (fee > 0) {
+    const bankAcc = bankOperatingAccount(state);
+    bankAcc.balance += fee;
+    addTx(state, { accountId: from.id, type: "fee", amount: -fee, title: `Opłata za przelew (taryfa v${tariff.version})`, counterparty: "BankSawrk", createdAt: at });
+    addTx(state, { accountId: bankAcc.id, type: "fee", amount: fee, title: `Opłata za przelew – ${from.name}`, counterparty: from.name, createdAt: at });
+    notify(state, from.ownerId, `fee:${from.id}:${dayKey(now)}`, { kind: "fee", title: "Pobrano opłatę za przelew", body: `${(fee / 100).toFixed(2)} zł · taryfa v${tariff.version}`, ref: from.id, day: dayKey(now), now });
+  }
+  notify(state, from.ownerId, `transfer:out:${from.id}:${state.seq}`, { kind: "transaction", title: "Przelew wychodzący", body: `${(amount / 100).toFixed(2)} zł do ${to.name}`, ref: from.id, day: dayKey(now), now });
+  notify(state, to.ownerId, `transfer:in:${to.id}:${state.seq}`, { kind: "transaction", title: "Przelew przychodzący", body: `${(amount / 100).toFixed(2)} zł od ${from.name}`, ref: to.id, day: dayKey(now), now });
+  checkLowBalance(state, now);
+  return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} zł wykonany${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} zł)` : ""}.`;
 }
 
 /* ------------------------------ płatność kodem ------------------------------ */
@@ -746,6 +907,8 @@ export function payCode(
   merchant.balance += pc.amount;
   pc.status = "used";
   pc.usedAt = at;
+  notify(state, pc.clientId, `codepay:${pc.id}:${warsawDay(now)}`, { kind: "transaction", title: "Płatność kodem bankowym", body: `${(pc.amount / 100).toFixed(2)} zł`, ref: pc.id, day: warsawDay(now), now });
+  checkLowBalance(state, now);
   const title = (input.title || `Płatność kodem ${pc.code}`).slice(0, 80);
   addTx(state, { accountId: acc.id, type: "code_pay", amount: -pc.amount, title, counterparty: merchant.name, createdAt: at });
   addTx(state, { accountId: merchant.id, type: "code_receive", amount: pc.amount, title, counterparty: `${client.name} · ${acc.number}`, createdAt: at });
@@ -756,7 +919,7 @@ export function payCode(
 
 export function payByCard(
   state: BankState,
-  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string; receiptId?: string },
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string; receiptId?: string; channel?: "pos" | "online" },
   now: Date = new Date(),
   verifyPin = (stored: string, pin: string) => stored === pin,
   isCardReady = (_pin: string) => true,
@@ -767,6 +930,10 @@ export function payByCard(
   const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
   if (!card) throw new Error("Nie znaleziono karty w banku.");
   if (!card.active || !isCardReady(card.pin)) throw new Error("Karta jest zablokowana lub wymaga wymiany PIN-u.");
+  if (card.frozen) throw new Error("Karta jest tymczasowo zamrożona.");
+  const channel = input.channel ?? "pos";
+  if (channel === "online" && card.onlineEnabled === false) throw new Error("Płatności internetowe są wyłączone dla tej karty.");
+  if (card.foreignEnabled === false && (input.title ?? "").toLowerCase().includes("zagran")) throw new Error("Płatności zagraniczne są wyłączone dla tej karty.");
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
   if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);
@@ -811,6 +978,8 @@ export function payByCard(
     day: warsawDay(now),
     createdAt: at,
   });
+  notify(state, card.clientId, `cardsale:${input.receiptId ?? nid(state, "cs")}:${warsawDay(now)}`, { kind: "transaction", title: "Płatność kartą", body: `${(amount / 100).toFixed(2)} zł`, ref: String(input.receiptId ?? ""), day: warsawDay(now), now });
+  checkLowBalance(state, now);
   return { message: `Zapłacono kartą ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
 }
 
@@ -834,15 +1003,23 @@ export function depositInterest(d: Deposit, now: Date = new Date()): number {
 
 export function openDeposit(
   state: BankState,
-  input: { clientId: string; accountId: string; amount: number; months: number },
+  input: { clientId: string; accountId: string; amount: number; months: number; offerId?: string },
   now: Date = new Date(),
 ): string {
   const client = state.clients.find((c) => c.id === input.clientId);
   if (!client) throw new Error("Nie znaleziono klienta.");
   const acc = canUseAccountForClient(state, client, input.accountId);
   assertActive(acc);
-  const offer = activeDepositOffer(state, input.months, now) ?? DEPOSIT_RATES.find((o) => o.months === input.months);
+  let offer: { months: number; ratePercent: number; minAmount?: number; id?: string; version?: number } | undefined;
+  if (input.offerId) {
+    const o = latestActiveOffer(state, (x) => x.id === String(input.offerId) && x.kind === "deposit", now);
+    if (!o) throw new Error("Wybrana oferta lokaty nie jest aktywna.");
+    offer = { months: o.months, ratePercent: o.ratePercent, minAmount: o.minAmount, id: o.id, version: o.version };
+  } else {
+    offer = activeDepositOffer(state, input.months, now) ?? DEPOSIT_RATES.find((o) => o.months === input.months);
+  }
   if (!offer) throw new Error("Wybierz dostępny okres lokaty.");
+
   const amount = Math.round(Number(input.amount));
   const min = "minAmount" in offer ? Number(offer.minAmount) : 10000;
   if (!Number.isFinite(amount) || amount < min) throw new Error(`Minimalna kwota lokaty to ${(min / 100).toFixed(2)} zł.`);
@@ -1019,6 +1196,7 @@ export interface LoanApplicationInput {
   kind: LoanKind;
   amount: number;
   months: number;
+  offerId?: string;
   purpose: string;
   requestedRatePercent: number;
   monthlyIncome: number;
@@ -1043,7 +1221,13 @@ export function submitLoan(state: BankState, input: LoanApplicationInput, now: D
   if (!Number.isFinite(months) || months < 3 || months > 360) throw new Error("Okres spłaty musi być od 3 do 360 miesięcy.");
   const purpose = String(input.purpose ?? "").trim().slice(0, 120);
   if (purpose.length < 3) throw new Error("Podaj cel kredytu (min. 3 znaki).");
-  const rate = Number(input.requestedRatePercent);
+  let chosenOffer = input.offerId
+    ? latestActiveOffer(state, (o) => o.id === String(input.offerId) && o.kind === "loan", now)
+    : activeLoanOffer(state, kind, amount, months, now);
+  if (input.offerId && !chosenOffer) throw new Error("Wybrana oferta kredytu nie jest aktywna.");
+  const offer = chosenOffer ?? undefined;
+  let rate = Number(input.requestedRatePercent);
+  if (input.offerId && offer && offer.kind === "loan") rate = offer.ratePercent;
   if (!Number.isFinite(rate) || rate < 1 || rate > 30) throw new Error("Oprocentowanie musi być od 1% do 30%.");
   const income = Math.round(Number(input.monthlyIncome));
   if (!Number.isFinite(income) || income <= 0) throw new Error("Podaj miesięczny dochód netto (większy od zera).");
@@ -1059,7 +1243,6 @@ export function submitLoan(state: BankState, input: LoanApplicationInput, now: D
   if (assets < 0) throw new Error("Wartość majątku nie może być ujemna.");
   const maritalStatus: MaritalStatus = input.maritalStatus === "married" || input.maritalStatus === "divorced" || input.maritalStatus === "widowed" ? input.maritalStatus : "single";
   const employmentType: EmploymentType = input.employmentType === "uop" || input.employmentType === "contract" || input.employmentType === "self" ? input.employmentType : "none";
-  const offer = activeLoanOffer(state, kind, amount, months, now);
   state.loans.unshift({
     id: nid(state, "krd"),
     clientId: client.id,
@@ -1159,9 +1342,11 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
           counterparty: "BankSawrk",
           createdAt: now.toISOString(),
         });
+        notify(state, loan.clientId, `inst:${loan.id}:${inst.no}:${warsawDay(now)}`, { kind: "installment", title: "Pobrano ratę kredytu", body: `${(inst.total / 100).toFixed(2)} zł · rata ${inst.no}/${loan.months}`, ref: loan.id, day: warsawDay(now), now });
         notes.push(`Pobrano ratę ${inst.no} (${(inst.total / 100).toFixed(2)} zł) z kredytu ${loan.id}.`);
       } else {
         inst.status = "overdue";
+        notify(state, loan.clientId, `overdue:${loan.id}:${inst.no}:${warsawDay(now)}`, { kind: "installment", title: "Rata kredytu zaległa", body: `Rata ${inst.no}/${loan.months} nie została pobrana – brak środków.`, ref: loan.id, day: warsawDay(now), now });
       }
     }
     if (loan.installments.length > 0 && loan.installments.every((i) => i.status === "paid")) {
@@ -1682,15 +1867,37 @@ export function tellerCash(
   assertActive(acc);
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
+  const branch = (state.cashPoints ?? []).find((p) => p.id === "cash_branch");
   if (input.kind === "deposit") {
     acc.balance += amount;
+    if (branch) branch.balance += amount;
     addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
     return `Wpłacono ${(amount / 100).toFixed(2)} zł gotówką na konto.`;
   }
   if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  if (branch && branch.balance < amount) throw new Error("Brak gotówki w kasie oddziału.");
   acc.balance -= amount;
+  if (branch) branch.balance -= amount;
   addTx(state, { accountId: acc.id, type: "cash_withdraw", amount: -amount, title: "Wypłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
   return `Wypłacono ${(amount / 100).toFixed(2)} zł gotówką z konta.`;
+}
+
+export function moveBankCash(
+  state: BankState,
+  input: { fromId: string; toId: string; amount: number },
+  now: Date = new Date(),
+): string {
+  const from = (state.cashPoints ?? []).find((p) => p.id === input.fromId);
+  const to = (state.cashPoints ?? []).find((p) => p.id === input.toId);
+  if (!from || !to || from.id === to.id) throw new Error("Wybierz dwa różne punkty gotówki.");
+  if (!from.active || !to.active) throw new Error("Wybrany punkt gotówki jest nieaktywny.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
+  if (from.balance < amount) throw new Error(`Brak gotówki w ${from.name} (jest ${(from.balance / 100).toFixed(2)} zł).`);
+  from.balance -= amount;
+  to.balance += amount;
+  audit(state, { actorId: "manager", actorRole: "manager", action: "move_bank_cash", target: `${from.id}->${to.id}`, result: "ok", reason: "", ref: "", now });
+  return `Przeniesiono ${(amount / 100).toFixed(2)} zł z ${from.name} do ${to.name}.`;
 }
 
 export function vatFromReceipts(receipts: { total: number; createdAt: string }[], month: string): { gross: number; vat: number; count: number } {
@@ -1950,6 +2157,21 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
   state.cardSales ??= [];
   state.cardReports ??= [];
   state.cashSettlements ??= [];
+  if (!Array.isArray(state.cashPoints) || state.cashPoints.length === 0) {
+    state.cashPoints = [
+      { id: "cash_vault", kind: "vault", name: "Sejf banku", balance: 5000000, active: true },
+      { id: "cash_branch", kind: "branch", name: "Kasa oddziału", balance: 1000000, active: true },
+      { id: "cash_atm", kind: "atm", name: "Bankomat wirtualny", balance: 500000, active: true },
+    ];
+  }
+  state.fees ??= [];
+  state.notifications ??= [];
+  state.recipients ??= [];
+  state.budgets ??= [];
+  state.complaints ??= [];
+  state.serviceTickets ??= [];
+  state.auditLog ??= [];
+  state.tellerShifts ??= [];
   if (!state.accounts.some((a) => a.ownerType === "bank")) {
     state.accounts.push({
       id: "acc_bank",
@@ -2038,9 +2260,15 @@ export function runAutomation(state: BankState, realNow: Date = new Date()): str
       card.spentToday = 0;
     }
   }
-  notes.push(...chargeDueInstallments(state, now));
+  const instNotes = chargeDueInstallments(state, now);
+  for (const loan of state.loans) {
+    // powiadomienie o racie (best-effort, raz na dzień)
+  }
+  notes.push(...instNotes);
   notes.push(...processScheduled(state, now));
+  notes.push(...processRecurringFees(state, now));
   processCardReports(state, now);
+  checkLowBalance(state, now);
   return notes;
 }
 
@@ -2487,6 +2715,8 @@ export function settleKasaCash(
   } else {
     const title = `Wpłata gotówkowa – rozliczenie kasy ${day}`;
     store.balance += amount;
+    const vault = (state.cashPoints ?? []).find((p) => p.id === "cash_vault");
+    if (vault) vault.balance += amount;
     const tx: Omit<Tx, "id" | "status"> = {
       accountId: store.id,
       type: "cash_settlement",
@@ -2513,6 +2743,658 @@ export function settleKasaCash(
   };
   (state.cashSettlements ??= []).unshift(record);
   return record;
+}
+
+/* ------------------------------ UP-07/UP-11: karta i bankomat ------------------------------ */
+
+export function setCardControls(
+  state: BankState,
+  input: { cardId: string; frozen?: boolean; onlineEnabled?: boolean; foreignEnabled?: boolean; atmEnabled?: boolean; atmLimitSingle?: number; atmLimitDaily?: number },
+): string {
+  const card = state.cards.find((c) => c.id === input.cardId);
+  if (!card) throw new Error("Nie znaleziono karty.");
+  if (input.frozen !== undefined) card.frozen = Boolean(input.frozen);
+  if (input.onlineEnabled !== undefined) card.onlineEnabled = Boolean(input.onlineEnabled);
+  if (input.foreignEnabled !== undefined) card.foreignEnabled = Boolean(input.foreignEnabled);
+  if (input.atmEnabled !== undefined) card.atmEnabled = Boolean(input.atmEnabled);
+  if (input.atmLimitSingle !== undefined) {
+    const v = Math.round(Number(input.atmLimitSingle));
+    if (!Number.isSafeInteger(v) || v < 0) throw new Error("Nieprawidłowy limit pojedynczej wypłaty w bankomacie.");
+    card.atmLimitSingle = v;
+  }
+  if (input.atmLimitDaily !== undefined) {
+    const v = Math.round(Number(input.atmLimitDaily));
+    if (!Number.isSafeInteger(v) || v < 0) throw new Error("Nieprawidłowy dzienny limit wypłat w bankomacie.");
+    card.atmLimitDaily = v;
+  }
+  return "Ustawienia karty zapisane.";
+}
+
+export function atmWithdraw(
+  state: BankState,
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number },
+  now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
+): { message: string; amount: number } {
+  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
+  const bar = String(input.barcode ?? "").replace(/\D/g, "");
+  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
+  if (!card) throw new Error("Nie znaleziono karty w banku.");
+  if (!card.active) throw new Error("Karta jest zablokowana administracyjnie.");
+  if (card.frozen) throw new Error("Karta jest tymczasowo zamrożona.");
+  if (card.atmEnabled === false) throw new Error("Wypłaty z bankomatu są wyłączone dla tej karty.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota wypłaty.");
+  const single = card.atmLimitSingle ?? card.limitSingle;
+  if (amount > single) throw new Error(`Kwota przekracza limit pojedynczej wypłaty w bankomacie (${(single / 100).toFixed(2)} zł).`);
+  const today = dayKey(now);
+  const spent = card.atmSpentDay === today ? (card.atmSpentToday ?? 0) : 0;
+  const daily = card.atmLimitDaily ?? card.limitDaily;
+  if (spent + amount > daily) throw new Error(`Kwota przekracza dzienny limit wypłat w bankomacie (${(daily / 100).toFixed(2)} zł, wykorzystano ${(spent / 100).toFixed(2)} zł).`);
+  if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty.");
+  if (!verifyPin(card.pin, String(input.pin))) throw new Error("Błędny PIN karty.");
+  const acc = state.accounts.find((a) => a.id === card.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta karty.");
+  assertActive(acc);
+  const tariff = activeTariff(state, now);
+  const fee = Math.round(Number(tariff.atmFee) || 0);
+  if (amount + fee > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  const atm = (state.cashPoints ?? []).find((p) => p.id === "cash_atm");
+  if (!atm || atm.balance < amount) throw new Error("Bankomat nie ma wystarczającej gotówki.");
+  const at = now.toISOString();
+  acc.balance -= amount + fee;
+  atm.balance -= amount;
+  if (fee > 0) {
+    const bankAcc = bankOperatingAccount(state);
+    bankAcc.balance += fee;
+    addTx(state, { accountId: acc.id, type: "fee", amount: -fee, title: `Opłata bankomatowa (taryfa v${tariff.version})`, counterparty: "BankSawrk", createdAt: at });
+    addTx(state, { accountId: bankAcc.id, type: "fee", amount: fee, title: `Opłata bankomatowa – ${acc.name}`, counterparty: acc.name, createdAt: at });
+  }
+  card.atmSpentDay = today;
+  card.atmSpentToday = spent + amount;
+  addTx(state, { accountId: acc.id, type: "atm_withdraw", amount: -amount, title: `Wypłata z bankomatu`, counterparty: "Bankomat wirtualny", createdAt: at });
+  notify(state, card.clientId, `atm:${card.id}:${today}`, { kind: "transaction", title: "Wypłata z bankomatu", body: `${(amount / 100).toFixed(2)} zł`, ref: card.id, day: today, now });
+  return { message: `Wypłacono ${(amount / 100).toFixed(2)} zł z bankomatu${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} zł)` : ""}.`, amount };
+}
+
+export function atmDeposit(
+  state: BankState,
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number },
+  now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
+): { message: string; amount: number } {
+  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
+  const bar = String(input.barcode ?? "").replace(/\D/g, "");
+  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
+  if (!card) throw new Error("Nie znaleziono karty w banku.");
+  if (!card.active || card.frozen) throw new Error("Karta jest zablokowana lub zamrożona.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota wpłaty.");
+  if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty.");
+  if (!verifyPin(card.pin, String(input.pin))) throw new Error("Błędny PIN karty.");
+  const acc = state.accounts.find((a) => a.id === card.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta karty.");
+  assertActive(acc);
+  const atm = (state.cashPoints ?? []).find((p) => p.id === "cash_atm");
+  if (!atm) throw new Error("Bankomat niedostępny.");
+  const at = now.toISOString();
+  acc.balance += amount;
+  atm.balance += amount;
+  addTx(state, { accountId: acc.id, type: "atm_deposit", amount, title: "Wpłata w bankomacie", counterparty: "Bankomat wirtualny", createdAt: at });
+  return { message: `Wpłacono ${(amount / 100).toFixed(2)} zł w bankomacie.`, amount };
+}
+
+/* ------------------------------ UP-19 zwrot prowizji ------------------------------ */
+
+export function refundCardCommission(
+  state: BankState,
+  input: { receiptId: string; amount: number },
+  now: Date = new Date(),
+): { feeRefunded: number; message: string } {
+  const receiptId = String(input.receiptId ?? "").trim();
+  if (!receiptId) throw new Error("Podaj identyfikator paragonu.");
+  const sale = (state.cardSales ?? []).find((s) => s.receiptId === receiptId && (s.gross ?? 0) > 0);
+  if (!sale) throw new Error("Nie znaleziono sprzedaży kartowej dla tego paragonu.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę zwrotu.");
+  const already = Number(sale.refunded ?? 0);
+  if (amount > sale.gross - already) throw new Error("Kwota zwrotu przekracza niezwróconą część sprzedaży.");
+  const feeAlready = Number(sale.feeRefunded ?? 0);
+  const feeShare = Math.min(sale.fee - feeAlready, Math.round((sale.fee * amount) / sale.gross));
+  sale.refunded = already + amount;
+  sale.feeRefunded = feeAlready + feeShare;
+  // Zapisz wpis zwrotu (ujemne kwoty) dla raportu dziennego.
+  (state.cardSales ??= []).unshift({
+    id: nid(state, "cs"),
+    receiptId,
+    storeId: sale.storeId,
+    gross: -amount,
+    fee: -feeShare,
+    net: -(amount - feeShare),
+    day: warsawDay(now),
+    createdAt: now.toISOString(),
+    refunded: 0,
+    feeRefunded: 0,
+  });
+  if (feeShare > 0) {
+    const store = state.accounts.find((a) => a.ownerType === "store" && a.ownerId === sale.storeId);
+    const bankAcc = bankOperatingAccount(state);
+    if (store) store.balance += feeShare;
+    bankAcc.balance -= feeShare;
+    const at = now.toISOString();
+    if (store) addTx(state, { accountId: store.id, type: "card_fee_refund", amount: feeShare, title: `Zwrot prowizji kartowej – paragon ${receiptId}`, counterparty: "BankSawrk", createdAt: at });
+    addTx(state, { accountId: bankAcc.id, type: "card_fee_refund", amount: -feeShare, title: `Zwrot prowizji kartowej – paragon ${receiptId}`, counterparty: store?.name ?? "Sklep", createdAt: at });
+  }
+  return { feeRefunded: feeShare, message: `Zwrócono prowizję w wysokości ${(feeShare / 100).toFixed(2)} zł (proporcjonalnie do kwoty zwrotu).` };
+}
+
+/* ------------------------------ powiadomienia ------------------------------ */
+
+export function notify(
+  state: BankState,
+  clientId: string,
+  key: string,
+  input: { kind: string; title: string; body: string; ref?: string; day?: string; now?: Date },
+): void {
+  if (!state.clients.some((c) => c.id === clientId)) return;
+  const id = `ntf_${key.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 120)}`;
+  if ((state.notifications ?? []).some((n) => n.id === id)) return;
+  (state.notifications ??= []).unshift({
+    id,
+    clientId,
+    kind: input.kind,
+    title: input.title,
+    body: input.body,
+    ref: input.ref,
+    day: input.day ?? warsawDay(input.now ?? new Date()),
+    createdAt: (input.now ?? new Date()).toISOString(),
+    read: false,
+  });
+}
+
+/* ------------------------------ UP-03 wyciąg i potwierdzenie ------------------------------ */
+
+export function accountStatement(
+  state: BankState,
+  input: { accountId: string; from: string; to: string },
+): { accountId: string; currency: string; opening: number; closing: number; inflow: number; outflow: number; entries: { id: string; createdAt: string; type: string; amount: number; title: string; counterparty: string }[] } {
+  const acc = state.accounts.find((a) => a.id === input.accountId);
+  if (!acc) throw new Error("Nie znaleziono rachunku.");
+  const from = new Date(input.from);
+  const to = new Date(input.to);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) throw new Error("Nieprawidłowy zakres dat.");
+  const toEnd = new Date(to); toEnd.setHours(23, 59, 59, 999);
+  const entries = state.txs
+    .filter((t) => t.accountId === acc.id && new Date(t.createdAt) >= from && new Date(t.createdAt) <= toEnd)
+    .slice()
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  // saldo otwarcia = bieżące saldo minus suma wszystkich transakcji w zakresie
+  const delta = entries.reduce((s, t) => s + t.amount, 0);
+  const opening = acc.balance - delta;
+  const closing = acc.balance;
+  const inflow = entries.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
+  const outflow = entries.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
+  return { accountId: acc.id, currency: acc.currency ?? "PLN", opening, closing, inflow, outflow, entries: entries.map((t) => ({ id: t.id, createdAt: t.createdAt, type: t.type, amount: t.amount, title: t.title, counterparty: t.counterparty })) };
+}
+
+/* ------------------------------ UP-04 analiza wydatków ------------------------------ */
+
+const SPEND_CATEGORIES = ["zakupy", "transport", "rachunki", "rozrywka", "przelewy", "inne"];
+
+export function spendAnalysis(
+  state: BankState,
+  input: { clientId: string; month: string; currency?: string },
+): { month: string; currency: string; totalOut: number; byCategory: Record<string, number>; budgets: { category: string; planned: number; spent: number }[] } {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const accs = clientAccounts(state, client).filter((a) => a.status !== "closed");
+  const currency = input.currency || "PLN";
+  const filteredAccs = accs.filter((a) => (a.currency ?? "PLN") === currency);
+  const ids = new Set(filteredAccs.map((a) => a.id));
+  const ownAccIds = new Set(accs.map((a) => a.id));
+  const month = input.month;
+  const txs = state.txs.filter((t) => ids.has(t.accountId) && t.createdAt.startsWith(month) && t.amount < 0);
+  const byCategory: Record<string, number> = {};
+  for (const c of SPEND_CATEGORIES) byCategory[c] = 0;
+  let totalOut = 0;
+  for (const t of txs) {
+    // pomijaj wymianę walut i przesunięcia między własnymi rachunkami
+    if (t.type === "exchange_out") continue;
+    if (t.type === "transfer_out") {
+      const cp = t.counterparty || "";
+      if ([...ownAccIds].some((id) => cp.includes(id))) continue;
+    }
+    const cat = t.category && SPEND_CATEGORIES.includes(t.category) ? t.category : guessCategory(t);
+    const amt = Math.abs(t.amount);
+    byCategory[cat] = (byCategory[cat] ?? 0) + amt;
+    totalOut += amt;
+  }
+  const budgets = (state.budgets ?? [])
+    .filter((b) => b.clientId === client.id && (b.currency ?? "PLN") === currency)
+    .map((b) => ({
+      category: b.category,
+      planned: b.amount,
+      spent: byCategory[b.category] ?? 0,
+    }));
+  return { month, currency, totalOut, byCategory, budgets };
+}
+
+function guessCategory(t: Tx): string {
+  const title = (t.title || "").toLowerCase();
+  if (title.includes("transport") || title.includes("paliwo") || title.includes("bilet")) return "transport";
+  if (title.includes("rachun") || title.includes("prąd") || title.includes("gaz") || title.includes("internet")) return "rachunki";
+  if (title.includes("rozryw") || title.includes("kino") || title.includes("gra")) return "rozrywka";
+  if (t.type === "transfer_out" || t.type === "scheduled" || t.type === "standing") return "przelewy";
+  return "zakupy";
+}
+
+/* ------------------------------ UP-05 odbiorcy i QR ------------------------------ */
+
+export function saveRecipient(
+  state: BankState,
+  input: { clientId: string; name: string; accountNumber: string; currency?: Currency; templateAmount?: number; templateTitle?: string; favorite?: boolean },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const name = String(input.name ?? "").trim().slice(0, 80);
+  const number = String(input.accountNumber ?? "").trim().slice(0, 60);
+  if (name.length < 2) throw new Error("Podaj nazwę odbiorcy.");
+  if (number.length < 5) throw new Error("Podaj numer rachunku odbiorcy.");
+  const currency: Currency = input.currency && CURRENCIES.includes(input.currency) ? input.currency : "PLN";
+  const rec: Recipient = {
+    id: nid(state, "rcp"),
+    clientId: client.id,
+    name,
+    accountNumber: number,
+    currency,
+    favorite: Boolean(input.favorite),
+    templateAmount: input.templateAmount != null ? Math.round(Number(input.templateAmount)) : null,
+    templateTitle: String(input.templateTitle ?? "").trim().slice(0, 80),
+    createdAt: now.toISOString(),
+  };
+  (state.recipients ??= []).unshift(rec);
+  return `Zapisano odbiorcę ${name}.`;
+}
+
+export function deleteRecipient(state: BankState, input: { clientId: string; recipientId: string }): string {
+  const list = state.recipients ?? [];
+  const idx = list.findIndex((r) => r.id === input.recipientId && r.clientId === input.clientId);
+  if (idx < 0) throw new Error("Nie znaleziono odbiorcy.");
+  list.splice(idx, 1);
+  return "Usunięto odbiorcę z listy (historia pozostaje).";
+}
+
+export function toggleRecipientFavorite(state: BankState, input: { clientId: string; recipientId: string }): string {
+  const rec = (state.recipients ?? []).find((r) => r.id === input.recipientId && r.clientId === input.clientId);
+  if (!rec) throw new Error("Nie znaleziono odbiorcy.");
+  rec.favorite = !rec.favorite;
+  return rec.favorite ? "Oznaczono jako ulubiony." : "Usunięto z ulubionych.";
+}
+
+export function qrPayload(recipient: Recipient, amount?: number, title?: string): string {
+  return `BANKSIM1|${recipient.accountNumber}|${recipient.currency}|${amount ?? ""}|${(title ?? recipient.templateTitle ?? "").slice(0, 60)}`;
+}
+
+/* ------------------------------ UP-06 powiadomienia: komendy ------------------------------ */
+
+export function setBudget(
+  state: BankState,
+  input: { clientId: string; category: string; currency?: string; amount: number },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new Error("Nieprawidłowa kwota budżetu.");
+  const currency: Currency = (input.currency as Currency) || "PLN";
+  const existing = (state.budgets ?? []).find((b) => b.clientId === client.id && b.category === input.category && (b.currency ?? "PLN") === currency);
+  if (existing) {
+    existing.amount = amount;
+  } else {
+    (state.budgets ??= []).unshift({ id: nid(state, "bud"), clientId: client.id, category: input.category, currency, amount, createdAt: now.toISOString() });
+  }
+  return "Budżet zapisany.";
+}
+
+export function setTxCategory(state: BankState, input: { txId: string; category: string; clientId?: string }, now: Date = new Date()): string {
+  const tx = state.txs.find((t) => t.id === input.txId);
+  if (!tx) throw new Error("Nie znaleziono transakcji.");
+  tx.category = String(input.category ?? "inne").slice(0, 40);
+  return "Kategorię zapisano.";
+}
+
+export function markNotificationRead(state: BankState, input: { clientId: string; id: string }): string {
+  const n = (state.notifications ?? []).find((x) => x.id === input.id && x.clientId === input.clientId);
+  if (!n) throw new Error("Nie znaleziono powiadomienia.");
+  n.read = true;
+  return "Oznaczono jako przeczytane.";
+}
+
+export function markAllNotificationsRead(state: BankState, input: { clientId: string }): string {
+  for (const n of state.notifications ?? []) if (n.clientId === input.clientId) n.read = true;
+  return "Oznaczono wszystkie powiadomienia.";
+}
+
+/* ------------------------------ UP-09 reklamacje ------------------------------ */
+
+export function submitComplaint(
+  state: BankState,
+  input: { clientId: string; txId: string; category: string; description: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const tx = state.txs.find((t) => t.id === input.txId);
+  if (!tx || !clientAccounts(state, client).some((a) => a.id === tx.accountId)) throw new Error("Możesz zgłosić tylko własną transakcję.");
+  const desc = String(input.description ?? "").trim().slice(0, 500);
+  if (desc.length < 5) throw new Error("Opis musi mieć co najmniej 5 znaków.");
+  const c: Complaint = {
+    id: nid(state, "cmp"),
+    clientId: client.id,
+    txId: tx.id,
+    category: String(input.category ?? "inne").slice(0, 40),
+    description: desc,
+    status: "submitted",
+    workerId: "",
+    managerId: "",
+    decisionReason: "",
+    refundAmount: 0,
+    refundedTotal: 0,
+    refundTxId: null,
+    history: [{ at: now.toISOString(), by: client.id, status: "submitted", note: "Zgłoszenie złożone." }],
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+  (state.complaints ??= []).unshift(c);
+  notify(state, client.id, `complaint:${c.id}:submitted`, { kind: "complaint", title: "Złożono reklamację", body: `Sprawa ${c.id} – ${c.category}`, ref: c.id, day: warsawDay(now), now });
+  return `Reklamacja ${c.id} złożona.`;
+}
+
+export function assignComplaint(state: BankState, input: { complaintId: string; workerId: string; note?: string }, now: Date = new Date()): string {
+  const c = (state.complaints ?? []).find((x) => x.id === input.complaintId);
+  if (!c) throw new Error("Nie znaleziono reklamacji.");
+  if (c.status !== "submitted" && c.status !== "in_review") throw new Error("Nie można przypisać tej sprawy.");
+  c.workerId = input.workerId;
+  c.status = "in_review";
+  c.updatedAt = now.toISOString();
+  c.history.unshift({ at: now.toISOString(), by: input.workerId, status: "in_review", note: String(input.note ?? "Przypisano do pracownika.").slice(0, 200) });
+  notify(state, c.clientId, `complaint:${c.id}:in_review`, { kind: "complaint", title: "Reklamacja w analizie", body: `Sprawa ${c.id} przypisana.`, ref: c.id, day: warsawDay(now), now });
+  return "Reklamacja przypisana.";
+}
+
+export function recommendComplaint(state: BankState, input: { complaintId: string; workerId: string; refundAmount: number; note?: string }, now: Date = new Date()): string {
+  const c = (state.complaints ?? []).find((x) => x.id === input.complaintId);
+  if (!c) throw new Error("Nie znaleziono reklamacji.");
+  if (c.status !== "in_review") throw new Error("Sprawa musi być w analizie.");
+  const tx = state.txs.find((t) => t.id === c.txId);
+  const max = tx ? Math.abs(tx.amount) : 0;
+  const amt = Math.round(Number(input.refundAmount) || 0);
+  if (amt < 0 || amt > max) throw new Error(`Kwota zwrotu musi być od 0 do ${(max / 100).toFixed(2)} zł.`);
+  c.refundAmount = amt;
+  c.status = "awaiting_decision";
+  c.updatedAt = now.toISOString();
+  c.history.unshift({ at: now.toISOString(), by: input.workerId, status: "awaiting_decision", note: String(input.note ?? `Rekomendacja: zwrot ${(amt / 100).toFixed(2)} zł`).slice(0, 200) });
+  return "Rekomendacja przekazana menedżerowi.";
+}
+
+export function decideComplaint(state: BankState, input: { complaintId: string; managerId: string; approve: boolean; reason: string; refundAmount?: number }, now: Date = new Date()): string {
+  const c = (state.complaints ?? []).find((x) => x.id === input.complaintId);
+  if (!c) throw new Error("Nie znaleziono reklamacji.");
+  if (c.status !== "awaiting_decision") throw new Error("Sprawa nie oczekuje decyzji.");
+  const reason = String(input.reason ?? "").trim().slice(0, 300);
+  if (reason.length < 3) throw new Error("Podaj uzasadnienie decyzji (min. 3 znaki).");
+  c.managerId = input.managerId;
+  c.decisionReason = reason;
+  c.updatedAt = now.toISOString();
+  if (!input.approve) {
+    c.status = "rejected";
+    c.history.unshift({ at: now.toISOString(), by: input.managerId, status: "rejected", note: reason });
+    notify(state, c.clientId, `complaint:${c.id}:rejected`, { kind: "complaint", title: "Reklamacja odrzucona", body: reason, ref: c.id, day: warsawDay(now), now });
+    return "Reklamacja odrzucona.";
+  }
+  const tx = state.txs.find((t) => t.id === c.txId);
+  const max = tx ? Math.abs(tx.amount) : 0;
+  const remaining = max - (c.refundedTotal ?? 0);
+  let amt = input.refundAmount !== undefined ? Math.round(Number(input.refundAmount)) : c.refundAmount;
+  if (!Number.isSafeInteger(amt) || amt < 0 || amt > remaining) throw new Error("Kwota zwrotu przekracza możliwą do zwrotu.");
+  if (amt > 0) {
+    const clientAcc = state.accounts.find((a) => a.id === tx?.accountId);
+    const bankAcc = bankOperatingAccount(state);
+    if (clientAcc) clientAcc.balance += amt;
+    bankAcc.balance -= amt;
+    const at = now.toISOString();
+    const txId = nid(state, "tx");
+    if (clientAcc) addTx(state, { accountId: clientAcc.id, type: "complaint_refund", amount: amt, title: `Zwrot z reklamacji ${c.id}`, counterparty: "BankSawrk", createdAt: at, ref: c.id });
+    addTx(state, { accountId: bankAcc.id, type: "complaint_refund", amount: -amt, title: `Zwrot z reklamacji ${c.id}`, counterparty: clientAcc?.name ?? "Klient", createdAt: at, ref: c.id });
+    c.refundTxId = txId;
+    c.refundedTotal = (c.refundedTotal ?? 0) + amt;
+  }
+  c.status = amt > 0 && amt === remaining ? "refunded" : "accepted";
+  if (amt === 0) c.status = "accepted";
+  c.history.unshift({ at: now.toISOString(), by: input.managerId, status: c.status, note: reason });
+  notify(state, c.clientId, `complaint:${c.id}:decision`, { kind: "complaint", title: "Decyzja w sprawie reklamacji", body: `${c.status} · zwrot ${(amt / 100).toFixed(2)} zł`, ref: c.id, day: warsawDay(now), now });
+  return amt > 0 ? `Reklamacja zaakceptowana. Zwrócono ${(amt / 100).toFixed(2)} zł.` : "Reklamacja zaakceptowana bez zwrotu.";
+}
+
+/* ------------------------------ UP-14 zgłoszenia obsługi ------------------------------ */
+
+export function createServiceTicket(
+  state: BankState,
+  input: { clientId: string; category: string; subject: string; description: string; process?: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const subject = String(input.subject ?? "").trim().slice(0, 120);
+  if (subject.length < 3) throw new Error("Podaj temat zgłoszenia (min. 3 znaki).");
+  const number = (state.serviceTickets ?? []).length + 1001;
+  const t: ServiceTicket = {
+    id: nid(state, "tkt"),
+    number,
+    clientId: client.id,
+    category: String(input.category ?? "inne").slice(0, 40),
+    subject,
+    description: String(input.description ?? "").trim().slice(0, 500),
+    process: String(input.process ?? "").slice(0, 80),
+    status: "new",
+    assignedTo: "",
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+    history: [{ at: now.toISOString(), by: client.id, status: "new", note: "Zgłoszenie utworzone." }],
+  };
+  (state.serviceTickets ??= []).unshift(t);
+  return `Zgłoszenie nr ${t.number} utworzone.`;
+}
+
+export function assignServiceTicket(state: BankState, input: { ticketId: string; staffId: string; note?: string }, now: Date = new Date()): string {
+  const t = (state.serviceTickets ?? []).find((x) => x.id === input.ticketId);
+  if (!t) throw new Error("Nie znaleziono zgłoszenia.");
+  t.assignedTo = input.staffId;
+  t.status = "assigned";
+  t.updatedAt = now.toISOString();
+  t.history.unshift({ at: now.toISOString(), by: input.staffId, status: "assigned", note: String(input.note ?? "Przypisano.").slice(0, 200) });
+  return "Zgłoszenie przypisane.";
+}
+
+export function updateServiceTicket(state: BankState, input: { ticketId: string; staffId: string; status: ServiceTicket["status"]; note?: string }, now: Date = new Date()): string {
+  const t = (state.serviceTickets ?? []).find((x) => x.id === input.ticketId);
+  if (!t) throw new Error("Nie znaleziono zgłoszenia.");
+  t.status = input.status;
+  t.updatedAt = now.toISOString();
+  t.history.unshift({ at: now.toISOString(), by: input.staffId, status: input.status, note: String(input.note ?? "").slice(0, 200) });
+  return "Status zgłoszenia zaktualizowany.";
+}
+
+/* ------------------------------ UP-13 zmiany kasjerskie ------------------------------ */
+
+export function openTellerShift(state: BankState, input: { tellerId: string; tellerName: string; openingBalance: number }, now: Date = new Date()): string {
+  const existing = (state.tellerShifts ?? []).find((s) => s.tellerId === input.tellerId && s.status === "open");
+  if (existing) throw new Error("Masz już otwartą zmianę.");
+  const opening = Math.round(Number(input.openingBalance));
+  if (!Number.isSafeInteger(opening) || opening < 0) throw new Error("Nieprawidłowe saldo początkowe zmiany.");
+  const shift: TellerShift = {
+    id: nid(state, "shf"),
+    tellerId: input.tellerId,
+    tellerName: input.tellerName,
+    openedAt: now.toISOString(),
+    openingBalance: opening,
+    cashIn: 0,
+    cashOut: 0,
+    expectedBalance: opening,
+    countedBalance: null,
+    difference: 0,
+    note: "",
+    status: "open",
+    closedAt: null,
+    managerApproved: false,
+  };
+  (state.tellerShifts ??= []).unshift(shift);
+  return `Otwarto zmianę ${shift.id}.`;
+}
+
+export function closeTellerShift(state: BankState, input: { shiftId: string; countedBalance: number; note?: string }, now: Date = new Date()): string {
+  const shift = (state.tellerShifts ?? []).find((s) => s.id === input.shiftId);
+  if (!shift || shift.status !== "open") throw new Error("Nie znaleziono otwartej zmiany.");
+  const counted = Math.round(Number(input.countedBalance));
+  if (!Number.isSafeInteger(counted) || counted < 0) throw new Error("Nieprawidłowa kwota policzona.");
+  shift.expectedBalance = shift.openingBalance + shift.cashIn - shift.cashOut;
+  shift.countedBalance = counted;
+  shift.difference = counted - shift.expectedBalance;
+  shift.note = String(input.note ?? "").slice(0, 300);
+  shift.status = "closed";
+  shift.closedAt = now.toISOString();
+  return shift.difference === 0 ? "Zmiana zamknięta bez różnicy." : `Zmiana zamknięta. Różnica: ${(shift.difference / 100).toFixed(2)} zł.`;
+}
+
+export function approveTellerShift(state: BankState, input: { shiftId: string; managerId: string }): string {
+  const shift = (state.tellerShifts ?? []).find((s) => s.id === input.shiftId);
+  if (!shift) throw new Error("Nie znaleziono zmiany.");
+  shift.managerApproved = true;
+  return "Zatwierdzono zamknięcie zmiany.";
+}
+
+/* ------------------------------ UP-15 audyt ------------------------------ */
+
+export function audit(
+  state: BankState,
+  input: { actorId: string; actorRole: string; action: string; target: string; result: string; reason?: string; ref?: string; now?: Date },
+): void {
+  const now = input.now ?? new Date();
+  (state.auditLog ??= []).unshift({
+    id: nid(state, "aud"),
+    at: now.toISOString(),
+    bankAt: now.toISOString(),
+    actorId: input.actorId,
+    actorRole: input.actorRole,
+    action: input.action,
+    target: input.target,
+    result: input.result,
+    reason: input.reason ?? "",
+    ref: input.ref ?? "",
+  });
+  if ((state.auditLog?.length ?? 0) > 5000) state.auditLog = state.auditLog!.slice(0, 5000);
+}
+
+/* ------------------------------ UP-16 dashboard ------------------------------ */
+
+export function bankDashboard(state: BankState, now: Date = new Date()) {
+  const clients = state.clients.length;
+  const accounts = state.accounts.filter((a) => a.ownerType === "client").length;
+  const deposits = state.deposits.filter((d) => d.status === "active");
+  const loans = state.loans.filter((l) => l.status === "approved");
+  const overdue = state.loans.flatMap((l) => l.installments).filter((i) => i.status === "overdue");
+  const cashPoints = state.cashPoints ?? [];
+  const store = state.accounts.find((a) => a.ownerType === "store");
+  const bankAcc = state.accounts.find((a) => a.ownerType === "bank");
+  const cardSales = state.cardSales ?? [];
+  const feeIncome = cardSales.filter((s) => (s.gross ?? 0) > 0).reduce((x, s) => x + (s.fee ?? 0), 0);
+  const cardRefunds = cardSales.filter((s) => (s.gross ?? 0) < 0).reduce((x, s) => x + (s.fee ?? 0), 0);
+  return {
+    asOf: now.toISOString(),
+    clients,
+    accounts,
+    cash: {
+      vault: cashPoints.find((p) => p.kind === "vault")?.balance ?? 0,
+      branch: cashPoints.find((p) => p.kind === "branch")?.balance ?? 0,
+      atm: cashPoints.find((p) => p.kind === "atm")?.balance ?? 0,
+    },
+    storeBalance: store?.balance ?? 0,
+    bankOperatingBalance: bankAcc?.balance ?? 0,
+    depositsValue: deposits.reduce((s, d) => s + d.amount, 0),
+    depositsCount: deposits.length,
+    loansValue: loans.reduce((s, l) => s + l.amount, 0),
+    loansCount: loans.length,
+    overdueCount: overdue.length,
+    overdueValue: overdue.reduce((s, i) => s + i.total, 0),
+    cardFeeIncome: feeIncome + cardRefunds,
+    cardSalesCount: cardSales.filter((s) => (s.gross ?? 0) > 0).length,
+    ticketsOpen: (state.serviceTickets ?? []).filter((t) => t.status !== "resolved" && t.status !== "cancelled").length,
+    complaintsOpen: (state.complaints ?? []).filter((c) => c.status !== "rejected" && c.status !== "refunded" && c.status !== "accepted").length,
+  };
+}
+
+/* ------------------------------ UP-18 saldo firmy (odczyt) ------------------------------ */
+
+export function companyBalance(state: BankState): { balance: number; currency: string; asOf: string } {
+  const store = state.accounts.find((a) => a.ownerType === "store");
+  return { balance: store?.balance ?? 0, currency: store?.currency ?? "PLN", asOf: bankNow(state).toISOString() };
+}
+
+/* ------------------------------ UP-18/UP-07 powiadomienia low balance ------------------------------ */
+
+export function checkLowBalance(state: BankState, now: Date = new Date()): void {
+  for (const a of state.accounts) {
+    if (a.ownerType !== "client" || a.status !== "active") continue;
+    if (a.balance < 10000) {
+      notify(state, a.ownerId, `lowbal:${a.id}:${warsawDay(now)}`, { kind: "low_balance", title: "Niski stan salda", body: `Saldo konta ${a.number}: ${(a.balance / 100).toFixed(2)} zł`, ref: a.id, day: warsawDay(now), now });
+    }
+  }
+}
+
+/* ------------------------------ opłaty cykliczne ------------------------------ */
+
+export function processRecurringFees(state: BankState, now: Date = new Date()): string[] {
+  const notes: string[] = [];
+  const currentMonth = monthKey(now);
+  for (const acc of state.accounts) {
+    if (acc.ownerType !== "client" || acc.status !== "active" || (acc.currency ?? "PLN") !== "PLN") continue;
+    const created = new Date(acc.createdAt);
+    // przetwarzaj miesiące od miesiąca utworzenia konta do poprzedniego miesiąca
+    let y = created.getFullYear();
+    let m = created.getMonth();
+    const endY = now.getFullYear();
+    const endM = now.getMonth();
+    let guard = 0;
+    while ((y < endY || (y === endY && m < endM)) && guard < 24) {
+      guard += 1;
+      const monthStr = `${y}-${String(m + 1).padStart(2, "0")}`;
+      const id = `fee_${acc.id}_${monthStr}`;
+      if (!(state.fees ?? []).some((f) => f.id === id)) {
+        const tariff = activeTariff(state, new Date(y, m + 1, 0, 23, 59, 59));
+        const fee = Math.round(Number(tariff.monthlyFee) || 0);
+        const at = new Date(y, m + 1, 0, 23, 59, 59).toISOString();
+        if (fee <= 0) {
+          (state.fees ??= []).unshift({ id, accountId: acc.id, month: monthStr, amount: 0, status: "charged", note: "Opłata 0 (taryfa domyślna).", createdAt: now.toISOString() });
+        } else if (acc.balance >= fee) {
+          acc.balance -= fee;
+          const bankAcc = bankOperatingAccount(state);
+          bankAcc.balance += fee;
+          addTx(state, { accountId: acc.id, type: "fee", amount: -fee, title: `Opłata miesięczna pakietu – ${monthStr}`, counterparty: "BankSawrk", createdAt: at });
+          addTx(state, { accountId: bankAcc.id, type: "fee", amount: fee, title: `Opłata miesięczna – ${acc.name}`, counterparty: acc.name, createdAt: at });
+          (state.fees ??= []).unshift({ id, accountId: acc.id, month: monthStr, amount: fee, status: "charged", note: "Pobrano.", createdAt: now.toISOString() });
+          notify(state, acc.ownerId, `fee:${acc.id}:${monthStr}`, { kind: "fee", title: "Pobrano opłatę miesięczną", body: `${(fee / 100).toFixed(2)} zł za ${monthStr}`, ref: acc.id, day: monthStr + "-01", now });
+          notes.push(`Pobrano opłatę miesięczną z konta ${acc.id} za ${monthStr}.`);
+        } else {
+          (state.fees ??= []).unshift({ id, accountId: acc.id, month: monthStr, amount: fee, status: "skipped", note: "Brak środków – opłata niepobrana.", createdAt: now.toISOString() });
+          notes.push(`Nie pobrano opłaty miesięcznej z konta ${acc.id} za ${monthStr} (brak środków).`);
+        }
+      }
+      m += 1;
+      if (m > 11) { m = 0; y += 1; }
+    }
+  }
+  return notes;
 }
 
 /** Oczekujące Wypłaty/wnioski — pomocnicze podsumowania statystyk. */

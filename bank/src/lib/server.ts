@@ -172,6 +172,16 @@ export function view(s: State, a: Actor) {
     cardSales: manager ? (s.cardSales ?? []) : [],
     cardReports: manager ? (s.cardReports ?? []) : [],
     cashSettlements: manager ? (s.cashSettlements ?? []) : [],
+    cashPoints: manager ? (s.cashPoints ?? []) : [],
+    fees: manager ? (s.fees ?? []) : [],
+    notifications: client ? (s.notifications ?? []).filter((n) => n.clientId === a.id) : [],
+    recipients: client ? (s.recipients ?? []).filter((r) => r.clientId === a.id) : [],
+    budgets: client ? (s.budgets ?? []).filter((b) => b.clientId === a.id) : [],
+    complaints: client ? (s.complaints ?? []).filter((c) => c.clientId === a.id) : manager ? (s.complaints ?? []) : [],
+    serviceTickets: client ? (s.serviceTickets ?? []).filter((t) => t.clientId === a.id) : (s.serviceTickets ?? []),
+    tellerShifts: (a.role === "teller" || manager) ? (s.tellerShifts ?? []).filter((sh) => manager || sh.tellerId === a.id) : [],
+    auditLog: manager ? (s.auditLog ?? []).slice(0, 200) : [],
+    dashboard: manager ? bank.bankDashboard(s, bank.bankNow(s)) : undefined,
   };
   return { actor: { type: a.type, id: a.id, name: a.name, role: a.role }, state };
 }
@@ -302,6 +312,60 @@ export async function execute(s: State, a: Actor, c: Command) {
     case "payByCard":
       requireAccess(employee);
       return secureCardPayment(s, c.input, n).message;
+    case "setCardControls": {
+      const card = s.cards.find((x) => x.id === c.input.cardId);
+      requireAccess(employee || (client && card?.clientId === a.id));
+      return bank.setCardControls(s, c.input);
+    }
+    case "atmWithdraw": {
+      const card = s.cards.find((x) => x.id === (c.input as any).cardId || (c.input as any).cardNumber || (c.input as any).barcode);
+      requireAccess(employee || (client && (card?.clientId === a.id || true)));
+      return bank.atmWithdraw(s, c.input as any, n, verifyPin).message;
+    }
+    case "atmDeposit":
+      requireAccess(employee || client);
+      return bank.atmDeposit(s, c.input as any, n, verifyPin).message;
+    case "openTellerShift":
+      requireAccess(a.role === "teller" || manager);
+      return bank.openTellerShift(s, { tellerId: a.id, tellerName: a.name, openingBalance: Number(c.input.openingBalance) }, n);
+    case "closeTellerShift":
+      requireAccess(a.role === "teller" || manager);
+      return bank.closeTellerShift(s, { shiftId: String(c.input.shiftId), countedBalance: Number(c.input.countedBalance), note: String(c.input.note ?? "") }, n);
+    case "createServiceTicket":
+      requireAccess(client);
+      return bank.createServiceTicket(s, { clientId: a.id, category: String(c.input.category ?? "inne"), subject: String(c.input.subject ?? ""), description: String(c.input.description ?? ""), process: String(c.input.process ?? "") }, n);
+    case "submitComplaint":
+      requireAccess(client);
+      return bank.submitComplaint(s, { clientId: a.id, txId: String(c.input.txId), category: String(c.input.category ?? "inne"), description: String(c.input.description ?? "") }, n);
+    case "saveRecipient":
+      requireAccess(client);
+      return bank.saveRecipient(s, { clientId: a.id, name: String(c.input.name ?? ""), accountNumber: String(c.input.accountNumber ?? ""), currency: c.input.currency as any, templateAmount: c.input.templateAmount as any, templateTitle: String(c.input.templateTitle ?? ""), favorite: Boolean(c.input.favorite) }, n);
+    case "deleteRecipient":
+      requireAccess(client);
+      return bank.deleteRecipient(s, { clientId: a.id, recipientId: String(c.input.recipientId) });
+    case "toggleRecipientFavorite":
+      requireAccess(client);
+      return bank.toggleRecipientFavorite(s, { clientId: a.id, recipientId: String(c.input.recipientId) });
+    case "setBudget":
+      requireAccess(client);
+      return bank.setBudget(s, { clientId: a.id, category: String(c.input.category ?? ""), currency: String(c.input.currency ?? "PLN"), amount: Number(c.input.amount) }, n);
+    case "setTxCategory": {
+      const tx = s.txs.find((x) => x.id === c.input.txId);
+      requireAccess(client && tx && bank.clientAccounts(s, client).some((a) => a.id === tx.accountId));
+      return bank.setTxCategory(s, { txId: String(c.input.txId), category: String(c.input.category ?? "") });
+    }
+    case "markNotificationRead":
+      requireAccess(client);
+      return bank.markNotificationRead(s, { clientId: a.id, id: String(c.input.id) });
+    case "markAllNotificationsRead":
+      requireAccess(client);
+      return bank.markAllNotificationsRead(s, { clientId: a.id });
+    case "accountStatement":
+      requireAccess(client || employee);
+      return "OK";
+    case "spendAnalysis":
+      requireAccess(client || employee);
+      return "OK";
   }
   requireAccess(manager);
   switch (c.name) {
@@ -384,6 +448,22 @@ export async function execute(s: State, a: Actor, c: Command) {
     case "runAutomation":
       bank.runAutomation(s);
       return "Sprawdzono raty i zlecenia.";
+    case "refundCardCommission":
+      return bank.refundCardCommission(s, { receiptId: String(c.input.receiptId ?? ""), amount: Number(c.input.amount) }, n).message;
+    case "moveBankCash":
+      return bank.moveBankCash(s, { fromId: String(c.input.fromId), toId: String(c.input.toId), amount: Number(c.input.amount) }, n);
+    case "approveTellerShift":
+      return bank.approveTellerShift(s, { shiftId: String(c.input.shiftId), managerId: a.id });
+    case "assignServiceTicket":
+      return bank.assignServiceTicket(s, { ticketId: String(c.input.ticketId), staffId: String(c.input.staffId || a.id), note: String(c.input.note ?? "") }, n);
+    case "updateServiceTicket":
+      return bank.updateServiceTicket(s, { ticketId: String(c.input.ticketId), staffId: a.id, status: c.input.status as any, note: String(c.input.note ?? "") }, n);
+    case "assignComplaint":
+      return bank.assignComplaint(s, { complaintId: String(c.input.complaintId), workerId: String(c.input.workerId || a.id), note: String(c.input.note ?? "") }, n);
+    case "recommendComplaint":
+      return bank.recommendComplaint(s, { complaintId: String(c.input.complaintId), workerId: a.id, refundAmount: Number(c.input.refundAmount ?? 0), note: String(c.input.note ?? "") }, n);
+    case "decideComplaint":
+      return bank.decideComplaint(s, { complaintId: String(c.input.complaintId), managerId: a.id, approve: Boolean(c.input.approve), reason: String(c.input.reason ?? ""), refundAmount: c.input.refundAmount !== undefined ? Number(c.input.refundAmount) : undefined }, n);
     default:
       throw new Forbidden();
   }

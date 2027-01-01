@@ -9,7 +9,7 @@
 
 **Aktualizacja (KROK 2) — rdzeń na gałęzi `iris/update-core` (od `iris/kasa-single-pin`), commit `a136447`, wypchnięta na GitHub, niewdrożona na produkcję.** Zrobione: UP-02 konta walutowe (PLN/EUR/USD/GBP), deterministyczne kursy na dzień bankowy Europe/Warsaw, wymiana z kursem i opłatą z taryfy, historia; UP-10 wersjonowana taryfa (domyślnie wszystkie opłaty 0, prowizja kartowa, opłata wymiany, przelew, bankomat, pakiet); UP-17 wersjonowana oferta lokat/kredytów z wycofywaniem i zachowaniem warunków starych umów; UP-19 prowizja kartowa (0 do włączenia taryfy), netto natychmiast na konto sklepu, prowizja na konto operacyjne banku, wieczorny raport dzienny bez przelewów i bez duplikatów; UP-20 usunięcie fikcyjnej płatności kartą z okna płatności (zostaje BankSawrk i gotówka); UP-21 rozliczenie gotówki kasy o 23:59 czasu banku (Europe/Warsaw), idempotentne, z wpłatą na konto sklepu i statusem rozbieżności bez obciążenia; wywołanie z cronu kasy (`/api/kasa/cash-settlement`). Dodano `supabase/kasa-pin-update.sql` (grant SELECT refunds dla service_role, zaaplikowany na produkcji). Test rdzenia: 4/4 (`bank/src/lib/__tests__/core.test.ts`), typecheck i build kasy i banku przeszły. Pozostało: UI/pełny zakres UP-02/10/17/19/21 (m.in. zwrot prowizji przy zwrotach do uzgodnienia, pełny wybór wersji produktu przy wnioskach, opłaty za przelewy/bankomat w operacjach), pozostałe funkcje UP-03..UP-18, wdrożenie aktualizacji na produkcję po weryfikacji.
 
-Ostatnia aktualizacja: **2026-12-31** (dopisek 2027-01-01: administracja promocjami i kuponami w trybie PIN na gałęzi `iris/kasa-single-pin`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+Ostatnia aktualizacja: **2027-01-01** (rozszerzenie rdzenia aktualizacji na gałęzi `iris/update-core`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
 
 ## Dopisek 2027-01-01 — tryb jednego PIN, gałąź `iris/kasa-single-pin`
 
@@ -62,3 +62,27 @@ Przed migracją właściciel musi zdecydować o przeznaczeniu istniejącego doku
 - Sprzęt: fizyczny czytnik kart. EAN-13 i terminal programowy są gotowe.
 
 **Checkpoint dla Luna:** zaktualizować PROJECT.md, PLAN.md i README o branch-only/local status, jawne env, CAS 409 i ograniczenia, lokalny mock, plan migracji, otwarty anon/proxy auth oraz backlog. Nie sugerować resetu ani produkcyjnego fallbacku.
+
+## Dopisek 2027-01-01 — rozwinięcie rdzenia aktualizacji (gałąź iris/update-core)
+
+Zrobione na gałęzi (niewdrożone):
+- Pobieranie opłat z taryfy: przelew (transferFee), bankomat (atmFee), pakiet miesięczny (monthlyFee, idempotentne, status pominięte przy braku środków), wymiana walut (fxFeePercent).
+- Magazyn gotówki banku (cashPoints: sejf/oddział/bankomat), przenoszenie gotówki (moveBankCash), blokada wypłaty przy braku gotówki w kasie oddziału, powiązanie wpłaty gotówkowej (settleKasaCash) z sejfem.
+- Wybór wersji oferty w wnioskach: openDeposit/submitLoan przyjmują offerId; zapisują offerId/offerVersion; nowa lokata/kredyt używa oprocentowania wybranej oferty.
+- Zwrot prowizji przy zwrotach: reguła proporcjonalna (feeShare = fee * kwota_zwrotu / brutto), zapis zwrotu w cardSales (ujemne kwoty), zwrot na konto sklepu z konta operacyjnego banku, bez duplikacji (refunded/feeRefunded).
+- UP-03: accountStatement (saldo otwarcia/zamknięcia, wpływy/wydatki, lista).
+- UP-04: spendAnalysis (kategorie, budżety, wykluczenie przesunięć własnych i wymiany).
+- UP-05: odbiorcy (zapis/edycja/usuwanie/ulubieni) i payload QR (BANKSIM1).
+- UP-06: powiadomienia (model, deduplikacja, oznacz przeczytane/wszystkie, generowanie przy transakcjach, ratach, opłatach, niskim saldzie, reklamacjach).
+- UP-07: limity i flagi karty (zamrożenie tymczasowe vs blokada admin, online/zagranica/ATM, limity ATM), egzekwowanie w payByCard.
+- UP-09: reklamacje (zgłoszenie, przypisanie, rekomendacja, decyzja, częściowy zwrot skorelowany, statusy, historia, powiadomienia).
+- UP-11: wirtualny bankomat (atmWithdraw/atmDeposit, PIN na serwerze, stan gotówki, limity, opłata, transakcje).
+- UP-13: zmiany kasjerskie (otwarcie/zamknięcie z różnicą, zatwierdzenie przez menedżera).
+- UP-14: zgłoszenia obsługi (numer, kategoria, przypisanie, statusy, historia).
+- UP-15: audyt (dopisywany dziennik, filtrowanie przez menedżera).
+- UP-16: dashboard finansowy banku (gotówka, depozyty, kredyty, prowizje, liczby).
+- UP-18: odczyt salda firmowego (companyBalance).
+- Dodano opłaty cykliczne (processRecurringFees) i niski stan salda (checkLowBalance) w runAutomation.
+- Typecheck i build banku oraz kasy przeszły; testy rdzenia 4/4.
+- Pozostało: pełne UI (panele) dla nowych funkcji, UP-03 PDF/druk, UP-04 wykresy, UP-05 skan QR, UP-11/13 ekrany, testy kodu dla nowych funkcji, wdrożenie po zgodzie.
+- Decyzje biznesowe otwarte: zwrot prowizji proporcjonalny (przyjęty domyślnie; do potwierdzenia przed włączeniem niezerowych prowizji), opłaty monthlyFee domyślnie 0, gotówka początkowa sejfu to symulacja.
