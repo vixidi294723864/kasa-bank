@@ -180,7 +180,19 @@ export function TariffPanel({ ctx }: { ctx: BankCtx }) {
         >
           Zapisz nową wersję taryfy
         </Btn>
-        <div className="text-xs text-slate-500">Historia wersji: {tariffs.map((t) => `v${t.version} (${fmtDate(t.effectiveFrom)})`).join(", ")}</div>
+        <div className="text-xs text-slate-500">Historia wersji: {tariffs.map((t) => `v${t.version} (${t.status}, od ${fmtDate(t.effectiveFrom)})`).join(", ")}</div>
+        {tariffs.filter((t) => t.status === "draft").length > 0 ? (
+          <div className="mt-2 space-y-1">
+            <div className="text-xs font-bold">Szkice do aktywacji:</div>
+            {tariffs.filter((t) => t.status === "draft").map((t) => (
+              <div key={t.id} className="flex items-center justify-between text-xs">
+                <span>v{t.version} · {t.note || "bez notatki"}</span>
+                <Btn size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => command("activateTariff", { tariffId: t.id }))}>Aktywuj</Btn>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="mt-2 text-xs text-slate-500">Podgląd przykładu: aktywna taryfa v{activeTariff(state, now).version} → miesięczna {fmtPln(activeTariff(state, now).monthlyFee)}, prowizja kartowa {activeTariff(state, now).cardFeePercent}%.</div>
       </Card>
 
       <SectionTitle sub="Wieczorny raport rozliczeniowy sprzedaży kartą jest tylko zestawieniem. Środki netto trafiają na konto sklepu natychmiast po zakupie.">

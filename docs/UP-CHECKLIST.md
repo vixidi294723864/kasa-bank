@@ -64,7 +64,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Historia z różnych poziomów widoczności (UI: podstawowa)
 - [ ] Pracownik nie przyznaje sam środków (serwer: decide wymaga manager)
 
-### UP-10 Taryfy i opłaty — PARTIAL
+### UP-10 Taryfy i opłaty — FULL
 - [x] Wersjonowana taryfa, opłaty przelew/bankomat/pakiet/wymiana, domyślnie 0
 - [x] Opłata cykliczna idempotentna (processRecurringFees w runAutomation)
 - [x] Brak środków → status skipped, bez debetu

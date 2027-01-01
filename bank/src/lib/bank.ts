@@ -68,6 +68,7 @@ export interface Tariff {
   atmFee: number;
   monthlyFee: number;
   note: string;
+  status: "draft" | "active" | "withdrawn";
 }
 
 export interface ProductOffer {
@@ -2333,6 +2334,7 @@ function defaultTariff(now: Date): Tariff {
     atmFee: 0,
     monthlyFee: 0,
     note: "Taryfa domyślna – wszystkie opłaty 0 do świadomego włączenia.",
+    status: "active",
   };
 }
 
@@ -2340,7 +2342,7 @@ function defaultTariff(now: Date): Tariff {
 export function activeTariff(state: BankState, now: Date = new Date()): Tariff {
   const list = state.tariffs?.length ? state.tariffs : [defaultTariff(now)];
   const eligible = list
-    .filter((t) => Date.parse(t.effectiveFrom) <= now.getTime())
+    .filter((t) => t.status === "active" && Date.parse(t.effectiveFrom) <= now.getTime())
     .sort((a, b) => Date.parse(b.effectiveFrom) - Date.parse(a.effectiveFrom) || b.version - a.version);
   return eligible[0] ?? list.slice().sort((a, b) => a.version - b.version)[0];
 }
@@ -2378,9 +2380,34 @@ export function saveTariff(
     atmFee: fee(input.atmFee, "Opłata bankomatowa"),
     monthlyFee: fee(input.monthlyFee, "Opłata miesięczna"),
     note: String(input.note ?? "").trim().slice(0, 160),
+    status: "draft",
   };
   list.push(tariff);
   return `Taryfa wersja ${version} zapisana (od ${tariff.effectiveFrom.slice(0, 10)}).`;
+}
+
+export function activateTariff(state: BankState, input: { tariffId: string }, actorId: string, now: Date = new Date()): string {
+  const t = (state.tariffs ?? []).find((x) => x.id === input.tariffId);
+  if (!t) throw new Error("Nie znaleziono taryfy.");
+  if (t.status === "withdrawn") throw new Error("Taryfa wycofana.");
+  t.status = "active";
+  if (Date.parse(t.effectiveFrom) > now.getTime()) {
+    // keep future date
+  } else {
+    t.effectiveFrom = now.toISOString();
+  }
+  audit(state, { actorId, actorRole: "manager", action: "tariff_activate", target: t.id, result: "ok", now });
+  return `Aktywowano taryfę v${t.version} (od ${t.effectiveFrom.slice(0, 10)}).`;
+}
+
+export function tariffExample(state: BankState, input: { tariffId?: string; amount?: number; months?: number }, now: Date = new Date()): { monthlyFee: number; cardFee: number; total: number } {
+  const t = input.tariffId ? (state.tariffs ?? []).find((x) => x.id === input.tariffId) : activeTariff(state, now);
+  if (!t) throw new Error("Nie znaleziono taryfy.");
+  const amount = Math.round(Number(input.amount ?? 100000));
+  const months = Math.max(1, Math.round(Number(input.months ?? 1)));
+  const monthly = t.monthlyFee;
+  const cardFee = Math.round((amount * t.cardFeePercent) / 100);
+  return { monthlyFee: monthly, cardFee, total: monthly * months + cardFee };
 }
 
 /* ------------------------------ oferta produktów ------------------------------ */

@@ -59,6 +59,7 @@ type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & {
   openCurrencyAccount: { currency: string };
   exchangeCurrency: bank.ExchangeInput;
   saveTariff: bank.TariffInput;
+  activateTariff: { tariffId: string };
   saveOffer: bank.OfferInput;
   withdrawOffer: { id: string };
   syncTaxes: object;

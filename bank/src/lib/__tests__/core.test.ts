@@ -8,6 +8,7 @@ import {
   exchangeCurrency,
   fxQuote,
   saveTariff,
+  activateTariff,
   activeTariff,
   saveOffer,
   openDeposit,
@@ -98,6 +99,8 @@ describe("rdzeń finansowy aktualizacji", () => {
     expect(s.cardSales?.[0].fee).toBe(0);
 
     saveTariff(s, { cardFeePercent: 2, note: "test" }, "mgr", now);
+    const draft = (s.tariffs ?? []).find((t) => t.status === "draft")!;
+    activateTariff(s, { tariffId: draft.id }, "mgr", now);
     const nextDay = new Date("2027-01-02T10:00:00Z");
     payByCard(s, { cardNumber: "5160000011112222", pin: "1234", amount: 10000, title: "Zakup", receiptId: "rcp_2" }, nextDay);
     const store = s.accounts.find((a) => a.ownerType === "store")!;

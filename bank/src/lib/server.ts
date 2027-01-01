@@ -436,6 +436,8 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.syncTaxes(s, await loadKasaReceipts(), n);
     case "saveTariff":
       return bank.saveTariff(s, c.input, a.id, n);
+    case "activateTariff":
+      return bank.activateTariff(s, { tariffId: String(c.input.tariffId) }, a.id, n);
     case "saveOffer":
       return bank.saveOffer(s, c.input, a.id, n);
     case "withdrawOffer":
