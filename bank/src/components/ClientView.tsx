@@ -10,7 +10,7 @@ import { DEPOSIT_RATES, LOAN_LABEL, depositInterest } from "@/lib/bank";
 import { fmtCur, fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
 import { CurrencyPanel, StatementPanel, SpendPanel, RecipientsPanel, NotificationsPanel, CardLimitsPanel, ComplaintsPanel } from "./UpdatePanels";
 
-type Sub = "faktury" | "konta" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia" | "wyciag" | "finanse" | "odbiorcy" | "powiadomienia" | "karty" | "reklamacje";
+type Sub = "faktury" | "konta" | "oszczednosci" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia" | "wyciag" | "finanse" | "odbiorcy" | "powiadomienia" | "karty" | "reklamacje";
 
 export function ClientView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -42,6 +42,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
   const subs: { id: Sub; label: string }[] = [
     { id: "konta", label: "Konta i karty" },
+    { id: "oszczednosci", label: "Oszczędności" },
     { id: "kantor", label: "Kantor i waluty" },
     { id: "przelewy", label: "Przelewy" },
     { id: "kod", label: "Płatność kodem" },
@@ -112,83 +113,89 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
               </Card>
             ))}
           </div>
-          {(() => {
-            const sav = accounts.find((a) => a.kind === "savings" && a.status === "active");
-            const personal = accounts.filter((a) => a.kind === "personal" && a.status === "active");
-            if (!sav && personal.length === 0) return null;
-            return (
-              <>
-                {sav ? (
-                  <Card className="p-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-base font-extrabold text-slate-900">Konto oszczędnościowe</div>
-                      <Badge color="blue">Oprocentowanie {sav.savingsRatePercent ?? 0}% miesięcznie</Badge>
-                    </div>
-                    <div className="text-sm text-slate-600">
-                      Saldo: {fmtCur(sav.balance, sav.currency)} · Wypłata wymaga zatwierdzenia menedżera.
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-                      <Entry name="sav-quick-amount" label="Kwota (zł)" inputMode="decimal" />
-                      <Btn
-                        onClick={() => {
-                          const amt = (document.querySelector('input[name="sav-quick-amount"]') as HTMLInputElement)?.value;
-                          return run(async () => command("transferToSavings", { clientId: ctx.actor.id, amount: money(amt) }));
-                        }}
-                      >
-                        Przelej z osobistego na oszczędnościowe
-                      </Btn>
-                    </div>
-                    <Btn
-                      variant="secondary"
-                      onClick={() =>
-                        run(async () => command("requestCloseSavingsAccount", { clientId: ctx.actor.id, savingsAccountId: sav.id }))
-                      }
-                    >
-                      Złóż wniosek o zamknięcie i wypłatę
-                    </Btn>
-                  </Card>
-                ) : null}
-                {sav && personal.length > 0 ? (
-                  <Card className="p-5 space-y-3">
-                    <SectionTitle sub="Wpłata z konta osobistego na konto oszczędnościowe.">
-                      Przelej na konto oszczędnościowe
-                    </SectionTitle>
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      <Field label="Z konta">
-                        <Select value={personal[0]?.id ?? ""} id="sav-from">
-                          {personal.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name} · …{a.number.slice(-4)}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-                      <Entry name="sav-amount" label="Kwota (zł)" inputMode="decimal" />
-                    </div>
-                    <Btn
-                      onClick={() => {
-                        const fromId = (document.getElementById("sav-from") as HTMLSelectElement)?.value;
-                        const amt = (document.querySelector('input[name="sav-amount"]') as HTMLInputElement)?.value;
-                        return run(async () =>
-                          command("transfer", {
-                            fromAccountId: fromId,
-                            toNumber: sav.number,
-                            amount: money(amt),
-                            title: "Wpłata na konto oszczędnościowe",
-                          }));
-                      }}
-                    >
-                      Przelej na konto oszczędnościowe
-                    </Btn>
-                  </Card>
-                ) : null}
-              </>
-            );
-          })()}
           <SectionTitle sub="Karta ma unikalny kod kreskowy (do wydruku), PIN 4 cyfry i limity. Kartę można zablokować.">
             Moje karty
           </SectionTitle>
           <Cards ctx={ctx} accountId={ctx.activeAccountId} />{" "}
+        </>
+      ) : null}
+
+      {sub === "oszczednosci" ? (
+        <>
+          <SectionTitle sub="Konto oszczędnościowe: saldo, historia wpłat i odsetek. Wypłata wymaga zatwierdzenia menedżera.">
+            Oszczędności
+          </SectionTitle>
+          {(() => {
+            const savs = state.accounts.filter(
+              (a) => a.ownerType === "client" && a.ownerId === actor.id && a.kind === "savings" && a.status !== "closed",
+            );
+            const sav = savs[0];
+            const personal = ctx.accounts.filter((a) => a.kind === "personal" && a.status === "active");
+            if (!sav) {
+              return <Card className="p-5 text-sm text-slate-500">Brak konta oszczędnościowego. Wniosek o otwarcie złożysz u pracownika banku.</Card>;
+            }
+            const savTxs = state.txs.filter((t) => t.accountId === sav.id);
+            return (
+              <div className="space-y-4">
+                <Card className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-base font-extrabold text-slate-900">Konto oszczędnościowe</div>
+                    <Badge color="blue">Oprocentowanie {sav.savingsRatePercent ?? 0}% miesięcznie</Badge>
+                  </div>
+                  <div className="text-sm text-slate-600">Numer: {groupNumber(sav.number)}</div>
+                  <div className="text-3xl font-extrabold tracking-tight text-slate-900">{fmtCur(sav.balance, sav.currency)}</div>
+                  <div className="text-xs text-slate-500">Saldo · Wypłata wymaga zatwierdzenia menedżera.</div>
+                </Card>
+
+                <Card className="p-5 space-y-3">
+                  <SectionTitle sub="Wpłata z konta osobistego na konto oszczędnościowe – jedno kliknięcie.">
+                    Przelej na konto oszczędnościowe
+                  </SectionTitle>
+                  <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+                    <Entry name="sav-quick-amount" label="Kwota (zł)" inputMode="decimal" />
+                    <Btn
+                      disabled={busy || personal.length === 0}
+                      onClick={() => {
+                        const amt = (document.querySelector('input[name="sav-quick-amount"]') as HTMLInputElement)?.value;
+                        return run(async () => command("transferToSavings", { clientId: ctx.actor.id, amount: money(amt) }));
+                      }}
+                    >
+                      Przelej z osobistego na oszczędnościowe
+                    </Btn>
+                  </div>
+                </Card>
+
+                <Card className="p-5 space-y-3">
+                  <SectionTitle sub="Zamknięcie konta i wypłata środków wymaga zatwierdzenia menedżera.">
+                    Zamknij konto oszczędnościowe
+                  </SectionTitle>
+                  <Btn
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => command("requestCloseSavingsAccount", { clientId: ctx.actor.id, savingsAccountId: sav.id }))
+                    }
+                  >
+                    Złóż wniosek o zamknięcie i wypłatę
+                  </Btn>
+                </Card>
+
+                <Card className="overflow-hidden">
+                  <div className="border-b border-slate-100 bg-slate-50/60 px-4 py-2.5 text-sm font-extrabold text-slate-700">
+                    Historia wpłat i odsetek
+                  </div>
+                  <ul className="divide-y divide-slate-100">
+                    {savTxs.map((t) => (
+                      <TxRow key={t.id} tx={t} />
+                    ))}
+                    {savTxs.length === 0 ? (
+                      <li className="px-4 py-6 text-center text-sm text-slate-500">Brak transakcji.</li>
+                    ) : null}
+                  </ul>
+                </Card>
+              </div>
+            );
+          })()}
         </>
       ) : null}
 

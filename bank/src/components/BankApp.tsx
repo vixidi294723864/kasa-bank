@@ -99,7 +99,7 @@ export function BankApp() {
     }
   };
   const client = actor.type === "client" ? state.clients.find((c) => c.id === actor.id) : undefined;
-  const accounts = client ? clientAccounts(state, client).filter((a) => a.status !== "closed") : [];
+  const accounts = client ? clientAccounts(state, client).filter((a) => a.status !== "closed" && a.kind !== "savings") : [];
   const active =
     actor.type === "client"
       ? (accounts.find((a) => a.id === selected) ?? accounts[0])
