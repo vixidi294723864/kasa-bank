@@ -409,7 +409,10 @@ async function chunkedUpsert(table: string, rows: Row[], size = 400): Promise<vo
 let cached: SupabaseClient | null = null;
 function client(): SupabaseClient {
   if (!cached) {
-    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, supabasePublicKey()!, {
+    // Moduł działa tylko po stronie serwera, więc klucz serwerowy nie trafia do przeglądarki.
+    // Fallback na klucz publiczny zachowuje tryb lokalny/legacy, gdy brak klucza serwerowego.
+    const key = process.env.KASA_SUPABASE_SERVICE_KEY || supabasePublicKey();
+    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, key!, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
   }

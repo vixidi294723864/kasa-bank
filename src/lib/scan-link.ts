@@ -46,7 +46,7 @@ export async function openScanLink(code: string): Promise<ScanLink> {
     if (!isSupabaseConfigured()) return;
     try {
       const mod = await import("@supabase/supabase-js");
-      supa = mod.createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, supabasePublicKey()!, {
+      supa = mod.createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.KASA_SUPABASE_SERVICE_KEY || supabasePublicKey()!, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       channel = supa.channel(scanChannelName(code), { config: { broadcast: { self: false } } });
