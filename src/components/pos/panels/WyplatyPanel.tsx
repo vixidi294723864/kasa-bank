@@ -25,7 +25,7 @@ import {
   type PayPeriodKind,
 } from "@/lib/work";
 import { loadOvertimeGrants, loadPayBonusesView, loadWorkSettings } from "@/lib/work-actions";
-import { bankListPayoutOrders, bankOrderPayouts, type BankPayoutOrder } from "@/lib/bank-integration";
+import { bankListPayoutOrders, bankOrderPayouts, bankCompanyBalance, type BankPayoutOrder } from "@/lib/bank-integration";
 import type { OvertimeGrant, Shift, Staff, WorkSettings } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
@@ -42,6 +42,8 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [orders, setOrders] = useState<BankPayoutOrder[]>([]);
+  const [companyBalance, setCompanyBalance] = useState<{ balance: number; asOf: string } | null>(null);
+  const [companyError, setCompanyError] = useState("");
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderMsg, setOrderMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
@@ -71,6 +73,14 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
         setOrders(await bankListPayoutOrders());
       } catch {
         // Bank chwilowo niedostępny – wypłaty z kasy nadal działają, tylko status zleceń się nie wczyta.
+      }
+      try {
+        const cb = await bankCompanyBalance();
+        setCompanyBalance({ balance: cb.balance, asOf: cb.asOf });
+        setCompanyError("");
+      } catch (e) {
+        setCompanyBalance(null);
+        setCompanyError(e instanceof Error ? e.message : "Nie udało się pobrać salda firmowego.");
       }
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać wypłat.");
@@ -123,6 +133,13 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
     }
     setOrderBusy(true);
     setOrderMsg(null);
+    try {
+      const cb = await bankCompanyBalance();
+      setCompanyBalance({ balance: cb.balance, asOf: cb.asOf });
+      setCompanyError("");
+    } catch (e) {
+      setCompanyError(e instanceof Error ? e.message : "Nie udało się pobrać salda firmowego.");
+    }
     try {
       const periodLabel = PAY_PERIOD_LABEL[period];
       const res = await bankOrderPayouts({ period: periodLabel, items });
@@ -265,6 +282,19 @@ export function WyplatyPanel({ pos }: { pos: PosCtx }) {
             </tbody>
           </table>
         </div>
+      </Card>
+
+      <Card className="p-4">
+        <div className="text-sm font-extrabold text-slate-900">Saldo konta firmowego sklepu (BankSawrk)</div>
+        {companyError ? (
+          <div className="mt-1 text-sm text-rose-600">{companyError}</div>
+        ) : companyBalance ? (
+          <div className="mt-1 text-sm text-slate-700">
+            {fmtPln(companyBalance.balance)} · stan na {new Date(companyBalance.asOf).toLocaleString("pl-PL")} (czas banku)
+          </div>
+        ) : (
+          <div className="mt-1 text-sm text-slate-500">Ładowanie…</div>
+        )}
       </Card>
 
       <Card className="p-4">

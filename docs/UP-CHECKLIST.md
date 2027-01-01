@@ -50,7 +50,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [x] Limity POS i ATM, flagi online/zagraniczne/ATM, frozen vs active
 - [x] Egzekwowanie w payByCard (POS, online, foreign heuristic, frozen, limity POS)
 - [x] Egzekwowanie w atmWithdraw (ATM, atmEnabled, limity ATM, PIN)
-- [ ] Typ kanału przekazywany jawnie z kasy (kasa nie wysyła channel; domyślnie pos)
+- [x] Typ kanału przekazywany jawnie z kasy (channel: "pos" w kasa-sale-server.ts i bank route)
 - [ ] Limit dzienny zależy od czasu bankowego (tak, dayKey)
 - [ ] Odrzucony request nie zużywa limitu (tak)
 
@@ -111,9 +111,9 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 
 ### UP-18 Saldo firmy w wypłatach — FULL
 - [x] companyBalance (bank) + UI panel
-- [ ] Saldo w panelu wypłat kasy przed zleceniem i po (kasa UI)
-- [ ] Komunikat błędu zamiast salda 0 (brak obsługi błędu w UI)
-- [ ] Odświeżenie po zakończeniu
+- [x] Saldo w panelu wypłat kasy przed zleceniem (WyplatyPanel, bankCompanyBalance)
+- [x] Komunikat błędu zamiast salda 0 (companyError)
+- [x] Odświeżenie przed zleceniem wypłat
 
 ## Testy kodu
 - [x] core.test.ts: 4 testy

@@ -82,6 +82,8 @@ async function withState(
 function pay(s: BankState, body: Record<string, unknown>, amount: number, now: Date, receiptId?: string) {
   const method = body.method === "code" ? "code" : "card";
   const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Zakup w sklepie";
+  const channel = body.channel === "online" ? "online" : "pos";
+  const rid = typeof body.receiptId === "string" ? body.receiptId : receiptId;
   if (method === "code") {
     const code = String(body.code ?? "").replace(/\D/g, "");
     const pc = s.codes.find((c) => c.code === code);
@@ -101,7 +103,8 @@ function pay(s: BankState, body: Record<string, unknown>, amount: number, now: D
       pin: typeof body.pin === "string" ? body.pin : undefined,
       amount,
       title,
-      receiptId,
+      channel,
+      receiptId: rid,
     },
     now,
   );
@@ -148,7 +151,8 @@ async function checkout(id: string, body: Record<string, unknown>) {
           code: body.code,
           pin: body.pin,
           title: "Zakup w sklepie " + id,
-          receiptId: id,
+          channel: body.channel,
+          receiptId: body.receiptId ?? id,
         }, amount, bankNow(draft), id);
         Object.assign(state, draft);
         status = "paid";
@@ -292,6 +296,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ action: str
       bills: s.taxes,
       storeBalance: s.accounts.find((a) => a.ownerType === "store")?.balance ?? 0,
     }));
+  }
+  if (action === "company-balance") {
+    const snapshot = await loadBankState();
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    const store = state.accounts.find((a) => a.ownerType === "store");
+    if (!store) return NextResponse.json({ ok: false, error: "Nie znaleziono konta firmowego sklepu." }, { status: 404 });
+    return NextResponse.json({ ok: true, balance: store.balance, currency: store.currency ?? "PLN", asOf: bankNow(state).toISOString() }, { headers: { "Cache-Control": "no-store" } });
   }
   return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
 }

@@ -182,3 +182,8 @@ export async function bankListTaxes(): Promise<{ bills: BankTaxBill[]; storeBala
   const r = await callBank<{ bills: BankTaxBill[]; storeBalance: number }>("taxes");
   return { bills: r.bills ?? [], storeBalance: r.storeBalance ?? 0 };
 }
+
+export async function bankCompanyBalance(): Promise<{ balance: number; currency: string; asOf: string }> {
+  const r = await callBank<{ balance: number; currency: string; asOf: string }>("company-balance");
+  return { balance: r.balance, currency: r.currency ?? "PLN", asOf: r.asOf };
+}

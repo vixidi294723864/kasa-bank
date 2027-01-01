@@ -224,7 +224,7 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     const response = await fetch(url, {
       method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
       headers: { "Content-Type": "application/json", "x-bank-key": key, "idempotency-key": entry.operation },
-      body: JSON.stringify({ ...credentials, command, storeId: entry.storeId, amount: entry.amount }),
+      body: JSON.stringify({ ...credentials, command, storeId: entry.storeId, amount: entry.amount, channel: "pos", receiptId: entry.operation }),
     });
     if (!response.ok) return checkoutResult(entry);
     const result = await response.json();

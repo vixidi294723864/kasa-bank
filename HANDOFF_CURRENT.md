@@ -81,3 +81,8 @@ Zrobione w tej rundzie (bez deploy):
 - Checklist: docs/UP-CHECKLIST.md.
 
 Status: typecheck i build banku PASS; testy 18/18. Kasa bez zmian. Wdrożenie wstrzymane.
+
+## 2027-01-01 — korekta kasa↔bank
+- UP-18: WyplatyPanel (kasa) czyta saldo firmowe przez bankCompanyBalance przed zleceniem wypłat; pokazuje kwotę i czas bankowy; błąd pokazuje komunikat zamiast 0.
+- UP-07/UP-19: kasa-sale-server.ts wysyła channel: "pos" i receiptId w body do banku; bank route przekazuje channel do secureCardPayment i zapisuje receiptId.
+- Bank: nowy endpoint GET /api/kasa/company-balance.
