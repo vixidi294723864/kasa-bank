@@ -6,6 +6,7 @@ import { activeTariff, fxQuote, fxTable, accountStatement, spendAnalysis, saveRe
 import { Badge, Btn, Card, Field, Input, SectionTitle, Select, cx } from "./ui";
 import { fmtCur, fmtDate, fmtDateTime, fmtPln, parsePln } from "@/lib/format";
 import type { BankCtx } from "./ctx";
+import { CollectionsHistory } from "./CollectionsHistory";
 
 const FOREIGN: Exclude<Currency, "PLN">[] = ["EUR", "USD", "GBP"];
 
@@ -1064,24 +1065,19 @@ export function BankCashPanel({ ctx }: { ctx: BankCtx }) {
 export function CollectionsPanel({ ctx }: { ctx: BankCtx }) {
   const loans = ctx.state.loans.filter((l) => l.status !== "paid" && l.status !== "forgiven");
   const [reasons, setReasons] = useState<Record<string, string>>({});
-  const desc = [
-    "Wersja A (łagodna): bank sam pobiera zaległe raty z konta klienta. Konta nie są blokowane. Gotówka i waluty zostają. Brak opłat.",
-    "Wersja B (standardowa): bank pobiera zaległe raty, blokuje konto osobiste i firmowe klienta oraz jego karty. Gotówka z sejfu banku pokrywa brak. Opłata 2% od kwoty windykowanej.",
-    "Wersja C (twarda): wymaga zatwierdzenia menedżera. Bank blokuje konta, karty, lokaty, waluty i pobiera wszystkie dostępne środki. Gotówka, waluty i lokaty są sprzedawane/pobierane. Opłata 4%.",
-    "Tryb ugody: menedżer może umorzyć część długu po uzasadnieniu.",
-    "Tryb skargi: klient może złożyć skargę, menedżer rozpatruje i może nałożyć karę.",
-    "Windykacja działa automatycznie po terminie ostatniej raty, jeśli kredyt nie został spłacony.",
-  ];
+  const canViewHistory = ctx.actor.role === "manager" || ctx.actor.role === "admin";
   return (
     <>
-      <SectionTitle sub="Osobny panel windykacji. Akcje i opisy wszystkich trybów.">
-        Windykacja
-      </SectionTitle>
+      <SectionTitle>Windykacja</SectionTitle>
       <Card className="space-y-2 p-5 text-sm text-slate-600">
-        {desc.map((d, i) => (
-          <p key={i}>• {d}</p>
-        ))}
+        <p>Planowane zasady. Obecny mechanizm może działać inaczej.</p>
+        <ul className="list-disc pl-5">
+          <li>A · po terminie ostatniej raty, pozostały dług i opłata 4%.</li>
+          <li>B · pobranie wybranych zaległych rat, z karą za opóźnienie i opłatą 2%.</li>
+          <li>C · wybrane raty przed terminem, wniosek pracownika, decyzja menedżera. Bez kary i opłaty. Reklamacje rozpatruje admin.</li>
+        </ul>
       </Card>
+      {canViewHistory && <CollectionsHistory auditLog={ctx.state.auditLog ?? []} transactions={ctx.state.txs} accounts={ctx.state.accounts} />}
       <div className="space-y-4">
         {loans.map((l) => {
           const client = ctx.state.clients.find((c) => c.id === l.clientId);
@@ -1094,7 +1090,7 @@ export function CollectionsPanel({ ctx }: { ctx: BankCtx }) {
                 <Badge color={l.defaulted ? "red" : "amber"}>{l.defaulted ? "Po terminie" : l.status}</Badge>
               </div>
               <div className="text-xs text-slate-500">
-                {l.months} mies. · {l.ratePercent}% · pozostało {fmtCur(l.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total, 0), l.currency)}
+                {l.months} mies. · {l.ratePercent}%{l.installments && (" · pozostało " + fmtCur(l.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total, 0), l.currency))}
               </div>
               <Input
                 placeholder="Uzasadnienie"
