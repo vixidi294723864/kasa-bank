@@ -331,6 +331,16 @@ export function DashboardPanel({ ctx }: { ctx: BankCtx }) {
   return (
     <>
       <SectionTitle sub={`Stan na ${fmtDateTime(d.asOf)} (czas banku). Wyraźne rozróżnienie aktywów, zobowiązań, przepływów i wyniku.`}>Dashboard finansowy banku</SectionTitle>
+      <div className="no-print mb-3 flex gap-2">
+        <Btn variant="secondary" size="sm" onClick={() => {
+          const payload = { asOf: d.asOf, metrics: Object.fromEntries(items.map(([l, v]) => [l, v])) };
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = `dashboard-${d.asOf}.json`; a.click();
+          URL.revokeObjectURL(url);
+        }}>Eksportuj podsumowanie (JSON)</Btn>
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {items.map(([label, value, def]) => (
           <Card key={String(label)} className="p-4">
