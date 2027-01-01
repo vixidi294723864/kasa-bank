@@ -50,10 +50,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Niedozwolona ścieżka." }, { status: 400 });
   }
 
-  // Publiczne tylko to, co potrzebne do ekranu logowania.
-  const publicRead = method === "GET" && /^\/rest\/v1\/stores(\?.*)?$/.test(path);
+  // Publiczne tylko to, co potrzebne do ekranu logowania (bez PIN-ów i kodów kart).
+  const safeStaffSelect = "id,store_id,name,role,created_at";
+  function isSafeStaffQuery(p: string): boolean {
+    try {
+      const u = new URL(p, "http://x");
+      const sel = u.searchParams.get("select");
+      if (sel !== safeStaffSelect) return false;
+      const store = u.searchParams.get("store_id");
+      if (!store || !/^eq\.[A-Za-z0-9_:-]{1,100}$/.test(store)) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const publicStores = method === "GET" && /^\/rest\/v1\/stores(\?.*)?$/.test(path);
+  const publicStaff = method === "GET" && /^\/rest\/v1\/staff(\?.*)?$/.test(path) && isSafeStaffQuery(path);
   const publicRpc = method === "POST" && /^\/rest\/v1\/rpc\/(kasa_pin_login|kasa_pin_bootstrap)(\?.*)?$/.test(path);
-  const isPublic = publicRead || publicRpc;
+  const isPublic = publicStores || publicStaff || publicRpc;
 
   // Kazdy inny odczyt, zapis i RPC wymaga aktywnej sesji PIN.
   if (!isPublic) {

@@ -50,19 +50,31 @@ export function PinLogin({
   const selected = staff.find((s) => s.id === selectedId) ?? null;
 
   const submit = useCallback(
-    (value: string) => {
+    async (value: string) => {
       if (!selected) return;
-      if (selected.pinHash === hashSecret(value)) {
-        setError("");
-        onSuccess(selected);
-      } else {
-        setError("Nieprawidłowy PIN. Spróbuj jeszcze raz.");
+      try {
+        const res = await fetch("/api/kasa-auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-bank-request": "1" },
+          body: JSON.stringify({ action: "login", staff: selected.id, store: store.id, pin: value }),
+        });
+        if (res.ok) {
+          setError("");
+          onSuccess(selected);
+        } else {
+          setError("Nieprawidłowy PIN. Spróbuj jeszcze raz.");
+          setShake(true);
+          setTimeout(() => setShake(false), 450);
+          setPin("");
+        }
+      } catch {
+        setError("Nie udało się zalogować. Spróbuj ponownie.");
         setShake(true);
         setTimeout(() => setShake(false), 450);
         setPin("");
       }
     },
-    [selected, onSuccess],
+    [selected, store.id, onSuccess],
   );
 
   const press = useCallback(

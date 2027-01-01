@@ -62,7 +62,7 @@ const staffFromRow = (r: Row): Staff => ({
   storeId: r.store_id,
   name: r.name,
   role: r.role,
-  pinHash: r.pin_hash,
+  pinHash: r.pin_hash ?? "",
   createdAt: r.created_at,
   cardCode: r.card_code ? String(r.card_code) : null,
 });
@@ -500,6 +500,10 @@ export class SupabaseBackend implements Backend {
 
   async listStaff(storeId: string): Promise<Staff[]> {
     const res = await client().from("staff").select("*").eq("store_id", storeId).order("created_at", { ascending: true });
+    return (check(res, "staff") ?? []).map(staffFromRow);
+  }
+  async listStaffPublic(storeId: string): Promise<Staff[]> {
+    const res = await client().from("staff").select("id,store_id,name,role,created_at").eq("store_id", storeId).order("created_at", { ascending: true });
     return (check(res, "staff") ?? []).map(staffFromRow);
   }
   async saveStaff(staff: Staff): Promise<void> {

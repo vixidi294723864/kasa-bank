@@ -43,7 +43,7 @@ function LegacyKasaPage() {
 
   const loadAll = useCallback(async (b: Backend, store: Store): Promise<Bundle> => {
     const [staffList, categories, products, discounts, promotions, customers, coupons, receipts, refunds] = await Promise.all([
-      b.listStaff(store.id),
+      b.listStaffPublic(store.id),
       b.listCategories(store.id),
       b.listProducts(store.id),
       b.listDiscounts(store.id),

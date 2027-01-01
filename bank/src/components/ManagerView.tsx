@@ -11,7 +11,7 @@ import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, fmtCur, parsePln } from "@/lib/format";
 import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel, BankCashPanel, CollectionsPanel } from "./UpdatePanels";
 
-type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo" | "gotowka" | "windykacja";
+type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo" | "gotowka" | "windykacja" | "pracownicy" | "oszczednosci";
 
 export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -88,6 +88,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
     { id: "saldo", label: "Saldo firmy" },
     { id: "gotowka", label: "Gotówka banku" },
     { id: "windykacja", label: "Windykacja" },
+    { id: "pracownicy", label: "Pracownicy banku" },
+    { id: "oszczednosci", label: "Oszczędności" },
   ];
 
   return (
@@ -695,6 +697,147 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
       {sub === "saldo" ? <CompanyBalancePanel ctx={ctx} /> : null}
       {sub === "gotowka" ? <BankCashPanel ctx={ctx} /> : null}
       {sub === "windykacja" ? <CollectionsPanel ctx={ctx} /> : null}
+      {sub === "pracownicy" ? (
+        <>
+          <Card className="p-5 space-y-3">
+            <SectionTitle>Nowy pracownik banku</SectionTitle>
+            <Form
+              ctx={ctx}
+              label="Dodaj pracownika"
+              action={(s, n, get) =>
+                command("createBankEmployee", {
+                  name: get("name"),
+                  role: get("role") === "manager" ? "manager" : "teller",
+                  pin: get("pin"),
+                })
+              }
+            >
+              <Entry label="Imię i nazwisko" name="name" />
+              <Field label="Rola">
+                <Select name="role">
+                  <option value="teller">Pracownik</option>
+                  <option value="manager">Menedżer</option>
+                </Select>
+              </Field>
+              <Pin />
+            </Form>
+          </Card>
+          <Card className="overflow-hidden">
+            <SectionTitle sub="Lista pracowników banku i ich kont osobistych.">Pracownicy banku</SectionTitle>
+            <ul className="divide-y divide-slate-100">
+              {state.staff.map((s) => {
+                const acc = state.accounts.find((a) => a.id === s.accountId);
+                return (
+                  <li key={s.id} className="px-4 py-3 text-sm">
+                    <div className="font-bold">{s.name} · {s.role === "manager" ? "menedżer" : "pracownik"}</div>
+                    <div className="text-xs text-slate-500">PIN: {s.pin} · konto: {acc?.number ?? "—"} · saldo: {fmtCur(acc?.balance ?? 0, acc?.currency ?? "PLN")}</div>
+                  </li>
+                );
+              })}
+              {state.staff.length === 0 ? <li className="px-4 py-3 text-sm text-slate-500">Brak pracowników banku.</li> : null}
+            </ul>
+          </Card>
+        </>
+      ) : null}
+      {sub === "oszczednosci" ? (
+        <>
+          <SectionTitle sub="Wnioski o konto oszczędnościowe i otwarte konta.">Oszczędności</SectionTitle>
+          <div className="space-y-4">
+            {(state.savingsRequests ?? []).filter((r) => r.status === "pending").map((r) => {
+              const c = state.clients.find((x) => x.id === r.clientId);
+              const had = state.accounts.filter((a) => a.ownerId === r.clientId && a.kind === "savings");
+              return (
+                <Card key={r.id} className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-base font-extrabold text-slate-900">{c?.name ?? "—"} · wniosek o konto oszczędnościowe</div>
+                      <div className="text-xs text-slate-500">Złożony {fmtDate(r.createdAt)}</div>
+                      <div className="mt-1 text-xs text-slate-600">
+                        {had.length ? `Historia: miał konto oszczędnościowe (${had.length})` : "Historia: brak wcześniejszego konta oszczędnościowego"}
+                      </div>
+                    </div>
+                    <Badge color="amber">Oczekuje</Badge>
+                  </div>
+                  <div className="mt-3 grid gap-3 lg:grid-cols-[1fr_2fr_auto]">
+                    <Field label="Oprocentowanie miesięczne (%)">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step=".01"
+                        value={savingsRates[r.id] ?? 0}
+                        onChange={(e) => setSavingsRates({ ...savingsRates, [r.id]: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="Uzasadnienie (wymagane przy odrzuceniu)">
+                      <Input
+                        value={savingsReasons[r.id] ?? ""}
+                        onChange={(e) => setSavingsReasons((x) => ({ ...x, [r.id]: e.target.value }))}
+                        placeholder="np. brak historii"
+                        maxLength={200}
+                      />
+                    </Field>
+                    <div className="flex items-end gap-2">
+                      <Btn
+                        disabled={busy}
+                        onClick={() =>
+                          void run((s, now) =>
+                            command("decideSavingsRequest", {
+                              managerId: actor.id,
+                              requestId: r.id,
+                              approve: true,
+                              ratePercent: Number(savingsRates[r.id] ?? 0),
+                              reason: savingsReasons[r.id] ?? "",
+                            }),
+                          )
+                        }
+                      >
+                        Zatwierdź
+                      </Btn>
+                      <Btn
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void run((s, now) =>
+                            command("decideSavingsRequest", {
+                              managerId: actor.id,
+                              requestId: r.id,
+                              approve: false,
+                              reason: savingsReasons[r.id] ?? "",
+                            }),
+                          )
+                        }
+                      >
+                        Odrzuć
+                      </Btn>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+            {(state.savingsRequests ?? []).filter((r) => r.status === "pending").length === 0 ? (
+              <Card className="p-5 text-sm text-slate-500">Brak wniosków o konto oszczędnościowe.</Card>
+            ) : null}
+          </div>
+          <SectionTitle>Otwarte konta oszczędnościowe</SectionTitle>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {state.accounts.filter((a) => a.kind === "savings" && a.status === "active").map((a) => {
+                const c = state.clients.find((x) => x.id === a.ownerId);
+                return (
+                  <li key={a.id} className="px-4 py-3 text-sm">
+                    <div className="font-bold">{c?.name ?? "—"} · {a.number}</div>
+                    <div className="text-xs text-slate-500">Saldo: {fmtCur(a.balance, a.currency)} · oprocentowanie: {a.savingsRatePercent ?? 0}% miesięcznie</div>
+                  </li>
+                );
+              })}
+              {state.accounts.filter((a) => a.kind === "savings" && a.status === "active").length === 0 ? (
+                <li className="px-4 py-3 text-sm text-slate-500">Brak otwartych kont oszczędnościowych.</li>
+              ) : null}
+            </ul>
+          </Card>
+        </>
+      ) : null}
       {sub === "podatki" ? (
         <>
           <SectionTitle sub="Podatki sklepu: VAT liczony z paragonów kasy (23% wliczone w cenę) oraz PIT i ZUS z kasy. Zapłata idzie z konta firmowego sklepu.">

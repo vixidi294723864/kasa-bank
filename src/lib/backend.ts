@@ -46,6 +46,7 @@ export interface Backend {
 
   // Pracownicy
   listStaff(storeId: string): Promise<Staff[]>;
+  listStaffPublic(storeId: string): Promise<Staff[]>;
   saveStaff(staff: Staff): Promise<void>;
   saveStaffBatch?(staff: Staff[]): Promise<void>;
   deleteStaff(id: string): Promise<void>;

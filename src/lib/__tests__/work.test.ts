@@ -137,6 +137,9 @@ function fakeBackend(seed: { receipts?: Receipt[]; refunds?: Refund[]; coupons?:
     async listStaff(storeId: string) {
       return ALL_STAFF.filter((s) => s.storeId === storeId);
     },
+    async listStaffPublic(storeId: string) {
+      return ALL_STAFF.filter((s) => s.storeId === storeId).map((s) => ({ ...s, pinHash: "", cardCode: null }));
+    },
     async listPayRates(storeId: string) {
       return [...payRates.values()].filter((r) => r.storeId === storeId);
     },

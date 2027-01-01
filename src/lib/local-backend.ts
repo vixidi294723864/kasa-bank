@@ -171,6 +171,9 @@ export class LocalBackend implements Backend {
   listStaff(storeId: string) {
     return byStore<Staff>("staff", storeId);
   }
+  listStaffPublic(storeId: string) {
+    return byStore<Staff>("staff", storeId).then((rows) => rows.map((s) => ({ ...s, pinHash: "", cardCode: null })));
+  }
   async saveStaff(staff: Staff) {
     await put("staff", staff);
   }
