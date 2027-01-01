@@ -311,19 +311,31 @@ export function OfferPanel({ ctx }: { ctx: BankCtx }) {
 /* ---------- UP-16 Dashboard ---------- */
 export function DashboardPanel({ ctx }: { ctx: BankCtx }) {
   const d = bankDashboard(ctx.state, ctx.now);
-  const items = [
-    ["Klienci", d.clients], ["Rachunki", d.accounts], ["Gotówka sejf", d.cash.vault], ["Gotówka oddział", d.cash.branch], ["Gotówka ATM", d.cash.atm],
-    ["Saldo sklepu", d.storeBalance], ["Saldo banku (operacyjne)", d.bankOperatingBalance], ["Lokaty", d.depositsValue], ["Kredyty", d.loansValue],
-    ["Zaległe raty", d.overdueValue], ["Prowizje kartowe", d.cardFeeIncome], ["Sprzedaże kart", d.cardSalesCount], ["Otwarte zgłoszenia", d.ticketsOpen], ["Otwarte reklamacje", d.complaintsOpen],
+  const items: [string, number, string][] = [
+    ["Klienci", d.clients, "Liczba klientów zarejestrowanych w banku."],
+    ["Rachunki", d.accounts, "Liczba aktywnych rachunków (osobistych, firmowych, oszczędnościowych)."],
+    ["Gotówka sejf", d.cash.vault, "Fizyczna gotówka w sejfie (PLN, symulacja)."],
+    ["Gotówka oddział", d.cash.branch, "Fizyczna gotówka w kasie oddziału (PLN, symulacja)."],
+    ["Gotówka ATM", d.cash.atm, "Fizyczna gotówka w bankomatach (PLN, symulacja)."],
+    ["Saldo sklepu", d.storeBalance, "Saldo konta firmowego sklepu (zobowiązanie banku)."],
+    ["Saldo banku (operacyjne)", d.bankOperatingBalance, "Saldo rachunku operacyjnego banku (aktywa banku)."],
+    ["Lokaty", d.depositsValue, "Kapitał aktywnych lokat klientów."],
+    ["Kredyty", d.loansValue, "Pozostały kapitał zatwierdzonych kredytów (aktywa banku)."],
+    ["Zaległe raty", d.overdueValue, "Suma kwot zaległych rat kredytowych."],
+    ["Prowizje kartowe", d.cardFeeIncome, "Prowizje netto z transakcji kartowych (po korektach zwrotów)."],
+    ["Sprzedaże kart", d.cardSalesCount, "Liczba zaksięgowanych sprzedaży kartowych."],
+    ["Otwarte zgłoszenia", d.ticketsOpen, "Zgłoszenia obsługi w statusie innym niż rozwiązany/anulowany."],
+    ["Otwarte reklamacje", d.complaintsOpen, "Reklamacje w toku (przed decyzją)."],
   ];
   return (
     <>
-      <SectionTitle sub={`Stan na ${fmtDateTime(d.asOf)} (czas banku).`}>Dashboard finansowy banku</SectionTitle>
+      <SectionTitle sub={`Stan na ${fmtDateTime(d.asOf)} (czas banku). Wyraźne rozróżnienie aktywów, zobowiązań, przepływów i wyniku.`}>Dashboard finansowy banku</SectionTitle>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {items.map(([label, value]) => (
+        {items.map(([label, value, def]) => (
           <Card key={String(label)} className="p-4">
             <div className="text-xs font-semibold text-slate-500">{label}</div>
             <div className="text-xl font-extrabold text-slate-900 tabular-nums">{fmtPln(Number(value))}</div>
+            <div className="mt-1 text-[11px] text-slate-400">{def}</div>
           </Card>
         ))}
       </div>
@@ -351,7 +363,9 @@ export function StatementPanel({ ctx }: { ctx: BankCtx }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [stmt, setStmt] = useState<ReturnType<typeof accountStatement> | null>(null);
+  const [selectedTx, setSelectedTx] = useState<string>("");
   const acc = ctx.state.accounts.find((a) => a.id === accountId);
+  const tx = stmt?.entries.find((e) => e.id === selectedTx) ?? null;
   return (
     <>
       <SectionTitle sub="Wyciąg z wybranego rachunku za zakres dat. Drukuj przez przeglądarkę (A4). Oznaczenie: Symulacja edukacyjna — dokument niefinansowy.">
@@ -367,21 +381,59 @@ export function StatementPanel({ ctx }: { ctx: BankCtx }) {
           <Field label="Od (RRRR-MM-DD)"><Input value={from} disabled={ctx.busy} onChange={(e) => setFrom(e.target.value)} /></Field>
           <Field label="Do (RRRR-MM-DD)"><Input value={to} disabled={ctx.busy} onChange={(e) => setTo(e.target.value)} /></Field>
         </div>
-        <Btn disabled={ctx.busy || !from || !to} onClick={() => { try { setStmt(accountStatement(ctx.state, { accountId, from, to })); } catch (e) { alert((e as Error).message); } }}>Pokaż wyciąg</Btn>
+        <Btn disabled={ctx.busy || !from || !to} onClick={() => { try { setStmt(accountStatement(ctx.state, { accountId, from, to })); setSelectedTx(""); } catch (e) { alert((e as Error).message); } }}>Pokaż wyciąg</Btn>
         {stmt ? (
-          <div className="print-area space-y-2 text-sm">
-            <div className="font-bold">Rachunek: {acc?.name} · {acc?.number}</div>
-            <div className="text-xs text-slate-500">Waluta: {stmt.currency} · saldo otwarcia: {fmtPln(stmt.opening)} · zamknięcia: {fmtPln(stmt.closing)} · wpływy: {fmtPln(stmt.inflow)} · wydatki: {fmtPln(stmt.outflow)}</div>
+          <div className="print-area space-y-3 text-sm">
+            <div className="text-center">
+              <div className="text-lg font-extrabold">Wyciąg z rachunku</div>
+              <div className="text-xs text-slate-500">BankSawrk — symulacja edukacyjna</div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div><span className="font-semibold">Rachunek:</span> {acc?.name} · {acc?.number}</div>
+              <div><span className="font-semibold">Waluta:</span> {stmt.currency}</div>
+              <div><span className="font-semibold">Okres:</span> {from} – {to}</div>
+              <div><span className="font-semibold">Saldo otwarcia:</span> {fmtPln(stmt.opening)}</div>
+              <div><span className="font-semibold">Wpływy:</span> {fmtPln(stmt.inflow)}</div>
+              <div><span className="font-semibold">Wydatki:</span> {fmtPln(stmt.outflow)}</div>
+              <div className="col-span-2"><span className="font-semibold">Saldo zamknięcia:</span> {fmtPln(stmt.closing)}</div>
+            </div>
             <div className="text-xs italic text-slate-500">Symulacja edukacyjna — dokument niefinansowy</div>
             <table className="w-full text-left text-xs">
-              <thead><tr><th>Data</th><th>Typ</th><th>Tytuł</th><th className="text-right">Kwota</th></tr></thead>
+              <thead><tr><th className="border-b px-1 py-1">Data</th><th className="border-b px-1 py-1">Typ</th><th className="border-b px-1 py-1">Tytuł</th><th className="border-b px-1 py-1 text-right">Kwota</th><th className="border-b px-1 py-1">ID</th></tr></thead>
               <tbody>
                 {stmt.entries.map((e) => (
-                  <tr key={e.id} className="border-t border-slate-100"><td>{fmtDateTime(e.createdAt)}</td><td>{e.type}</td><td>{e.title}</td><td className="text-right tabular-nums">{fmtPln(e.amount)}</td></tr>
+                  <tr key={e.id} className="border-t border-slate-100">
+                    <td className="px-1 py-1">{fmtDateTime(e.createdAt)}</td>
+                    <td className="px-1 py-1">{e.type}</td>
+                    <td className="px-1 py-1">{e.title}</td>
+                    <td className="px-1 py-1 text-right tabular-nums">{fmtPln(e.amount)}</td>
+                    <td className="px-1 py-1 font-mono text-[10px]">{e.id}</td>
+                  </tr>
                 ))}
               </tbody>
             </table>
-            <Btn variant="secondary" onClick={() => window.print()}>Drukuj / PDF</Btn>
+            <div className="no-print flex flex-wrap items-center gap-2">
+              <Btn variant="secondary" onClick={() => window.print()}>Drukuj / PDF (A4)</Btn>
+              <Select value={selectedTx} onChange={(e) => setSelectedTx(e.target.value)}>
+                <option value="">Wybierz transakcję → potwierdzenie</option>
+                {stmt.entries.map((e) => <option key={e.id} value={e.id}>{e.id} · {fmtPln(e.amount)}</option>)}
+              </Select>
+            </div>
+            {tx ? (
+              <div className="print-area mt-3 rounded-xl border border-slate-200 p-4 text-xs">
+                <div className="text-center text-sm font-extrabold">Potwierdzenie transakcji</div>
+                <div className="mt-2 grid grid-cols-2 gap-1">
+                  <div><span className="font-semibold">ID:</span> {tx.id}</div>
+                  <div><span className="font-semibold">Status:</span> zaksięgowana</div>
+                  <div><span className="font-semibold">Data:</span> {fmtDateTime(tx.createdAt)}</div>
+                  <div><span className="font-semibold">Kwota:</span> {fmtPln(tx.amount)} {stmt.currency}</div>
+                  <div><span className="font-semibold">Typ:</span> {tx.type}</div>
+                  <div><span className="font-semibold">Tytuł:</span> {tx.title}</div>
+                </div>
+                <div className="mt-2 text-xs italic text-slate-500">Symulacja edukacyjna — dokument niefinansowy</div>
+                <div className="no-print mt-2"><Btn size="sm" variant="secondary" onClick={() => window.print()}>Drukuj potwierdzenie</Btn></div>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </Card>
@@ -392,18 +444,23 @@ export function StatementPanel({ ctx }: { ctx: BankCtx }) {
 /* ---------- UP-04 Analiza wydatków ---------- */
 export function SpendPanel({ ctx }: { ctx: BankCtx }) {
   const [month, setMonth] = useState(ctx.now.toISOString().slice(0, 7));
+  const [compareMonth, setCompareMonth] = useState("");
   const [currency, setCurrency] = useState("PLN");
   const [categoryTx, setCategoryTx] = useState("");
   const [newCat, setNewCat] = useState("zakupy");
+  const [budgetAmount, setBudgetAmount] = useState("");
+  const [budgetCategory, setBudgetCategory] = useState("zakupy");
   const client = ctx.actor.type === "client" ? ctx.state.clients.find((c) => c.id === ctx.actor.id) : undefined;
   const analysis = client ? spendAnalysis(ctx.state, { clientId: client.id, month, currency }) : null;
+  const compare = client && compareMonth ? spendAnalysis(ctx.state, { clientId: client.id, month: compareMonth, currency }) : null;
   const max = analysis ? Math.max(1, ...Object.values(analysis.byCategory)) : 1;
   return (
     <>
       <SectionTitle sub="Wydatki wg kategorii, budżet i zmiana kategorii własnych transakcji (metadane, bez zmiany księgowania).">Analiza wydatków</SectionTitle>
       <Card className="space-y-3 p-5">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Miesiąc (RRRR-MM)"><Input value={month} disabled={ctx.busy} onChange={(e) => setMonth(e.target.value)} /></Field>
+          <Field label="Porównaj z (RRRR-MM)"><Input value={compareMonth} disabled={ctx.busy} onChange={(e) => setCompareMonth(e.target.value)} placeholder="opcjonalnie" /></Field>
           <Field label="Waluta"><Select value={currency} disabled={ctx.busy} onChange={(e) => setCurrency(e.target.value)}><option>PLN</option><option>EUR</option><option>USD</option><option>GBP</option></Select></Field>
         </div>
         {analysis ? (
@@ -420,10 +477,20 @@ export function SpendPanel({ ctx }: { ctx: BankCtx }) {
             {analysis.budgets.length > 0 ? (
               <div className="mt-3 space-y-1 text-xs">
                 {analysis.budgets.map((b) => (
-                  <div key={b.category} className="flex justify-between"><span>{b.category}</span><span>{fmtPln(b.spent)} / {fmtPln(b.planned)}</span></div>
+                  <div key={b.category} className="flex justify-between"><span>{b.category}</span><span className={b.spent > b.planned ? "font-bold text-red-700" : ""}>{fmtPln(b.spent)} / {fmtPln(b.planned)}{b.spent > b.planned ? " · przekroczono" : ""}</span></div>
                 ))}
               </div>
             ) : null}
+            {compare ? (
+              <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs">
+                <div className="font-bold">Porównanie z {compareMonth}: wydatki {fmtPln(compare.totalOut)} (bieżący miesiąc {fmtPln(analysis.totalOut)})</div>
+              </div>
+            ) : null}
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              <Field label="Budżet — kategoria"><Select value={budgetCategory} disabled={ctx.busy} onChange={(e) => setBudgetCategory(e.target.value)}>{["zakupy","transport","rachunki","rozrywka","przelewy","inne"].map((c)=><option key={c}>{c}</option>)}</Select></Field>
+              <Field label="Kwota budżetu (zł)"><Input value={budgetAmount} disabled={ctx.busy} onChange={(e) => setBudgetAmount(e.target.value)} placeholder="np. 500,00" /></Field>
+              <div className="flex items-end"><Btn disabled={ctx.busy || !client} onClick={() => { const a = parsePln(budgetAmount); if (a === null) return; void ctx.run(() => command("setBudget", { clientId: ctx.actor.id, category: budgetCategory, currency, amount: a })); setBudgetAmount(""); }}>Zapisz budżet</Btn></div>
+            </div>
             <div className="grid gap-2 sm:grid-cols-3">
               <Field label="ID transakcji"><Input value={categoryTx} disabled={ctx.busy} onChange={(e) => setCategoryTx(e.target.value)} /></Field>
               <Field label="Nowa kategoria"><Select value={newCat} disabled={ctx.busy} onChange={(e) => setNewCat(e.target.value)}>{["zakupy","transport","rachunki","rozrywka","przelewy","inne"].map((c)=><option key={c}>{c}</option>)}</Select></Field>
@@ -628,12 +695,12 @@ export function AtmPanel({ ctx }: { ctx: BankCtx }) {
     <>
       <SectionTitle sub="Wirtualny bankomat: karta + PIN, wypłata/wpłata w PLN, stan gotówki urządzenia.">Bankomat</SectionTitle>
       <Card className="space-y-3 p-5">
-        <Field label="Numer karty"><Input value={cardNumber} disabled={ctx.busy} onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, ""))} /></Field>
-        <Field label="PIN"><Input value={pin} disabled={ctx.busy} type="password" onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} /></Field>
-        <Field label="Kwota (zł)"><Input value={amount} disabled={ctx.busy} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <div className="flex gap-2">
-          <Btn disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmWithdraw", { cardNumber, pin, amount: amt }))}>Wypłać</Btn>
-          <Btn variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmDeposit", { cardNumber, pin, amount: amt }))}>Wpłać</Btn>
+        <Field label="Numer karty"><Input value={cardNumber} disabled={ctx.busy} onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, ""))} className="text-lg" inputMode="numeric" /></Field>
+        <Field label="PIN"><Input value={pin} disabled={ctx.busy} type="password" onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} className="text-lg tracking-widest" inputMode="numeric" /></Field>
+        <Field label="Kwota (zł)"><Input value={amount} disabled={ctx.busy} onChange={(e) => setAmount(e.target.value)} className="text-lg" inputMode="decimal" /></Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Btn size="lg" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmWithdraw", { cardNumber, pin, amount: amt }))}>Wypłać</Btn>
+          <Btn size="lg" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmDeposit", { cardNumber, pin, amount: amt }))}>Wpłać</Btn>
         </div>
         <div className="text-xs text-slate-500">Gotówka w bankomacie: {fmtPln((ctx.state.cashPoints ?? []).find((p) => p.id === "cash_atm")?.balance ?? 0)}</div>
       </Card>
@@ -646,7 +713,11 @@ export function ShiftsPanel({ ctx }: { ctx: BankCtx }) {
   const [opening, setOpening] = useState("0");
   const [counted, setCounted] = useState("0");
   const [shiftId, setShiftId] = useState("");
+  const [moveFrom, setMoveFrom] = useState("cash_branch");
+  const [moveTo, setMoveTo] = useState("cash_vault");
+  const [moveAmount, setMoveAmount] = useState("");
   const mine = (ctx.state.tellerShifts ?? []).filter((s) => ctx.actor.role === "manager" || s.tellerId === ctx.actor.id);
+  const points = ctx.state.cashPoints ?? [];
   return (
     <>
       <SectionTitle sub="Otwarcie/zamknięcie zmiany kasjera, różnica i zatwierdzenie.">Zmiany kasjerskie</SectionTitle>
@@ -676,6 +747,17 @@ export function ShiftsPanel({ ctx }: { ctx: BankCtx }) {
           </ul>
         )}
       </Card>
+      {ctx.actor.role === "manager" ? (
+        <Card className="space-y-3 p-5">
+          <div className="font-bold">Przeniesienie gotówki (sejf/oddział/bankomat)</div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Z"><Select value={moveFrom} disabled={ctx.busy} onChange={(e) => setMoveFrom(e.target.value)}>{points.map((p) => <option key={p.id} value={p.id}>{p.name} · {fmtPln(p.balance)}</option>)}</Select></Field>
+            <Field label="Do"><Select value={moveTo} disabled={ctx.busy} onChange={(e) => setMoveTo(e.target.value)}>{points.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
+            <Field label="Kwota (zł)"><Input value={moveAmount} disabled={ctx.busy} onChange={(e) => setMoveAmount(e.target.value)} /></Field>
+          </div>
+          <Btn disabled={ctx.busy} onClick={() => { const a = parsePln(moveAmount); if (a === null) return; void ctx.run(() => command("moveBankCash", { fromId: moveFrom, toId: moveTo, amount: a })); setMoveAmount(""); }}>Przenieś</Btn>
+        </Card>
+      ) : null}
     </>
   );
 }
@@ -727,17 +809,38 @@ export function TicketsPanel({ ctx }: { ctx: BankCtx }) {
 
 /* ---------- UP-15 Audyt ---------- */
 export function AuditPanel({ ctx }: { ctx: BankCtx }) {
-  const list = ctx.state.auditLog ?? [];
+  const [actorFilter, setActorFilter] = useState("");
+  const [actionFilter, setActionFilter] = useState("");
+  const [resultFilter, setResultFilter] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const list = (ctx.state.auditLog ?? []).filter((e) => {
+    if (actorFilter && !e.actorId.includes(actorFilter) && !e.actorRole.includes(actorFilter)) return false;
+    if (actionFilter && !e.action.toLowerCase().includes(actionFilter.toLowerCase())) return false;
+    if (resultFilter && e.result !== resultFilter) return false;
+    if (from && e.at < from) return false;
+    if (to && e.at > to + "T23:59:59") return false;
+    return true;
+  });
   return (
     <>
-      <SectionTitle sub="Dopisywany dziennik działań (tylko menedżer).">Audyt</SectionTitle>
+      <SectionTitle sub="Dopisywany dziennik działań (tylko menedżer). Filtry: data, aktor, typ, wynik.">Audyt</SectionTitle>
+      <Card className="space-y-3 p-4">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <Field label="Od (data)"><Input value={from} disabled={ctx.busy} onChange={(e) => setFrom(e.target.value)} placeholder="RRRR-MM-DD" /></Field>
+          <Field label="Do (data)"><Input value={to} disabled={ctx.busy} onChange={(e) => setTo(e.target.value)} placeholder="RRRR-MM-DD" /></Field>
+          <Field label="Aktor"><Input value={actorFilter} disabled={ctx.busy} onChange={(e) => setActorFilter(e.target.value)} placeholder="id/rola" /></Field>
+          <Field label="Typ akcji"><Input value={actionFilter} disabled={ctx.busy} onChange={(e) => setActionFilter(e.target.value)} placeholder="np. transfer" /></Field>
+          <Field label="Wynik"><Select value={resultFilter} disabled={ctx.busy} onChange={(e) => setResultFilter(e.target.value)}><option value="">wszystkie</option><option value="ok">ok</option><option value="rejected">rejected</option><option value="error">error</option></Select></Field>
+        </div>
+      </Card>
       <Card className="overflow-hidden">
         {list.length === 0 ? <div className="p-4 text-sm text-slate-500">Brak wpisów.</div> : (
           <ul className="divide-y divide-slate-100 text-xs">
-            {list.slice(0, 100).map((a) => (
+            {list.slice(0, 500).map((a) => (
               <li key={a.id} className="px-3 py-2">
                 <div className="font-bold">{fmtDateTime(a.at)} · {a.actorRole} {a.actorId} · {a.action} · {a.result}</div>
-                <div className="text-slate-500">cel: {a.target} {a.reason ? `· powód: ${a.reason}` : ""}</div>
+                <div className="text-slate-500">cel: {a.target} {a.reason ? `· powód: ${a.reason}` : ""} {a.ref ? `· ref: ${a.ref}` : ""}</div>
               </li>
             ))}
           </ul>

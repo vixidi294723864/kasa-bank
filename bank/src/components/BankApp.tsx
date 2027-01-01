@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Landmark, LogOut, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
+import { Bell, Landmark, LogOut, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
 import { Alert, Badge, Btn, Card, Field, Input, cx } from "./ui";
 import { ClientView } from "./ClientView";
 import { TellerView } from "./TellerView";
@@ -28,6 +28,7 @@ export function BankApp() {
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [real, setReal] = useState(() => new Date());
   const [loadError, setLoadError] = useState("");
+  const [notifOpen, setNotifOpen] = useState(false);
   const pending = useRef(false);
   const refresh = useCallback(async (_spinner: boolean) => {
     if (pending.current) return;
@@ -146,6 +147,74 @@ export function BankApp() {
             >
               <RefreshCw className={cx("h-4 w-4", loading && "animate-spin")} />
             </button>
+            {data.actor.type === "client" ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                  title="Powiadomienia"
+                  aria-label="Powiadomienia"
+                >
+                  <Bell className="h-4 w-4" />
+                  {(() => {
+                    const unread = (data.state.notifications ?? []).filter((n) => n.clientId === data.actor.id && !n.read).length;
+                    if (unread <= 0) return null;
+                    return (
+                      <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    );
+                  })()}
+                </button>
+                {notifOpen ? (
+                  <div className="absolute right-0 top-11 z-40 w-80 max-h-96 overflow-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-lg">
+                    {(() => {
+                      const list = (data.state.notifications ?? []).filter((n) => n.clientId === data.actor.id).slice(0, 20);
+                      const unread = list.filter((n) => !n.read).length;
+                      return (
+                        <>
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-sm font-extrabold text-slate-900">Powiadomienia {unread > 0 ? `· ${unread} nowych` : ""}</span>
+                            <button
+                              type="button"
+                              disabled={unread === 0}
+                              onClick={() => void run(() => ({ name: "markAllNotificationsRead", input: {} } as any))}
+                              className="text-xs font-bold text-red-600 disabled:opacity-40"
+                            >
+                              Oznacz wszystkie
+                            </button>
+                          </div>
+                          {list.length === 0 ? (
+                            <div className="px-2 py-4 text-sm text-slate-500">Brak powiadomień.</div>
+                          ) : (
+                            <ul className="divide-y divide-slate-100">
+                              {list.map((n) => (
+                                <li key={n.id} className="flex items-start justify-between gap-2 px-2 py-2 text-sm">
+                                  <div>
+                                    <div className={cx("font-bold", !n.read && "text-red-700")}>{!n.read ? "Nowe · " : ""}{n.title}</div>
+                                    <div className="text-xs text-slate-500">{n.body}</div>
+                                  </div>
+                                  {!n.read ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void run(() => ({ name: "markNotificationRead", input: { id: n.id } } as any))}
+                                      className="shrink-0 text-xs font-bold text-red-600"
+                                    >
+                                      Przeczytane
+                                    </button>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <Btn
               size="sm"
               disabled={busy}

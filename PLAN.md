@@ -96,3 +96,16 @@ Zrobione na gałęzi (niewdrożone):
 - Typecheck i build banku oraz kasy przeszły; testy rdzenia 4/4.
 - Pozostało: pełne UI (panele) dla nowych funkcji, UP-03 PDF/druk, UP-04 wykresy, UP-05 skan QR, UP-11/13 ekrany, testy kodu dla nowych funkcji, wdrożenie po zgodzie.
 - Decyzje biznesowe otwarte: zwrot prowizji proporcjonalny (przyjęty domyślnie; do potwierdzenia przed włączeniem niezerowych prowizji), opłaty monthlyFee domyślnie 0, gotówka początkowa sejfu to symulacja.
+
+## Dopisek 2027-01-01 (3) — korekta UI i testów (gałąź iris/update-core)
+
+Zrobione (niewdrożone):
+- UP-06: dzwoneczek z licznikiem i badge 99+ w nagłówku (BankApp), rozwijana lista.
+- UP-15: filtry audytu (data, aktor, typ, wynik).
+- UP-16: definicje metryk w DashboardPanel + „Stan na”.
+- UP-03: układ wyciągu A4 (print) + potwierdzenie pojedynczej transakcji z ID i statusem.
+- UP-04: zapis budżetu i porównanie okresów.
+- UP-11: trasa /bankomat i dotykowe przyciski.
+- UP-13: przeniesienie gotówki w UI.
+- Testy: edge-cases.test.ts (9); łącznie 18/18. Typecheck i build banku PASS.
+- Checklist: docs/UP-CHECKLIST.md.

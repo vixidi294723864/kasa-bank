@@ -66,3 +66,18 @@ Nadal do zrobienia z listy priorytetowej: pełny import/eksport sklepu oraz wery
 ## Dodatkowy checkpoint 22:32 — bezpieczeństwo katalogu
 - Commit kodu `85f73bc828a468f01d9db0859c9a01ff030dbd6b`: `kasa_pin_catalog_write` po blokadzie sklepu odrzuca modyfikację cen, produktów, kategorii i rabatów przy oczekującej rezerwacji bankowej. HTTP 409 ma właściwy komunikat. Dodano regresję PGlite: oczekujące rozliczenie własnego sklepu blokuje zapis; oczekujące rozliczenie innego sklepu nie blokuje. Test `scripts/kasa-pin-test.mjs` przeszedł wraz z 15-tabelowym restore i pozostałymi rolami/limitami.
 - To mały zakończony fragment, nie pełne zarządzanie promocjami lub kuponami. Produkcja bez zmian; wszystkie wcześniejsze warunki przełączenia pozostają.
+
+## 2027-01-01 — korekta UI i testów (gałąź iris/update-core, w toku)
+
+Zrobione w tej rundzie (bez deploy):
+- UP-06: dzwoneczek z licznikiem nieprzeczytanych i badge 99+ w nagłówku banku (BankApp), rozwijana lista z oznaczaniem.
+- UP-15: filtry audytu (data, aktor, typ, wynik) w AuditPanel.
+- UP-16: definicje każdej metryki w DashboardPanel + „Stan na”.
+- UP-03: układ wyciągu pod A4 (print-area, sumy, paginacja CSS) + potwierdzenie pojedynczej transakcji z ID i statusem.
+- UP-04: formularz zapisu budżetu i porównanie okresów w SpendPanel.
+- UP-11: trasa /bankomat (bank/src/app/bankomat) i dotykowe przyciski w AtmPanel.
+- UP-13: przeniesienie gotówki sejf/oddział/bankomat w ShiftsPanel (menedżer).
+- Testy kodu: edge-cases.test.ts (9) — powiadomienia dedup, bankomat brak gotówki/saldo, zmiana kasjerska różnica, reklamacja sumy, przesunięcia własne, budżet, companyBalance.
+- Checklist: docs/UP-CHECKLIST.md.
+
+Status: typecheck i build banku PASS; testy 18/18. Kasa bez zmian. Wdrożenie wstrzymane.
