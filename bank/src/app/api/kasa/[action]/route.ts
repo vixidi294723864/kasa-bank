@@ -9,10 +9,14 @@ import {
   payKasaPayouts,
   payKasaTax,
   runAutomation,
+  settleKasaCash,
+  warsawDay,
+  warsawEndOfDay,
   type BankState,
   type CheckoutOrder,
   type TaxKind,
 } from "@/lib/bank";
+import { loadKasaCash } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,7 +79,7 @@ async function withState(
   }
 }
 
-function pay(s: BankState, body: Record<string, unknown>, amount: number, now: Date) {
+function pay(s: BankState, body: Record<string, unknown>, amount: number, now: Date, receiptId?: string) {
   const method = body.method === "code" ? "code" : "card";
   const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Zakup w sklepie";
   if (method === "code") {
@@ -97,6 +101,7 @@ function pay(s: BankState, body: Record<string, unknown>, amount: number, now: D
       pin: typeof body.pin === "string" ? body.pin : undefined,
       amount,
       title,
+      receiptId,
     },
     now,
   );
@@ -143,7 +148,8 @@ async function checkout(id: string, body: Record<string, unknown>) {
           code: body.code,
           pin: body.pin,
           title: "Zakup w sklepie " + id,
-        }, amount, bankNow(draft));
+          receiptId: id,
+        }, amount, bankNow(draft), id);
         Object.assign(state, draft);
         status = "paid";
       } catch {
@@ -161,6 +167,53 @@ async function checkout(id: string, body: Record<string, unknown>) {
       : error instanceof PaymentLimit ? 429
       : error instanceof BankWriteConflict ? 409 : 503;
     return NextResponse.json({ ok: false, error: "Sprawdź stan zlecenia przed kolejną próbą." }, { status });
+  }
+}
+
+async function cashSettlement() {
+  try {
+    const storeId = process.env.BANK_STORE_ID;
+    if (!storeId) throw new Forbidden();
+    const snapshot = await loadBankState();
+    if (!snapshot) throw new Error();
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    const shops = state.accounts.filter((a) => a.ownerType === "store");
+    if (shops.length !== 1 || shops[0].ownerId !== storeId) throw new Forbidden();
+    await sync(state);
+    runAutomation(state);
+    const now = bankNow(state);
+    const cash = await loadKasaCash();
+    const ins = new Map<string, number>();
+    const outs = new Map<string, number>();
+    for (const r of cash.receipts) {
+      if (r.payment !== "cash" || r.storeId !== storeId) continue;
+      const day = warsawDay(new Date(r.createdAt));
+      ins.set(day, (ins.get(day) ?? 0) + r.total);
+    }
+    for (const r of cash.refunds) {
+      if (r.method !== "cash" || r.storeId !== storeId) continue;
+      const day = warsawDay(new Date(r.createdAt));
+      outs.set(day, (outs.get(day) ?? 0) + r.amount);
+    }
+    const days = [...new Set([...ins.keys(), ...outs.keys()])]
+      .filter((d) => warsawEndOfDay(d).getTime() <= now.getTime())
+      .sort();
+    let created = 0;
+    for (const day of days) {
+      const before = state.cashSettlements?.length ?? 0;
+      settleKasaCash(state, { storeId, day, cashIn: ins.get(day) ?? 0, refunds: outs.get(day) ?? 0 }, now);
+      if ((state.cashSettlements?.length ?? 0) > before) created += 1;
+    }
+    if (created > 0) await saveBankState(state, snapshot.updated_at);
+    return NextResponse.json(
+      { ok: true, created, settlements: (state.cashSettlements ?? []).filter((s) => s.storeId === storeId).slice(0, 60) },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return NextResponse.json({ ok: false, error: "Nie udało się rozliczyć gotówki kasy." }, {
+      status: error instanceof Forbidden ? 403 : error instanceof BankWriteConflict ? 409 : 503,
+    });
   }
 }
 
@@ -225,6 +278,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ action: str
     return NextResponse.json({ ok: true, service: "banksawrk", time: new Date().toISOString() });
   }
   if (!keyOk(req)) return noKey();
+  if (action === "cash-settlement") {
+    const snapshot = await loadBankState();
+    const list = snapshot?.data.cashSettlements ?? [];
+    const storeId = process.env.BANK_STORE_ID;
+    return NextResponse.json({ ok: true, settlements: list.filter((s) => s.storeId === storeId) }, { headers: { "Cache-Control": "no-store" } });
+  }
   if (action === "payouts") {
     return withState((s) => ({ orders: s.payoutOrders ?? [] }));
   }
@@ -254,6 +313,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
     return NextResponse.json({ ok: false, error: "Brak identyfikatora operacji." }, { status: 400 });
   if (action === "checkout") return checkout(operation.id.toLowerCase(), body);
   if (action === "payout-batch") return payoutBatch(operation.id.toLowerCase(), body);
+  if (action === "cash-settlement") return cashSettlement();
   if (action === "pay") {
     const amount = Math.round(Number(body.amount));
     return withState((s, now) => pay(s, body, amount, now), operation);

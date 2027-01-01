@@ -1,7 +1,9 @@
 import "server-only";
 import type {Backend} from "./backend";
 import type {Promotion,Coupon} from "./types";
+import {randomUUID} from "node:crypto";
 import {rpc} from "./kasa-pin-server";
+import {kasaBankEndpoint} from "./kasa-bank-server";
 import {runAutomationForStore} from "./automation-run";
 import {productFromRow,categoryFromRow,customerFromRow,couponFromRow,promotionFromRow,couponToRow,promotionToRow} from "./supabase-backend";
 
@@ -36,5 +38,18 @@ export async function runPrivateAutomation(now=new Date()){
     });
     if(ok)changed++;else conflicts++;
   }
-  return {checked:ids.length,changed,conflicts};
+  let cash = "skipped";
+  try {
+    const {url,key} = kasaBankEndpoint("cash-settlement");
+    const response = await fetch(url, {
+      method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
+      headers: {"Content-Type":"application/json","x-bank-key":key,"idempotency-key":randomUUID()},
+      body: "{}",
+    });
+    const result = await response.json().catch(() => null);
+    cash = response.ok && result?.ok ? `ok:${result.created ?? 0}` : "error";
+  } catch {
+    cash = "unavailable";
+  }
+  return {checked:ids.length,changed,conflicts,cash};
 }

@@ -166,6 +166,12 @@ export function view(s: State, a: Actor) {
     taxes: manager ? s.taxes : [],
     salaries: manager ? s.salaries : [],
     payoutOrders: manager ? s.payoutOrders : [],
+    tariffs: s.tariffs ?? [],
+    offers: s.offers ?? [],
+    exchanges: client ? (s.exchanges ?? []).filter((x) => x.clientId === a.id) : [],
+    cardSales: manager ? (s.cardSales ?? []) : [],
+    cardReports: manager ? (s.cardReports ?? []) : [],
+    cashSettlements: manager ? (s.cashSettlements ?? []) : [],
   };
   return { actor: { type: a.type, id: a.id, name: a.name, role: a.role }, state };
 }
@@ -243,6 +249,11 @@ export async function execute(s: State, a: Actor, c: Command) {
         );
       return secureCodePayment(s, c.input, n);
     }
+    case "openCurrencyAccount":
+      return bank.openCurrencyAccount(s, { currency: String(c.input.currency ?? "") as bank.Currency, clientId: a.id }, n).message;
+    case "exchangeCurrency":
+      requireAccess(owns(c.input.fromAccountId) && owns(c.input.toAccountId));
+      return bank.exchangeCurrency(s, { ...c.input, clientId: a.id }, n).message;
     case "openDeposit":
       requireAccess(owns(c.input.accountId));
       return bank.openDeposit(s, { ...c.input, clientId: a.id }, n);
@@ -356,6 +367,12 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.payTax(s, c.input, n);
     case "syncTaxes":
       return bank.syncTaxes(s, await loadKasaReceipts(), n);
+    case "saveTariff":
+      return bank.saveTariff(s, c.input, a.id, n);
+    case "saveOffer":
+      return bank.saveOffer(s, c.input, a.id, n);
+    case "withdrawOffer":
+      return bank.withdrawOffer(s, c.input, n);
     case "setClockSpeed":
       bank.setClockSpeed(s, c.input);
       return "Zmieniono tempo zegara.";

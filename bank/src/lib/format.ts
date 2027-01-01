@@ -9,6 +9,17 @@ export function fmtPln(grosze: number): string {
   return `${sign}${zlStr},${gr} zł`;
 }
 
+export function fmtCur(grosze: number, currency?: string): string {
+  if (!currency || currency === "PLN") return fmtPln(grosze);
+  const v = Math.round(Number(grosze) || 0);
+  const sign = v < 0 ? "−" : "";
+  const abs = Math.abs(v);
+  const zl = Math.floor(abs / 100);
+  const gr = String(abs % 100).padStart(2, "0");
+  const zlStr = String(zl).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `${sign}${zlStr},${gr} ${currency}`;
+}
+
 export function parsePln(text: string): number | null {
   const s = String(text ?? "").trim().replace(/\s/g, "").replace(",", ".");
   if (!s || !/^\d+(\.\d{0,2})?$/.test(s)) return null;

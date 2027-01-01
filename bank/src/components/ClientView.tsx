@@ -7,9 +7,10 @@ import { Cards, Orders, Invoices, Entry, Form, money } from "./Operations";
 import { TxRow } from "./parts";
 import type { BankCtx } from "./ctx";
 import { DEPOSIT_RATES, LOAN_LABEL, depositInterest } from "@/lib/bank";
-import { fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { fmtCur, fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { CurrencyPanel } from "./UpdatePanels";
 
-type Sub = "faktury" | "konta" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia";
+type Sub = "faktury" | "konta" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia";
 
 export function ClientView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -40,6 +41,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
   const subs: { id: Sub; label: string }[] = [
     { id: "konta", label: "Konta i karty" },
+    { id: "kantor", label: "Kantor i waluty" },
     { id: "przelewy", label: "Przelewy" },
     { id: "kod", label: "Płatność kodem" },
     { id: "lokaty", label: "Lokaty" },
@@ -55,13 +57,14 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
         <Select value={ctx.activeAccountId} disabled={busy} onChange={(e) => ctx.setActiveAccountId(e.target.value)}>
           {ctx.accounts.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name} · …{a.number.slice(-4)} · {fmtPln(a.balance)}
+              {a.name} · …{a.number.slice(-4)} · {fmtCur(a.balance, a.currency)}
             </option>
           ))}
         </Select>
       </Field>
       {accounts[0].status === "blocked" && <Alert tone="error">Rachunek zablokowany</Alert>}
       {sub === "faktury" && <Invoices ctx={ctx} />}
+      {sub === "kantor" && <CurrencyPanel ctx={ctx} />}
       <div className="no-print flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
         {subs.map((s) => (
           <button
@@ -89,11 +92,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-base font-extrabold text-slate-900">{a.name}</div>
                   <Badge color={a.kind === "business" ? "red" : "blue"}>
-                    {a.kind === "business" ? "Firmowe" : a.kind === "savings" ? "Oszczędnościowe" : "Osobiste"}
-                  </Badge>
+                  {a.kind === "business" ? "Firmowe" : a.kind === "savings" ? "Oszczędnościowe" : "Osobiste"}
+                  {a.currency && a.currency !== "PLN" ? ` · ${a.currency}` : ""}
+                </Badge>
                 </div>
                 <div className="mt-1 font-mono text-sm text-slate-600">{groupNumber(a.number)}</div>
-                <div className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">{fmtPln(a.balance)}</div>
+                <div className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">{fmtCur(a.balance, a.currency)}</div>
                 <div className="mt-1 text-xs text-slate-500">
                   Saldo · limit dzienny {a.dailyLimit ? fmtPln(a.dailyLimit) : "bez limitu"}{" "}
                   {a.parentId && " · subkonto"}

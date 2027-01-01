@@ -31,6 +31,11 @@ type Operation =
   | "setClockSpeed"
   | "advanceClock";
 type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & {
+  openCurrencyAccount: { currency: string };
+  exchangeCurrency: bank.ExchangeInput;
+  saveTariff: bank.TariffInput;
+  saveOffer: bank.OfferInput;
+  withdrawOffer: { id: string };
   syncTaxes: object;
   rotateStaffPin: { staffId: string; pin: string };
   rotateCardPin: { cardId: string; pin: string };

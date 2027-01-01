@@ -9,8 +9,9 @@ import { Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } fr
 import type { BankCtx } from "./ctx";
 import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, parsePln } from "@/lib/format";
+import { OfferPanel, TariffPanel } from "./UpdatePanels";
 
-type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki";
+type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki" | "taryfy" | "oferta";
 
 export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -69,6 +70,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
     { id: "decyzje", label: `Decyzje kredytowe${pending.length > 0 ? ` (${pending.length})` : ""}` },
     { id: "wyplaty", label: "Wynagrodzenia pracowników banku" },
     { id: "podatki", label: "Podatki" },
+    { id: "taryfy", label: "Taryfy i raporty" },
+    { id: "oferta", label: "Oferta produktów" },
   ];
 
   return (
@@ -90,6 +93,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
       </div>
 
       {sub === "teller" && <TellerView ctx={ctx} />}
+      {sub === "taryfy" && <TariffPanel ctx={ctx} />}
+      {sub === "oferta" && <OfferPanel ctx={ctx} />}
       {sub === "admin" && <Administration ctx={ctx} />}
       {sub === "clock" && <Clock ctx={ctx} />}
       {sub === "statystyki" ? (

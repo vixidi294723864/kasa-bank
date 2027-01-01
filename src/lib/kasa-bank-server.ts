@@ -2,7 +2,7 @@ import "server-only";
 
 export class KasaBankUnavailable extends Error {}
 
-export function kasaBankEndpoint(action: "checkout" | "payout-batch") {
+export function kasaBankEndpoint(action: "checkout" | "payout-batch" | "cash-settlement") {
   const key = process.env.BANK_API_KEY ?? "";
   let url: URL;
   try {
