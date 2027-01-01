@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { command } from "@/lib/command";
-import { activeTariff, fxQuote, fxTable, accountStatement, spendAnalysis, saveRecipient, updateRecipient, deleteRecipient, toggleRecipientFavorite, qrPayload, parseQrPayload, setCardControls, atmWithdraw, atmDeposit, openTellerShift, closeTellerShift, createServiceTicket, assignServiceTicket, updateServiceTicket, submitComplaint, assignComplaint, recommendComplaint, decideComplaint, markNotificationRead, markAllNotificationsRead, bankDashboard, companyBalance, type Currency, type Recipient } from "@/lib/bank";
+import { activeTariff, fxQuote, fxTable, accountStatement, spendAnalysis, saveRecipient, updateRecipient, deleteRecipient, toggleRecipientFavorite, qrPayload, parseQrPayload, setCardControls, atmWithdraw, atmDeposit, openTellerShift, closeTellerShift, createServiceTicket, assignServiceTicket, updateServiceTicket, submitComplaint, assignComplaint, recommendComplaint, decideComplaint, markNotificationRead, markAllNotificationsRead, bankDashboard, companyBalance, audit, type Currency, type Recipient } from "@/lib/bank";
 import { Badge, Btn, Card, Field, Input, SectionTitle, Select, cx } from "./ui";
 import { fmtCur, fmtDate, fmtDateTime, fmtPln, parsePln } from "@/lib/format";
 import type { BankCtx } from "./ctx";
@@ -310,6 +310,7 @@ export function OfferPanel({ ctx }: { ctx: BankCtx }) {
 
 /* ---------- UP-16 Dashboard ---------- */
 export function DashboardPanel({ ctx }: { ctx: BankCtx }) {
+  useEffect(() => { audit(ctx.state, { actorId: ctx.actor.id, actorRole: ctx.actor.role, action: "report_access", target: "dashboard", result: "ok" }); }, [ctx.state, ctx.actor.id, ctx.actor.role]);
   const d = bankDashboard(ctx.state, ctx.now);
   const items: [string, number, string][] = [
     ["Klienci", d.clients, "Liczba klientów zarejestrowanych w banku."],
@@ -359,6 +360,7 @@ export function CompanyBalancePanel({ ctx }: { ctx: BankCtx }) {
 
 /* ---------- UP-03 Wyciąg ---------- */
 export function StatementPanel({ ctx }: { ctx: BankCtx }) {
+  useEffect(() => { audit(ctx.state, { actorId: ctx.actor.id, actorRole: ctx.actor.role, action: "report_access", target: "statement", result: "ok" }); }, [ctx.state, ctx.actor.id, ctx.actor.role]);
   const [accountId, setAccountId] = useState(ctx.activeAccountId);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -941,6 +943,7 @@ export function TicketsPanel({ ctx }: { ctx: BankCtx }) {
 }
 /* ---------- UP-15 Audyt ---------- */
 export function AuditPanel({ ctx }: { ctx: BankCtx }) {
+  useEffect(() => { audit(ctx.state, { actorId: ctx.actor.id, actorRole: ctx.actor.role, action: "report_access", target: "audit", result: "ok" }); }, [ctx.state, ctx.actor.id, ctx.actor.role]);
   const [actorFilter, setActorFilter] = useState("");
   const [actionFilter, setActionFilter] = useState("");
   const [resultFilter, setResultFilter] = useState("");

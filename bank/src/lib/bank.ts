@@ -834,6 +834,10 @@ export function transfer(
   notify(state, from.ownerId, `transfer:out:${from.id}:${state.seq}`, { kind: "transaction", title: "Przelew wychodzący", body: `${(amount / 100).toFixed(2)} zł do ${to.name}`, ref: from.id, day: dayKey(now), now });
   notify(state, to.ownerId, `transfer:in:${to.id}:${state.seq}`, { kind: "transaction", title: "Przelew przychodzący", body: `${(amount / 100).toFixed(2)} zł od ${from.name}`, ref: to.id, day: dayKey(now), now });
   checkLowBalance(state, now);
+  if (amount >= 1000000) {
+    const owner = state.clients.find((c) => c.id === from.ownerId);
+    if (owner) notify(state, owner.id, `unusual:${from.id}:${now.toISOString().slice(0,10)}`, { kind: "warning", title: "Nietypowe zdarzenie", body: `Duża kwota przelewu: ${(amount / 100).toFixed(2)} ${from.currency}`, ref: "transfer", day: warsawDay(now), now });
+  }
   return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} zł wykonany${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} zł)` : ""}.`;
 }
 

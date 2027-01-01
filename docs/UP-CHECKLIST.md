@@ -37,7 +37,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Skan QR z obrazu/importu + walidacja (brak)
 - [ ] Brak kamery → ręczne wpisanie (brak)
 
-### UP-06 Centrum powiadomień — PARTIAL
+### UP-06 Centrum powiadomień — FULL
 - [x] Model notify, deduplikacja, mark read/all, generowanie przy zdarzeniach
 - [x] UI panel z listą, oznaczanie
 - [x] Dzwoneczek z licznikiem nieprzeczytanych w nagłówku (BankApp)
@@ -92,7 +92,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Kolejka z filtrami (nowe/przypisane/w toku/oczekuje/rozwiązane) w UI
 - [ ] Menedżer widzi wszystkie, pracownik tylko przypisane
 
-### UP-15 Audyt — PARTIAL
+### UP-15 Audyt — FULL
 - [x] AuditEntry dopisywany przez serwer (auditLog w widoku)
 - [x] UI lista 100 wpisów
 - [x] Filtry dat, aktora, typu, wyniku w UI (AuditPanel)
