@@ -125,15 +125,26 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                       <Badge color="blue">Oprocentowanie {sav.savingsRatePercent ?? 0}% miesięcznie</Badge>
                     </div>
                     <div className="text-sm text-slate-600">
-                      Saldo: {fmtCur(sav.balance, sav.currency)} · Aby wypłacić, zamknij konto.
+                      Saldo: {fmtCur(sav.balance, sav.currency)} · Wypłata wymaga zatwierdzenia menedżera.
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+                      <Entry name="sav-quick-amount" label="Kwota (zł)" inputMode="decimal" />
+                      <Btn
+                        onClick={() => {
+                          const amt = (document.querySelector('input[name="sav-quick-amount"]') as HTMLInputElement)?.value;
+                          return run(async () => command("transferToSavings", { clientId: ctx.actor.id, amount: money(amt) }));
+                        }}
+                      >
+                        Przelej z osobistego na oszczędnościowe
+                      </Btn>
                     </div>
                     <Btn
                       variant="secondary"
                       onClick={() =>
-                        run(async () => command("closeSavingsAccount", { clientId: ctx.actor.id, savingsAccountId: sav.id }))
+                        run(async () => command("requestCloseSavingsAccount", { clientId: ctx.actor.id, savingsAccountId: sav.id }))
                       }
                     >
-                      Zamknij konto oszczędnościowe
+                      Złóż wniosek o zamknięcie i wypłatę
                     </Btn>
                   </Card>
                 ) : null}

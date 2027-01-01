@@ -636,6 +636,19 @@ export interface SavingsRequest {
   savingsAccountId?: string;
 }
 
+export interface SavingsCloseRequest {
+  id: string;
+  clientId: string;
+  savingsAccountId: string;
+  amount: number;
+  status: "pending" | "approved" | "rejected";
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string;
+  decidedAt: string | null;
+  rejectReason: string;
+}
+
 export interface BankState {
   version: number;
   admin: BankAdmin;
@@ -648,6 +661,7 @@ export interface BankState {
   deposits: Deposit[];
   loans: Loan[];
   savingsRequests: SavingsRequest[];
+  savingsCloseRequests: SavingsCloseRequest[];
   taxes: TaxBill[];
   salaries: SalaryOrder[];
   kasaLinks: KasaLink[];
@@ -1655,6 +1669,95 @@ export function closeSavingsAccount(
   acc.status = "closed";
   acc.savingsRatePercent = 0;
   return `Konto oszczędnościowe zamknięte. Na konto osobiste wróciło ${(amount / 100).toFixed(2)} zł.`;
+}
+
+export function requestCloseSavingsAccount(
+  state: BankState,
+  input: { clientId: string; savingsAccountId: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = state.accounts.find((a) => a.id === input.savingsAccountId && a.ownerId === client.id && a.kind === "savings");
+  if (!acc || acc.status !== "active") throw new Error("Nie znaleziono aktywnego konta oszczędnościowego.");
+  if ((state.savingsCloseRequests ?? []).some((r) => r.savingsAccountId === acc.id && r.status === "pending"))
+    throw new Error("Wniosek o zamknięcie tego konta już oczekuje na decyzję.");
+  applySavingsInterest(state, now);
+  const req: SavingsCloseRequest = {
+    id: nid(state, "scr"),
+    clientId: client.id,
+    savingsAccountId: acc.id,
+    amount: acc.balance,
+    status: "pending",
+    createdBy: client.id,
+    createdAt: now.toISOString(),
+    decidedBy: "",
+    decidedAt: null,
+    rejectReason: "",
+  };
+  (state.savingsCloseRequests ??= []).unshift(req);
+  return `Wniosek o zamknięcie konta oszczędnościowego i wypłatę ${(acc.balance / 100).toFixed(2)} zł wysłany do menedżera.`;
+}
+
+export function decideSavingsCloseRequest(
+  state: BankState,
+  input: { managerId: string; requestId: string; approve: boolean; reason?: string },
+  now: Date = new Date(),
+): string {
+  const req = (state.savingsCloseRequests ?? []).find((r) => r.id === input.requestId);
+  if (!req || req.status !== "pending") throw new Error("Nie znaleziono oczekującego wniosku.");
+  const manager = state.staff.find((s) => s.id === input.managerId) ?? state.clients.find((c) => c.id === input.managerId);
+  if (!manager) throw new Error("Nie znaleziono menedżera.");
+  const acc = state.accounts.find((a) => a.id === req.savingsAccountId && a.kind === "savings");
+  if (!acc) throw new Error("Nie znaleziono konta oszczędnościowego.");
+  const client = state.clients.find((c) => c.id === req.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  if (!input.approve) {
+    req.status = "rejected";
+    req.decidedBy = input.managerId;
+    req.decidedAt = now.toISOString();
+    req.rejectReason = String(input.reason ?? "").trim().slice(0, 200);
+    return "Wniosek o zamknięcie konta oszczędnościowego odrzucony.";
+  }
+  applySavingsInterest(state, now);
+  const amount = acc.balance;
+  let target = state.accounts.find((a) => a.ownerId === client.id && a.kind === "personal" && a.status === "active");
+  if (!target) throw new Error("Brak aktywnego konta osobistego do zwrotu środków.");
+  if (amount > 0) {
+    acc.balance = 0;
+    target.balance += amount;
+    addTx(state, { accountId: acc.id, type: "transfer_out", amount: -amount, title: "Zamknięcie konta oszczędnościowego", counterparty: `${target.name} · ${target.number}`, createdAt: now.toISOString() });
+    addTx(state, { accountId: target.id, type: "transfer_in", amount, title: "Zwrot z konta oszczędnościowego", counterparty: `${acc.name} · ${acc.number}`, createdAt: now.toISOString() });
+  }
+  acc.status = "closed";
+  acc.savingsRatePercent = 0;
+  req.status = "approved";
+  req.amount = amount;
+  req.decidedBy = input.managerId;
+  req.decidedAt = now.toISOString();
+  req.rejectReason = String(input.reason ?? "").trim().slice(0, 200);
+  return `Konto oszczędnościowe zamknięte. Na konto osobiste wróciło ${(amount / 100).toFixed(2)} zł.`;
+}
+
+export function transferToSavings(
+  state: BankState,
+  input: { clientId: string; amount: number },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const personal = state.accounts.find((a) => a.ownerId === client.id && a.kind === "personal" && a.status === "active");
+  if (!personal) throw new Error("Brak aktywnego konta osobistego.");
+  const savings = state.accounts.find((a) => a.ownerId === client.id && a.kind === "savings" && a.status === "active");
+  if (!savings) throw new Error("Brak aktywnego konta oszczędnościowego.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
+  if (personal.balance < amount) throw new Error(`Brak środków na koncie osobistym (jest ${(personal.balance / 100).toFixed(2)} zł).`);
+  personal.balance -= amount;
+  savings.balance += amount;
+  addTx(state, { accountId: personal.id, type: "transfer_out", amount: -amount, title: "Wpłata na konto oszczędnościowe", counterparty: `${savings.name} · ${savings.number}`, createdAt: now.toISOString() });
+  addTx(state, { accountId: savings.id, type: "transfer_in", amount, title: "Wpłata z konta osobistego", counterparty: `${personal.name} · ${personal.number}`, createdAt: now.toISOString() });
+  return `Przelano ${(amount / 100).toFixed(2)} zł na konto oszczędnościowe.`;
 }
 
 /** Automatyczne pobranie rat, których termin już minął (lub mija dziś). */

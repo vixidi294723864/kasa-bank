@@ -17,6 +17,7 @@ export function buildInitialState(now: Date = new Date()): BankState {
     deposits: [],
     loans: [],
     savingsRequests: [],
+    savingsCloseRequests: [],
     taxes: [],
     salaries: [],
     kasaLinks: [],

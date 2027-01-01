@@ -836,6 +836,42 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
               ) : null}
             </ul>
           </Card>
+          <SectionTitle>Wnioski o zamknięcie i wypłatę</SectionTitle>
+          <div className="space-y-4">
+            {(state.savingsCloseRequests ?? []).filter((r) => r.status === "pending").map((r) => {
+              const c = state.clients.find((x) => x.id === r.clientId);
+              const acc = state.accounts.find((a) => a.id === r.savingsAccountId);
+              return (
+                <Card key={r.id} className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-base font-extrabold text-slate-900">{c?.name ?? "—"} · zamknięcie konta oszczędnościowego</div>
+                      <div className="text-xs text-slate-500">Złożony {fmtDate(r.createdAt)} · kwota {fmtCur(r.amount, acc?.currency ?? "PLN")}</div>
+                    </div>
+                    <Badge color="amber">Oczekuje</Badge>
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <Btn
+                      disabled={busy}
+                      onClick={() => void run((s, now) => command("decideSavingsCloseRequest", { managerId: ctx.actor.id, requestId: r.id, approve: true }))}
+                    >
+                      Zatwierdź
+                    </Btn>
+                    <Btn
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void run((s, now) => command("decideSavingsCloseRequest", { managerId: ctx.actor.id, requestId: r.id, approve: false, reason: savingsReasons[r.id] ?? "" }))}
+                    >
+                      Odrzuć
+                    </Btn>
+                  </div>
+                </Card>
+              );
+            })}
+            {(state.savingsCloseRequests ?? []).filter((r) => r.status === "pending").length === 0 ? (
+              <Card className="p-5 text-sm text-slate-500">Brak wniosków o zamknięcie.</Card>
+            ) : null}
+          </div>
         </>
       ) : null}
       {sub === "podatki" ? (
