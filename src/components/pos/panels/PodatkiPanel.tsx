@@ -18,6 +18,7 @@ interface TaxRow {
   note: string;
   paid: boolean;
   paidAt: string | null;
+  paidOverride?: boolean;
 }
 
 const KIND_LABEL: Record<Kind, string> = { VAT: "VAT", PIT: "PIT (zaliczka)", ZUS: "ZUS" };
@@ -36,7 +37,7 @@ function prevMonthKey(key: string, back: number): string {
 
 export function PodatkiPanel({ pos }: { pos: PosCtx }) {
   const { backend, store, toast } = pos;
-  const [receipts, setReceipts] = useState<{ total: number; createdAt: string }[]>([]);
+  const [receipts, setReceipts] = useState<{ total: number; createdAt: string; payment: string }[]>([]);
   const [bills, setBills] = useState<BankTaxBill[]>([]);
   const [storeBalance, setStoreBalance] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -50,7 +51,7 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
         backend.listReceipts(store.id),
         bankListTaxes().catch(() => ({ bills: [] as BankTaxBill[], storeBalance: 0 })),
       ]);
-      setReceipts(rcp.map((r) => ({ total: r.total, createdAt: r.createdAt })));
+      setReceipts(rcp.map((r) => ({ total: r.total, createdAt: r.createdAt, payment: String(r.payment ?? "cash") })));
       setBills(tax.bills);
       setStoreBalance(tax.storeBalance);
       setLoadError("");
@@ -80,17 +81,25 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
     const map: Record<string, TaxRow[]> = {};
     for (const m of months) {
       const list = receipts.filter((r) => String(r.createdAt).slice(0, 7) === m);
+      const cashList = list.filter((r) => r.payment === "cash");
+      const cardList = list.filter((r) => r.payment !== "cash");
       const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0);
+      const cashGross = cashList.reduce((s, r) => s + (Number(r.total) || 0), 0);
+      const cardGross = cardList.reduce((s, r) => s + (Number(r.total) || 0), 0);
       const vat = Math.round((gross * 23) / 123);
-      const pit = Math.round((gross - vat) * 0.12);
-      const base: { kind: Kind; amount: number; note: string }[] = [
+      const cashVat = Math.round((cashGross * 23) / 123);
+      const cardVat = Math.round((cardGross * 23) / 123);
+      const cashPit = Math.round((cashGross - cashVat) * 0.12);
+      const cardPit = Math.round((cardGross - cardVat) * 0.12);
+      const base: { kind: Kind; amount: number; note: string; paidOverride?: boolean }[] = [
         { kind: "VAT", amount: vat, note: `VAT 23% z ${list.length} paragonów kasy (sprzedaż ${fmtPln(gross)})` },
-        { kind: "PIT", amount: pit, note: `Zaliczka PIT 12% od sprzedaży netto (${fmtPln(Math.max(0, gross - vat))}) – kwota demo` },
+        { kind: "PIT", amount: cashPit, note: `PIT gotówka (pobrany przy rozliczeniu): ${fmtPln(cashPit)}` , paidOverride: true },
+        { kind: "PIT", amount: cardPit, note: `PIT karta/przelew (do zapłaty): ${fmtPln(cardPit)}` },
         { kind: "ZUS", amount: ZUS_DEMO, note: "Składki ZUS – stała kwota demo" },
       ];
       map[m] = base.map((b) => {
         const bill = bills.find((x) => x.kind === b.kind && x.period === m);
-        return { ...b, period: m, paid: bill?.status === "paid", paidAt: bill?.paidAt ?? null };
+        return { ...b, period: m, paid: b.paidOverride ? true : bill?.status === "paid", paidAt: bill?.paidAt ?? null };
       });
     }
     return map;

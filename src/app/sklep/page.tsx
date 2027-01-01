@@ -18,6 +18,7 @@ export default function StoreLoginPage() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [store, setStore] = useState<Store | null>(null);
   const [staff, setStaff] = useState<Staff[]>([]);
+  const [stores, setStores] = useState<Store[]>([]);
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -36,6 +37,11 @@ export default function StoreLoginPage() {
       const b = await getBackend();
       if (cancelled) return;
       setBackend(b);
+      try {
+        setStores(await b.listStores());
+      } catch {
+        setStores([]);
+      }
       const savedId = storeSession.get();
       if (savedId) {
         const s = await b.getStore(savedId);
@@ -118,14 +124,29 @@ export default function StoreLoginPage() {
                 </div>
               ) : (
                 <form onSubmit={submitLogin} className="flex flex-col gap-4">
-                  <Field label="Login sklepu">
-                    <Input
-                      value={login}
-                      onChange={(e) => setLogin(e.target.value)}
-                      placeholder="np. demo"
-                      autoCapitalize="none"
-                      autoComplete="username"
-                    />
+                  <Field label="Wybierz sklep">
+                    {stores.length > 0 ? (
+                      <select
+                        value={login}
+                        onChange={(e) => setLogin(e.target.value)}
+                        className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm"
+                      >
+                        <option value="">— wybierz sklep —</option>
+                        {stores.map((s) => (
+                          <option key={s.id} value={s.login}>
+                            {s.name} ({s.login})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <Input
+                        value={login}
+                        onChange={(e) => setLogin(e.target.value)}
+                        placeholder="np. demo"
+                        autoCapitalize="none"
+                        autoComplete="username"
+                      />
+                    )}
                   </Field>
                   <Field label="Hasło sklepu">
                     <Input

@@ -141,13 +141,13 @@ describe("rdzeń finansowy aktualizacji", () => {
     const r = settleKasaCash(s, { storeId: "store_demo", day: "2027-01-01", cashIn: 10000, refunds: 2000 }, after);
     expect(r.amount).toBe(8000);
     expect(r.status).toBe("settled");
-    expect(store.balance).toBe(8000);
+    expect(store.balance).toBe(7220);
     expect(s.txs[0].type).toBe("cash_settlement");
     const again = settleKasaCash(s, { storeId: "store_demo", day: "2027-01-01", cashIn: 10000, refunds: 2000 }, after);
     expect(again.id).toBe(r.id);
-    expect(store.balance).toBe(8000);
+    expect(store.balance).toBe(7220);
     const negative = settleKasaCash(s, { storeId: "store_demo", day: "2027-01-02", cashIn: 500, refunds: 1000 }, new Date("2027-01-03T01:00:00Z"));
     expect(negative.status).toBe("discrepancy");
-    expect(store.balance).toBe(8000);
+    expect(store.balance).toBe(7220);
   });
 });

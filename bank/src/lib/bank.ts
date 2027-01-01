@@ -3396,20 +3396,23 @@ export function settleKasaCash(
     note = "Konto firmowe sklepu jest nieaktywne. Wymaga uzgodnienia.";
   } else {
     const title = `Wpłata gotówkowa – rozliczenie kasy ${day}`;
-    store.balance += amount;
+    const vat = Math.round((amount * 23) / 123);
+    const incomeTax = Math.round((amount - vat) * 0.12);
+    const credited = Math.max(0, amount - incomeTax);
+    store.balance += credited;
     const vault = (state.cashPoints ?? []).find((p) => p.id === "cash_vault");
     if (vault) vault.balance += amount;
     const tx: Omit<Tx, "id" | "status"> = {
       accountId: store.id,
       type: "cash_settlement",
-      amount,
+      amount: credited,
       title,
       counterparty: "KasaSklep – rozliczenie gotówki",
       createdAt: at,
     };
     state.txs.unshift({ ...tx, id: nid(state, "tx"), status: "done" });
     txId = state.txs[0].id;
-    note = "Gotówka wpłacona na konto firmowe sklepu automatycznie o 23:59.";
+    note = `Gotówka wpłacona na konto firmowe sklepu o 23:59; podatek dochodowy ${ (incomeTax / 100).toFixed(2)} zł pobrany automatycznie.`;
   }
   const record: CashSettlement = {
     id,
