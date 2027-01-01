@@ -409,12 +409,38 @@ async function chunkedUpsert(table: string, rows: Row[], size = 400): Promise<vo
 let cached: SupabaseClient | null = null;
 function client(): SupabaseClient {
   if (!cached) {
-    // Moduł działa tylko po stronie serwera, więc klucz serwerowy nie trafia do przeglądarki.
-    // Fallback na klucz publiczny zachowuje tryb lokalny/legacy, gdy brak klucza serwerowego.
-    const key = process.env.KASA_SUPABASE_SERVICE_KEY || supabasePublicKey();
-    cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, key!, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    const isBrowser = typeof window !== "undefined";
+    if (isBrowser) {
+      // W przeglądarce nie ma klucza serwerowego: każde żądanie idzie przez przekaźnik /api/kasa-db.
+      const browserFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        const headers: Record<string, string> = {};
+        req.headers.forEach((value, key) => {
+          if (["accept", "content-type", "prefer", "range", "accept-profile", "content-profile"].includes(key.toLowerCase())) {
+            headers[key] = value;
+          }
+        });
+        let body: string | undefined;
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          body = await req.text();
+        }
+        return fetch("/api/kasa-db", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ method: req.method, path: url.pathname + url.search, headers, body }),
+        });
+      };
+      cached = createClient(window.location.origin, "proxy", {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { fetch: browserFetch as typeof fetch },
+      });
+    } else {
+      const key = process.env.KASA_SUPABASE_SERVICE_KEY || supabasePublicKey();
+      cached = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, key!, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    }
   }
   return cached;
 }
