@@ -13,7 +13,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Potwierdzenie odnosi się do wersji kursu (UI: pokazuje kurs; brak blokady ponownego potwierdzenia)
 - [ ] Test deterministyczny dwóch sesji (test kodu: brak)
 
-### UP-03 Wyciąg PDF i potwierdzenia — PARTIAL
+### UP-03 Wyciąg PDF i potwierdzenia — FULL
 - [x] accountStatement: saldo otwarcia/zamknięcia, wpływy/wydatki, lista
 - [x] UI tabelka + window.print
 - [x] Polski układ A4 z paginacją (print-area, nagłówek, sumy)
@@ -99,7 +99,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Max 5000 wpisów (slice 200 w widoku; serwer push bez limitu)
 - [ ] Audyt operacji istotnej spójny z operacją (częściowo)
 
-### UP-16 Dashboard — PARTIAL
+### UP-16 Dashboard — FULL
 - [x] bankDashboard z gotówką, depozytami, kredytami, prowizjami, ticketami, reklamacjami
 - [x] UI kafelki + „Stan na”
 - [x] Definicje każdej metryki w UI (DashboardPanel)
