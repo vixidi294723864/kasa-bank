@@ -56,7 +56,11 @@ async function shrinkImage(file: File): Promise<string> {
   }
 }
 
-export function ProductsPanel({ pos }: { pos: PosCtx }) {
+type ProductPanelContext = Pick<PosCtx,"store"|"products"|"setProducts"|"categories"|"setCategories"|"discounts"|"setDiscounts"|"toast"> & {
+  staff: Pick<PosCtx["staff"],"role">;
+  backend:Pick<PosCtx["backend"],"saveProduct"|"deleteProduct"|"saveCategory"|"saveCategories"|"deleteCategory"|"saveDiscount"|"deleteDiscount">;
+};
+export function ProductsPanel({ pos }: { pos: ProductPanelContext }) {
   const { backend, store, products, setProducts, categories, setCategories, discounts, setDiscounts, staff, toast } = pos;
   const isOwner = staff.role === "owner";
   const [sub, setSub] = useState<SubTab>("produkty");

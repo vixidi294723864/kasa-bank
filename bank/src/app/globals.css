@@ -49,4 +49,34 @@ textarea {
   body {
     background: #fff;
   }
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  .print-area table tr,
+  .print-area .rounded-xl {
+    page-break-inside: avoid;
+  }
+  .print-area table thead {
+    display: table-header-group;
+  }
+}
+
+main, header, form, label, .grid > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+main button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 2.5rem;
+  padding-block: .5rem;
+}
+main { padding-bottom: 10rem; }
+
+@media print {
+  body:has(.print-code) * { visibility: hidden; }
+  .print-code, .print-code * { visibility: visible !important; }
+  .print-code { position: fixed; top: 12mm; left: 12mm; }
 }

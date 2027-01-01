@@ -1,5 +1,10 @@
 "use client";
 
+import ProtectedSurface from "@/components/kasa-pin/ProtectedSurface";
+import {pinMode} from "@/components/kasa-pin/request";
+
+import { endOperatorSession } from "@/lib/bank-integration";
+
 // Strona kasy: brama sklepu (sesja), logowanie PIN-em i główny panel kasy.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -30,7 +35,7 @@ interface Bundle {
 
 const VALID_TABS: PosTab[] = ["sprzedaz", "historia", "zwroty", "produkty", "promocje", "auto", "kupony", "klienci", "pracownicy", "zmiana", "place", "wyplaty", "raporty", "karty", "podatki", "ustawienia"];
 
-export default function KasaPage() {
+function LegacyKasaPage() {
   const router = useRouter();
   const [backend, setBackend] = useState<Backend | null>(null);
   const [bundle, setBundle] = useState<Bundle | null>(null);
@@ -97,7 +102,17 @@ export default function KasaPage() {
     };
   }, [loadAll, router]);
 
-  const exitStore = () => {
+  const closeBankSession = async () => {
+    try {
+      await endOperatorSession();
+      return true;
+    } catch {
+      window.alert("Nie udało się wylogować operatora BankSawrk. Spróbuj ponownie.");
+      return false;
+    }
+  };
+  const exitStore = async () => {
+    if (!(await closeBankSession())) return;
     storeSession.clear();
     router.push("/sklep");
   };
@@ -190,7 +205,8 @@ export default function KasaPage() {
     <PosApp
       pos={pos}
       initialTab={initialTab}
-      onSwitchStaff={() => {
+      onSwitchStaff={async () => {
+        if (!(await closeBankSession())) return;
         staffSession.clear(bundle.store.id);
         setCurrentStaff(null);
         setPhase("pin");
@@ -198,4 +214,8 @@ export default function KasaPage() {
       onExitStore={exitStore}
     />
   );
+}
+
+export default function KasaPage() {
+  return pinMode ? <ProtectedSurface /> : <LegacyKasaPage />;
 }

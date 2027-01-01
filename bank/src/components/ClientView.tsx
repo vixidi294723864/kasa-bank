@@ -1,39 +1,30 @@
 "use client";
 
+import { command } from "@/lib/command";
 import { useState } from "react";
 import { Alert, Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
-import { CardView, TxRow } from "./parts";
+import { Cards, Orders, Invoices, Entry, Form, money } from "./Operations";
+import { TxRow } from "./parts";
 import type { BankCtx } from "./ctx";
-import {
-  DEPOSIT_RATES,
-  LOAN_LABEL,
-  closeDeposit,
-  depositInterest,
-  generateCode,
-  openDeposit,
-  payCode,
-  repayLoanEarly,
-  setCardActive,
-  transfer,
-  type Account,
-} from "@/lib/bank";
-import { fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { DEPOSIT_RATES, LOAN_LABEL, depositInterest } from "@/lib/bank";
+import { fmtCur, fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { CurrencyPanel, StatementPanel, SpendPanel, RecipientsPanel, NotificationsPanel, CardLimitsPanel, ComplaintsPanel } from "./UpdatePanels";
 
-type Sub = "konta" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia";
+type Sub = "faktury" | "konta" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia" | "wyciag" | "finanse" | "odbiorcy" | "powiadomienia" | "karty" | "reklamacje";
 
 export function ClientView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
   const [sub, setSub] = useState<Sub>("konta");
 
-  const accounts = state.accounts.filter((a) => a.ownerId === actor.id && a.ownerType === "client");
-  const accountIds = new Set(accounts.map((a) => a.id));
-  const cards = state.cards.filter((c) => c.clientId === actor.id);
-  const txs = state.txs.filter((t) => accountIds.has(t.accountId));
-  const deposits = state.deposits.filter((d) => d.clientId === actor.id);
-  const loans = state.loans.filter((l) => l.clientId === actor.id);
-  const codes = state.codes.filter((c) => c.clientId === actor.id);
-  const myPin = state.clients.find((c) => c.id === actor.id)?.pin ?? "";
-
+  const accounts = ctx.accounts.filter((a) => a.id === ctx.activeAccountId);
+  const txs = state.txs.filter((t) => t.accountId === ctx.activeAccountId);
+  const deposits = state.deposits.filter((d) => d.accountId === ctx.activeAccountId && d.clientId === actor.id);
+  const loans = state.loans.filter((l) => l.accountId === ctx.activeAccountId && l.clientId === actor.id);
+  const codes = state.codes
+    .filter((c) => c.accountId === ctx.activeAccountId && c.clientId === actor.id)
+    .map((c) =>
+      c.status === "active" && Date.parse(c.expiresAt) <= ctx.now.getTime() ? { ...c, status: "expired" } : c,
+    );
   const [transferFrom, setTransferFrom] = useState(accounts[0]?.id ?? "");
   const [toNumber, setToNumber] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
@@ -50,15 +41,36 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
   const subs: { id: Sub; label: string }[] = [
     { id: "konta", label: "Konta i karty" },
+    { id: "kantor", label: "Kantor i waluty" },
     { id: "przelewy", label: "Przelewy" },
     { id: "kod", label: "Płatność kodem" },
     { id: "lokaty", label: "Lokaty" },
     { id: "kredyty", label: "Kredyty" },
     { id: "historia", label: "Historia" },
+    { id: "wyciag", label: "Wyciąg" },
+    { id: "finanse", label: "Finanse" },
+    { id: "odbiorcy", label: "Odbiorcy" },
+    { id: "powiadomienia", label: "Powiadomienia" },
+    { id: "karty", label: "Limity kart" },
+    { id: "reklamacje", label: "Reklamacje" },
   ];
 
+  if (!accounts.length) return <Alert tone="info">Brak rachunków. Skontaktuj się z menedżerem banku.</Alert>;
+  if (accounts[0].kind === "business") subs.push({ id: "faktury", label: "Faktury" });
   return (
     <div className="space-y-4">
+      <Field label="Aktywny rachunek">
+        <Select value={ctx.activeAccountId} disabled={busy} onChange={(e) => ctx.setActiveAccountId(e.target.value)}>
+          {ctx.accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} · …{a.number.slice(-4)} · {fmtCur(a.balance, a.currency)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {accounts[0].status === "blocked" && <Alert tone="error">Rachunek zablokowany</Alert>}
+      {sub === "faktury" && <Invoices ctx={ctx} />}
+      {sub === "kantor" && <CurrencyPanel ctx={ctx} />}
       <div className="no-print flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
         {subs.map((s) => (
           <button
@@ -77,39 +89,40 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
       {sub === "konta" ? (
         <>
-          <SectionTitle sub="Konto osobiste albo firmowe. Numer konta, saldo i karty z kodem kreskowym.">Moje konta</SectionTitle>
+          <SectionTitle sub="Konto osobiste albo firmowe. Numer konta, saldo i karty z kodem kreskowym.">
+            Moje konta
+          </SectionTitle>
           <div className="grid gap-4 lg:grid-cols-2">
             {accounts.map((a) => (
               <Card key={a.id} className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-base font-extrabold text-slate-900">{a.name}</div>
-                  <Badge color={a.kind === "business" ? "red" : "blue"}>{a.kind === "business" ? "Firmowe" : "Osobiste"}</Badge>
+                  <Badge color={a.kind === "business" ? "red" : "blue"}>
+                  {a.kind === "business" ? "Firmowe" : a.kind === "savings" ? "Oszczędnościowe" : "Osobiste"}
+                  {a.currency && a.currency !== "PLN" ? ` · ${a.currency}` : ""}
+                </Badge>
                 </div>
                 <div className="mt-1 font-mono text-sm text-slate-600">{groupNumber(a.number)}</div>
-                <div className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">{fmtPln(a.balance)}</div>
-                <div className="mt-1 text-xs text-slate-500">Saldo dostępne</div>
+                <div className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">{fmtCur(a.balance, a.currency)}</div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Saldo · limit dzienny {a.dailyLimit ? fmtPln(a.dailyLimit) : "bez limitu"}{" "}
+                  {a.parentId && " · subkonto"}
+                </div>
               </Card>
             ))}
           </div>
-          <SectionTitle sub="Karta ma unikalny kod kreskowy (do wydruku), PIN 4 cyfry i limity. Kartę można zablokować.">Moje karty</SectionTitle>
-          <div className="grid gap-4 lg:grid-cols-2">
-            {cards.map((c) => (
-              <CardView
-                key={c.id}
-                card={c}
-                accountName={accounts.find((a) => a.id === c.accountId)?.name ?? ""}
-                busy={busy}
-                onToggle={() => void run((s) => setCardActive(s, { cardId: c.id, active: !c.active, actorId: actor.id }))}
-              />
-            ))}
-            {cards.length === 0 ? <Card className="p-5 text-sm text-slate-500">Brak kart.</Card> : null}
-          </div>
+          <SectionTitle sub="Karta ma unikalny kod kreskowy (do wydruku), PIN 4 cyfry i limity. Kartę można zablokować.">
+            Moje karty
+          </SectionTitle>
+          <Cards ctx={ctx} accountId={ctx.activeAccountId} />{" "}
         </>
       ) : null}
 
       {sub === "przelewy" ? (
         <>
-          <SectionTitle sub="Przelew natychmiastowy między kontami w banku: podaj numer konta odbiorcy, kwotę i tytuł.">Nowy przelew</SectionTitle>
+          <SectionTitle sub="Przelew natychmiastowy między kontami w banku: podaj numer konta odbiorcy, kwotę i tytuł.">
+            Nowy przelew
+          </SectionTitle>
           <Card className="p-5">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Z konta">
@@ -121,14 +134,29 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   ))}
                 </Select>
               </Field>
-              <Field label="Numer konta odbiorcy" hint="Np. konto sklepu: 12102000010000000000000505 albo innego klienta.">
-                <Input value={toNumber} onChange={(e) => setToNumber(e.target.value)} placeholder="26 cyfr" inputMode="numeric" />
+              <Field label="Numer konta odbiorcy" hint="Podaj 26 cyfr numeru rachunku.">
+                <Input
+                  value={toNumber}
+                  onChange={(e) => setToNumber(e.target.value)}
+                  placeholder="26 cyfr"
+                  inputMode="numeric"
+                />
               </Field>
               <Field label="Kwota (zł)">
-                <Input value={transferAmount} onChange={(e) => setTransferAmount(e.target.value)} placeholder="np. 150,00" inputMode="decimal" />
+                <Input
+                  value={transferAmount}
+                  onChange={(e) => setTransferAmount(e.target.value)}
+                  placeholder="np. 150,00"
+                  inputMode="decimal"
+                />
               </Field>
               <Field label="Tytuł przelewu">
-                <Input value={transferTitle} onChange={(e) => setTransferTitle(e.target.value)} placeholder="np. Zakupy" maxLength={80} />
+                <Input
+                  value={transferTitle}
+                  onChange={(e) => setTransferTitle(e.target.value)}
+                  placeholder="np. Zakupy"
+                  maxLength={80}
+                />
               </Field>
             </div>
             <div className="mt-4">
@@ -136,9 +164,17 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                 disabled={busy}
                 onClick={() => {
                   const amount = parsePln(transferAmount);
-                  if (amount === null) return void run(async () => { throw new Error("Podaj poprawną kwotę, np. 150,00."); });
-                  void run((s) => {
-                    const msg = transfer(s, { fromAccountId: transferFrom, toNumber, amount, title: transferTitle });
+                  if (amount === null)
+                    return void run(async () => {
+                      throw new Error("Podaj poprawną kwotę, np. 150,00.");
+                    });
+                  void run((s, now) => {
+                    const msg = command("transfer", {
+                      fromAccountId: transferFrom,
+                      toNumber,
+                      amount,
+                      title: transferTitle,
+                    });
                     setTransferAmount("");
                     setTransferTitle("");
                     return msg;
@@ -149,13 +185,21 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
               </Btn>
             </div>
           </Card>
-          <InfoNote>Przelew w banku jest natychmiastowy. Odbiorca widzi pieniądze od razu, a obie strony mają wpis w historii.</InfoNote>
+          <Orders ctx={ctx} />
+          <InfoNote>
+            Przelew w banku jest natychmiastowy. Odbiorca widzi pieniądze od razu, a obie strony mają wpis w historii.
+          </InfoNote>
           <Card className="overflow-hidden">
-            <div className="border-b border-slate-100 bg-slate-50/60 px-4 py-2.5 text-sm font-extrabold text-slate-700">Ostatnie przelewy</div>
+            <div className="border-b border-slate-100 bg-slate-50/60 px-4 py-2.5 text-sm font-extrabold text-slate-700">
+              Ostatnie przelewy
+            </div>
             <ul className="divide-y divide-slate-100">
-              {txs.filter((t) => t.type === "transfer_out" || t.type === "transfer_in").slice(0, 12).map((t) => (
-                <TxRow key={t.id} tx={t} />
-              ))}
+              {txs
+                .filter((t) => t.type === "transfer_out" || t.type === "transfer_in")
+                .slice(0, 12)
+                .map((t) => (
+                  <TxRow key={t.id} tx={t} />
+                ))}
             </ul>
           </Card>
         </>
@@ -163,7 +207,9 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
       {sub === "kod" ? (
         <>
-          <SectionTitle sub="Kod ala BLIK: 6 cyfr, ważny 10 minut, jednorazowy. Płatność potwierdzasz PIN-em klienta.">Płatność kodem</SectionTitle>
+          <SectionTitle sub="Kod ala BLIK: 6 cyfr, ważny 10 minut, jednorazowy. Płatność potwierdzasz PIN-em klienta.">
+            Płatność kodem
+          </SectionTitle>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card className="p-5">
               <div className="mb-3 text-sm font-extrabold text-slate-900">1. Wygeneruj kod</div>
@@ -178,7 +224,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   </Select>
                 </Field>
                 <Field label="Kwota płatności (zł)">
-                  <Input value={codeAmount} onChange={(e) => setCodeAmount(e.target.value)} placeholder="np. 25,00" inputMode="decimal" />
+                  <Input
+                    value={codeAmount}
+                    onChange={(e) => setCodeAmount(e.target.value)}
+                    placeholder="np. 25,00"
+                    inputMode="decimal"
+                  />
                 </Field>
               </div>
               <div className="mt-4">
@@ -186,11 +237,11 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   disabled={busy}
                   onClick={() => {
                     const amount = parsePln(codeAmount);
-                    void run((s) => {
+                    void run((s, now) => {
                       if (amount === null) throw new Error("Podaj poprawną kwotę, np. 25,00.");
-                      const c = generateCode(s, { clientId: actor.id, accountId: codeAccount, amount });
+                      const c = command("generateCode", { clientId: actor.id, accountId: codeAccount, amount });
                       setCodeAmount("");
-                      return `Kod ${c.code} gotowy. Ważny 10 minut.`;
+                      return c;
                     });
                   }}
                 >
@@ -199,7 +250,10 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
               </div>
               <div className="mt-4 space-y-2">
                 {codes.slice(0, 4).map((c) => (
-                  <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5">
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5"
+                  >
                     <div>
                       <div className="font-mono text-xl font-extrabold tracking-widest text-slate-900">{c.code}</div>
                       <div className="text-xs text-slate-500">
@@ -211,28 +265,43 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                     </Badge>
                   </div>
                 ))}
-                {codes.length === 0 ? <div className="text-sm text-slate-500">Brak kodów. Wygeneruj pierwszy.</div> : null}
+                {codes.length === 0 ? (
+                  <div className="text-sm text-slate-500">Brak kodów. Wygeneruj pierwszy.</div>
+                ) : null}
               </div>
             </Card>
             <Card className="p-5">
               <div className="mb-1 text-sm font-extrabold text-slate-900">2. Zapłać kodem w sklepie (terminal)</div>
               <p className="mb-3 text-xs text-slate-500">
-                Podaj kod z banku i PIN klienta. Terminal pobiera kwotę z konta i wysyła ją na konto firmowe sklepu. Kod działa tylko raz.
+                Podaj kod z banku i PIN klienta. Terminal pobiera kwotę z konta i wysyła ją na konto firmowe sklepu. Kod
+                działa tylko raz.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Kod 6-cyfrowy">
-                  <Input value={payCodeValue} onChange={(e) => setPayCodeValue(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="000000" inputMode="numeric" className="font-mono text-lg tracking-widest" />
+                  <Input
+                    value={payCodeValue}
+                    onChange={(e) => setPayCodeValue(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="000000"
+                    inputMode="numeric"
+                    className="font-mono text-lg tracking-widest"
+                  />
                 </Field>
-                <Field label="PIN klienta (demo: 1234 / 2345 / 3456)">
-                  <Input value={payPin} onChange={(e) => setPayPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" inputMode="numeric" type="password" />
+                <Field label="PIN klienta">
+                  <Input
+                    value={payPin}
+                    onChange={(e) => setPayPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    placeholder="••••"
+                    inputMode="numeric"
+                    type="password"
+                  />
                 </Field>
               </div>
               <div className="mt-4">
                 <Btn
                   disabled={busy}
                   onClick={() =>
-                    void run((s) => {
-                      const msg = payCode(s, { code: payCodeValue, pin: payPin });
+                    void run((s, now) => {
+                      const msg = command("payCode", { code: payCodeValue, pin: payPin });
                       setPayCodeValue("");
                       setPayPin("");
                       return msg;
@@ -242,7 +311,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   Zapłać kodem
                 </Btn>
               </div>
-              <Alert tone="info">Twój PIN klienta do potwierdzenia: <b>{myPin}</b> (tylko w wersji demo).</Alert>
+              <Alert tone="info">Potwierdź płatność swoim PIN-em.</Alert>
             </Card>
           </div>
         </>
@@ -250,7 +319,9 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
 
       {sub === "lokaty" ? (
         <>
-          <SectionTitle sub="Lokata to pieniądze odłożone na stały okres. Odsetki naliczają się codziennie i są wypłacane przy zamknięciu.">Lokaty</SectionTitle>
+          <SectionTitle sub="Lokata to pieniądze odłożone na stały okres. Odsetki naliczają się codziennie i są wypłacane przy zamknięciu.">
+            Lokaty
+          </SectionTitle>
           <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
             <Card className="p-5">
               <div className="mb-3 text-sm font-extrabold text-slate-900">Otwórz lokatę</div>
@@ -265,7 +336,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   </Select>
                 </Field>
                 <Field label="Kwota (min. 100 zł)">
-                  <Input value={depAmount} onChange={(e) => setDepAmount(e.target.value)} placeholder="np. 1000,00" inputMode="decimal" />
+                  <Input
+                    value={depAmount}
+                    onChange={(e) => setDepAmount(e.target.value)}
+                    placeholder="np. 1000,00"
+                    inputMode="decimal"
+                  />
                 </Field>
                 <Field label="Okres">
                   <Select value={depMonths} onChange={(e) => setDepMonths(Number(e.target.value))}>
@@ -282,9 +358,14 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   disabled={busy}
                   onClick={() => {
                     const amount = parsePln(depAmount);
-                    void run((s) => {
+                    void run((s, now) => {
                       if (amount === null) throw new Error("Podaj poprawną kwotę lokaty, np. 1000,00.");
-                      const msg = openDeposit(s, { clientId: actor.id, accountId: depAccount, amount, months: depMonths });
+                      const msg = command("openDeposit", {
+                        clientId: actor.id,
+                        accountId: depAccount,
+                        amount,
+                        months: depMonths,
+                      });
                       setDepAmount("");
                       return msg;
                     });
@@ -306,35 +387,55 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
               </ul>
             </Card>
           </div>
-          <SectionTitle sub="Przy zamknięciu po terminie wypłacamy odsetki w pełnej wysokości. Zerwanie przed terminem: kapitał i połowa naliczonych odsetek.">Moje lokaty</SectionTitle>
+          <SectionTitle sub="Przy zamknięciu po terminie wypłacamy odsetki w pełnej wysokości. Zerwanie przed terminem: kapitał i połowa naliczonych odsetek.">
+            Moje lokaty
+          </SectionTitle>
           <div className="grid gap-4 lg:grid-cols-2">
             {deposits.map((d) => {
-              const accrued = d.status === "active" ? depositInterest(d) : d.interestPaid;
-              const matured = Date.now() >= Date.parse(d.closesAt);
+              const accrued = d.status === "active" ? depositInterest(d, ctx.now) : d.interestPaid;
+              const matured = ctx.now.getTime() >= Date.parse(d.closesAt);
               return (
                 <Card key={d.id} className="p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-base font-extrabold text-slate-900">{fmtPln(d.amount)} · {d.months} mies. · {d.ratePercent}%</div>
+                    <div className="text-base font-extrabold text-slate-900">
+                      {fmtPln(d.amount)} · {d.months} mies. · {d.ratePercent}%
+                    </div>
                     <Badge color={d.status === "active" ? "green" : d.status === "broken" ? "amber" : "slate"}>
                       {d.status === "active" ? "Aktywna" : d.status === "broken" ? "Zerwana" : "Zamknięta"}
                     </Badge>
                   </div>
                   <div className="mt-1 text-xs text-slate-500">
-                    Otwarta {fmtDate(d.openedAt)} · koniec {fmtDate(d.closesAt)} · konto {accounts.find((a) => a.id === d.accountId)?.name ?? ""}
+                    Otwarta {fmtDate(d.openedAt)} · koniec {fmtDate(d.closesAt)} · konto{" "}
+                    {accounts.find((a) => a.id === d.accountId)?.name ?? ""}
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
                     <div>
-                      <div className="text-xs font-semibold text-slate-500">Odsetki {d.status === "active" ? "naliczone" : "wypłacone"}</div>
+                      <div className="text-xs font-semibold text-slate-500">
+                        Odsetki {d.status === "active" ? "naliczone" : "wypłacone"}
+                      </div>
                       <div className="font-extrabold text-emerald-700">+{fmtPln(accrued)}</div>
                     </div>
                     {d.status === "active" ? (
                       <div className="ml-auto flex flex-wrap gap-2">
                         {matured ? (
-                          <Btn size="sm" disabled={busy} onClick={() => void run((s) => closeDeposit(s, { depositId: d.id, breakEarly: false }))}>
+                          <Btn
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              void run((s, now) => command("closeDeposit", { depositId: d.id, breakEarly: false }))
+                            }
+                          >
                             Zamknij i odbierz z odsetkami
                           </Btn>
                         ) : null}
-                        <Btn size="sm" variant="secondary" disabled={busy} onClick={() => void run((s) => closeDeposit(s, { depositId: d.id, breakEarly: true }))}>
+                        <Btn
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void run((s, now) => command("closeDeposit", { depositId: d.id, breakEarly: true }))
+                          }
+                        >
                           Zerwij lokatę
                         </Btn>
                       </div>
@@ -365,21 +466,54 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                       <div className="text-base font-extrabold text-slate-900">
                         {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)} · {l.months} mies. · {l.ratePercent}%
                       </div>
-                      <div className="text-xs text-slate-500">Cel: {l.purpose} · złożony {fmtDate(l.createdAt)}</div>
+                      <div className="text-xs text-slate-500">
+                        Cel: {l.purpose} · złożony {fmtDate(l.createdAt)}
+                      </div>
                     </div>
-                    <Badge color={l.status === "pending" ? "amber" : l.status === "approved" ? "green" : l.status === "rejected" ? "red" : "slate"}>
-                      {l.status === "pending" ? "Oczekuje na decyzję" : l.status === "approved" ? "Aktywny" : l.status === "rejected" ? "Odrzucony" : "Spłacony"}
+                    <Badge
+                      color={
+                        l.status === "pending"
+                          ? "amber"
+                          : l.status === "approved"
+                            ? "green"
+                            : l.status === "rejected"
+                              ? "red"
+                              : "slate"
+                      }
+                    >
+                      {l.status === "pending"
+                        ? "Oczekuje na decyzję"
+                        : l.status === "approved"
+                          ? "Aktywny"
+                          : l.status === "rejected"
+                            ? "Odrzucony"
+                            : "Spłacony"}
                     </Badge>
                   </div>
                   <div className="space-y-3 p-5">
-                    {l.status === "rejected" ? <Alert tone="error">Powód odrzucenia: {l.rejectReason || "—"}</Alert> : null}
-                    {l.status === "pending" ? <Alert tone="info">Wniosek czeka na decyzję menedżera placówki.</Alert> : null}
+                    {l.status === "rejected" ? (
+                      <Alert tone="error">Powód odrzucenia: {l.rejectReason || "—"}</Alert>
+                    ) : null}
+                    {l.status === "pending" ? (
+                      <Alert tone="info">Wniosek czeka na decyzję menedżera placówki.</Alert>
+                    ) : null}
                     {l.status === "approved" ? (
                       <>
                         <div className="flex flex-wrap gap-4 text-sm">
-                          <span>Spłacono rat: <b>{paidCount}/{l.installments.length}</b></span>
-                          <span>Do spłaty kapitału: <b>{fmtPln(unpaid.reduce((s, i) => s + i.principal, 0))}</b></span>
-                          {overdue.length > 0 ? <span className="font-bold text-red-700">Zaległe raty: {overdue.length} ({fmtPln(overdue.reduce((s, i) => s + i.total, 0))})</span> : null}
+                          <span>
+                            Spłacono rat:{" "}
+                            <b>
+                              {paidCount}/{l.installments.length}
+                            </b>
+                          </span>
+                          <span>
+                            Do spłaty kapitału: <b>{fmtPln(unpaid.reduce((s, i) => s + i.principal, 0))}</b>
+                          </span>
+                          {overdue.length > 0 ? (
+                            <span className="font-bold text-red-700">
+                              Zaległe raty: {overdue.length} ({fmtPln(overdue.reduce((s, i) => s + i.total, 0))})
+                            </span>
+                          ) : null}
                         </div>
                         <div className="overflow-x-auto">
                           <table className="w-full min-w-[520px] text-left text-sm">
@@ -402,8 +536,14 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                                   <td className="px-3 py-2 text-right tabular-nums">{fmtPln(i.interest)}</td>
                                   <td className="px-3 py-2 text-right font-bold tabular-nums">{fmtPln(i.total)}</td>
                                   <td className="px-3 py-2">
-                                    <Badge color={i.status === "paid" ? "green" : i.status === "overdue" ? "red" : "slate"}>
-                                      {i.status === "paid" ? `Zapłacona ${fmtDate(i.paidAt)}` : i.status === "overdue" ? "Zaległa" : "Do zapłaty"}
+                                    <Badge
+                                      color={i.status === "paid" ? "green" : i.status === "overdue" ? "red" : "slate"}
+                                    >
+                                      {i.status === "paid"
+                                        ? `Zapłacona ${fmtDate(i.paidAt)}`
+                                        : i.status === "overdue"
+                                          ? "Zaległa"
+                                          : "Do zapłaty"}
                                     </Badge>
                                   </td>
                                 </tr>
@@ -411,30 +551,78 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                             </tbody>
                           </table>
                         </div>
-                        <Btn size="sm" variant="secondary" disabled={busy} onClick={() => void run((s) => repayLoanEarly(s, { loanId: l.id }))}>
-                          Wcześniejsza spłata (pozostały kapitał)
-                        </Btn>
+                        <h3 className="font-bold">Wcześniejsza spłata bez odsetek</h3>
+                        <Form
+                          ctx={ctx}
+                          label="Spłać część kapitału"
+                          action={(s, n, get) =>
+                            command("repayLoan", { loanId: l.id, mode: "partial", amount: money(get("amount")) })
+                          }
+                        >
+                          <Entry name="amount" label="Kapitał (zł)" inputMode="decimal" />
+                        </Form>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const installmentNos = new FormData(e.currentTarget).getAll("no").map(Number);
+                            void run((s, n) =>
+                              command("repayLoan", { loanId: l.id, mode: "installments", installmentNos }),
+                            );
+                          }}
+                        >
+                          <div className="my-2 grid max-h-40 overflow-auto sm:grid-cols-3">
+                            {unpaid.map((i) => (
+                              <label key={i.no} className="p-2 text-sm">
+                                <input name="no" type="checkbox" value={i.no} /> Rata {i.no} · {fmtPln(i.principal)}
+                              </label>
+                            ))}
+                          </div>
+                          <Btn disabled={busy} variant="secondary">
+                            Spłać wybrane raty
+                          </Btn>
+                        </form>
+                        <Btn
+                          disabled={busy}
+                          onClick={() => void run((s, n) => command("repayLoan", { loanId: l.id, mode: "full" }))}
+                        >
+                          Spłać cały kapitał
+                        </Btn>{" "}
                       </>
                     ) : null}
                   </div>
                 </Card>
               );
             })}
-            {loans.length === 0 ? <Card className="p-5 text-sm text-slate-500">Brak kredytów. Wniosek złożysz u pracownika banku (logowanie PIN-em pracownika).</Card> : null}
+            {loans.length === 0 ? (
+              <Card className="p-5 text-sm text-slate-500">
+                Brak kredytów. Wniosek złożysz u pracownika banku (logowanie PIN-em pracownika).
+              </Card>
+            ) : null}
           </div>
-          <InfoNote>Raty są pobierane automatycznie z konta w dniu terminu. Gdy zabraknie pieniędzy, rata staje się zaległa. Wcześniejsza spłata to spłata kapitału bez przyszłych odsetek.</InfoNote>
+          <InfoNote>
+            Raty są pobierane automatycznie z konta w dniu terminu. Gdy zabraknie pieniędzy, rata staje się zaległa.
+            Wcześniejsza spłata to spłata kapitału bez przyszłych odsetek.
+          </InfoNote>
         </>
       ) : null}
 
+      {sub === "wyciag" ? <StatementPanel ctx={ctx} /> : null}
+      {sub === "finanse" ? <SpendPanel ctx={ctx} /> : null}
+      {sub === "odbiorcy" ? <RecipientsPanel ctx={ctx} /> : null}
+      {sub === "powiadomienia" ? <NotificationsPanel ctx={ctx} /> : null}
+      {sub === "karty" ? <CardLimitsPanel ctx={ctx} /> : null}
+      {sub === "reklamacje" ? <ComplaintsPanel ctx={ctx} /> : null}
       {sub === "historia" ? (
         <>
-          <SectionTitle sub="Wszystkie operacje na Twoich kontach, od najnowszej.">Historia</SectionTitle>
+          <SectionTitle sub="Operacje na wybranym koncie, od najnowszej.">Historia</SectionTitle>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-slate-100">
               {txs.map((t) => (
                 <TxRow key={t.id} tx={t} />
               ))}
-              {txs.length === 0 ? <li className="px-4 py-6 text-center text-sm text-slate-500">Brak transakcji.</li> : null}
+              {txs.length === 0 ? (
+                <li className="px-4 py-6 text-center text-sm text-slate-500">Brak transakcji.</li>
+              ) : null}
             </ul>
           </Card>
         </>
@@ -442,5 +630,3 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
     </div>
   );
 }
-
-export type { Account };

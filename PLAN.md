@@ -1,98 +1,111 @@
 # PLAN.md – plan i stan pracy
 
-Ostatnia aktualizacja: **2026-12-31**. Repo: `kasa-bank` (GitHub: `vixidi294723864/kasa-bank`, konto `github_resow-artabe`). Adresy: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+> **Aktualizacja bezpieczeństwa na gałęzi** — właściciel wybrał zachowanie i migrację wszystkich danych, również dawnych wpisów demo. Bieżący kod banku korzysta z sesji serwerowej i prywatnej konfiguracji. Wcześniejsze opisy dostępu anon, logowania administratora, kluczy publicznych banku i resetu dotyczą starszego kodu. Obowiązuje [procedura przełączenia](docs/BANK-CUTOVER.md). Zmiany wymagają weryfikacji na stagingu i zgody przed produkcją.
 
-## Zrobione
 
-| Data | Commit | Co zrobiono |
-| --- | --- | --- |
-| 2026-12-29 | `905cc3a`, `9d9d67c`, `2eab485`, `dc73789`, `abdf8c4` | Kasa: karty lojalnościowe, sprzedaż, rabaty, zwroty, promocje i auto promocje, kupony, klienci, raporty, skaner; klawiatura bez autoFocus, blokada kasy przed startem i po pracy, limity dzienne, nadgodziny, wypłaty; funkcja zmiany, pracy i płac; strażnicy w warstwie danych. |
-| 2026-12-30 | `63e2ff5` | Blokada całego panelu dla niepracującego menedżera, wspólna tygodniowa pula nadgodzin w godzinach, akceptacja/odrzucenie/autoakceptacja nadgodzin po 24 h, statusy w zmianie/raporcie/wypłatach. |
-| 2026-12-31 | `b146744` | Poprawka kar: „kara” zapisuje się jako kara (nie premia), jest odejmowana od wypłaty; typ wybrany w formularzu zostaje po dodaniu. |
-| 2026-12-31 | `5bdc08b` | Nowa aplikacja **bank/** (BankSawrk) + osobny projekt Vercel `banksawrk` + tabela `bank_records` (`supabase/bank.sql`) + dane demo. Bank: logowanie 3 ról, konta, karty z kodem kreskowym, przelewy, płatność kodem, lokaty, kredyty (wnioski, decyzje, harmonogram, auto raty, wcześniejsza spłata, statystyki), gotówka, wynagrodzenia pracowników banku, podatki. W kasie przygotowane (wtedy niepołączone) punkty: przycisk bankowy w płatności, zakładka „Podatki”, przycisk „Zleć wypłaty”. |
-| 2026-12-31 | (ten commit) | **Integracja kasa–bank**: API banku `/api/kasa/{ping,pay,payouts,taxes}` z kluczem `BANK_API_KEY` (Vercel env obu projektów), przekaźnik kasy `/api/bank/[...path]`. Płatność w kasie przez BankSawrk (karta: numer/kod kreskowy + PIN od 50 zł; kod 6 cyfr + PIN), prawdziwe salda i historia „Zakup w sklepie”. Wypłaty: „Zleć wypłaty” tworzy zlecenie w banku (przelew z konta firmowego sklepu na konta pracowników; brak konta = status „brak konta”), status w kasie i u menedżera banku. Podatki w kasie: VAT z paragonów + PIT/ZUS demo, „Zapłać” i „Zapłać wszystkie” – przelew na konto Urzędu Skarbowego, status w banku. Dokumentacja: `PROJECT.md`, `PLAN.md`. |
+## Dopisek 2027-01-01 — przełączenie produkcji (KROK 1) i rdzeń aktualizacji (KROK 2)
 
-Sprawdzone: `npm run typecheck` i `npm run build` w kasie i w banku (OK), deploy obu aplikacji (200), test wywołań API banku z kasy: `ping` OK, płatność kartą 6 zł (numer) OK, zły PIN przy 60 zł odrzucony, płatność kodem bez kodu odrzucona, płatność kodem/kartą po kodzie kreskowym OK (saldo Anny −5 zł, sklep +5 zł, tytuł „Zakup w sklepie”), zlecenie wypłat: Kasia wypłacona, Ola „brak konta”, podatek VAT 2026-12 zapłacony (test 1 zł). UI nie był klikany w przeglądarce.
+**Produkcja (KROK 1) — wdrożone i sprawdzone.** Na Supabase Kasa2 zastosowano migracje `kasa-pin.sql` … `kasa-pin-promotions.sql`, `bank.sql`, `kasa-pin-update.sql` oraz `bank-cutover.sql`. Kopia kasy: `backup_batch 1713`, kontrola odtworzenia: 15 tabel OK. Kopia banku: `backup_batch 1715`, 1 dokument, kontrola odtworzenia: 15 kont, 59 transakcji, 5 powiązań. Po migracjach dane bez zmian: 1490 produktów, 29 paragonów, 7 klientów, 9 promocji, 8 kuponów. `kasa-pin-cutover.sql` z `kasa.restore_batch=1713` zwrócił `cutover_ready = true`. Na Vercel `kasasklep` (Production) dodano `KASA_SUPABASE_SERVICE_KEY`, `KASA_SYSTEM_ADMIN_SECRET`, `KASA_BOOTSTRAP_SECRET`, `KASA_BANK_AUTH_MODE=pin` i `NEXT_PUBLIC_KASA_BANK_AUTH_MODE=pin`; wdrożono bank i kasę. Strony `kasasklep.vercel.app` (/ , /kasa, /sklep, /kasa-dostep) i `banksawrk.vercel.app` zwracają 200. Bootstrap właściciela `staff_owner` i logowanie PIN-em działają (profil właściciela ze sklepem `store_demo`). Po bootstrapie usunięto `KASA_BOOTSTRAP_SECRET` z konfiguracji i ponownie wdrożono kasę. Nie uruchamiano testów funkcjonalnych.
 
-## W toku / uwagi techniczne
+**Aktualizacja (KROK 2) — rdzeń na gałęzi `iris/update-core` (od `iris/kasa-single-pin`), commit `a136447`, wypchnięta na GitHub, niewdrożona na produkcję.** Zrobione: UP-02 konta walutowe (PLN/EUR/USD/GBP), deterministyczne kursy na dzień bankowy Europe/Warsaw, wymiana z kursem i opłatą z taryfy, historia; UP-10 wersjonowana taryfa (domyślnie wszystkie opłaty 0, prowizja kartowa, opłata wymiany, przelew, bankomat, pakiet); UP-17 wersjonowana oferta lokat/kredytów z wycofywaniem i zachowaniem warunków starych umów; UP-19 prowizja kartowa (0 do włączenia taryfy), netto natychmiast na konto sklepu, prowizja na konto operacyjne banku, wieczorny raport dzienny bez przelewów i bez duplikatów; UP-20 usunięcie fikcyjnej płatności kartą z okna płatności (zostaje BankSawrk i gotówka); UP-21 rozliczenie gotówki kasy o 23:59 czasu banku (Europe/Warsaw), idempotentne, z wpłatą na konto sklepu i statusem rozbieżności bez obciążenia; wywołanie z cronu kasy (`/api/kasa/cash-settlement`). Dodano `supabase/kasa-pin-update.sql` (grant SELECT refunds dla service_role, zaaplikowany na produkcji). Test rdzenia: 4/4 (`bank/src/lib/__tests__/core.test.ts`), typecheck i build kasy i banku przeszły. Pozostało: UI/pełny zakres UP-02/10/17/19/21 (m.in. zwrot prowizji przy zwrotach do uzgodnienia, pełny wybór wersji produktu przy wnioskach, opłaty za przelewy/bankomat w operacjach), pozostałe funkcje UP-03..UP-18, wdrożenie aktualizacji na produkcję po weryfikacji.
 
-- Bank trzyma cały stan w jednym wierszu JSON (`bank_records.id = 'demo'`), zapis „ostatni wygrywa”. Przy dwóch urządzeniach naraz jedna zmiana może nadpisać drugą. Do rozważenia: rozbicie na osobne tabele `bank_accounts`, `bank_cards`, `bank_transactions`, ... albo blokada wersją (`version` + warunek przy zapisie).
-- API banku i przekaźnik kasy nie mają rate-limitu ani logowania innych niż wspólny klucz `BANK_API_KEY` (wersja do nauki).
-- Po teście integracji w danych demo: VAT za 2026-12 jest zapłacony (1 zł) z notatką „test integracji”, Anna ma kilka płatności testowych, Kasia dostała 1 zł wypłaty. Można zresetować, wpisując od nowa dokument demo (usunąć wiersz `bank_records.id='demo'` – aplikacja utworzy seed przy pierwszym wejściu).
+Ostatnia aktualizacja: **2027-01-01** (UI i testy kodu na gałęzi `iris/update-core`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
 
-## Do zrobienia
+## Dopisek 2027-01-01 (2) — UI i testy kodu
 
-1. Fizyczny terminal kart: obecnie karta w kasie to numer/kod kreskowy + PIN (bez czytnika i bez 3D Secure). Ewentualnie dodać „terminal bankowy” w banku (pracownik pobiera płatność kartą) i wspólny mechanizm.
-2. Rozbicie `bank_records` na tabele (patrz wyżej) + wersjonowanie zapisu.
-3. Automatyczne zlecanie wypłat z kasy (cykliczne, np. cron) i historia zleceń w kasię trzymana lokalnie (teraz status czytany z banku).
-4. Karty pracowników sklepu w banku: dodać brakujące konta dla Oli Wyrwij i Piotra Zielińskiego (albo świadomie zostawić jako test „brak konta”).
-5. Podatki: PIT/ZUS są kwotami demo; można liczyć realniej z danych kasy. VAT w kasie liczony z paragonów (23% wliczone w cenę).
-6. Uzupełnić README kasy (sekcja „Zmiana, praca i płace” jest starsza niż obecne zasady).
-7. Testy jednostkowe integracji (teraz zero testów funkcjonalnych na życzenie Sawrka).
+Zrobione:
+- Dodano panele i zakładki: Dashboard (UP-16), Wyciąg (UP-03), Analiza wydatków (UP-04), Odbiorcy i QR (UP-05), Powiadomienia (UP-06), Limity kart (UP-07), Reklamacje (UP-09), Bankomat (UP-11), Zmiany kasjerskie (UP-13), Zgłoszenia (UP-14), Audyt (UP-15), Saldo firmy (UP-18).
+- Podpięto w widokach klienta, menedżera i pracownika.
+- Dodano testy kodu nowych funkcji (9 testów łącznie z 4 rdzenia) — zero testów funkcjonalnych.
+- Typecheck i build banku oraz kasy: PASS.
+- Commit i push na `iris/update-core`.
+Pozostało do wdrożenia: deploy po zgodzie Sawrka; opcjonalne dopracowanie UI (PDF/druk, wykresy, skan QR, ekrany).
 
-## Jak uruchomić lokalnie
+## Dopisek 2027-01-01 — tryb jednego PIN, gałąź `iris/kasa-single-pin`
 
-Wymagania: Node 20+ (użyto Node 24), npm. Zależności nie są w repo (`node_modules` instalowane z lockfile).
+Lokalnie, bez wdrożenia i bez zmian w danych: dodano administrację promocjami, automatami i kuponami w trybie jednego PIN. Migracja `supabase/kasa-pin-promotions.sql` (odczyt i cztery wąskie funkcje zapisu z blokadą sklepu, kontrolą roli, sklepu, wersji i oczekującego rozliczenia bankowego), API `src/app/api/kasa-promotions/route.ts` (serwer wyznacza rolę, sklep, kwoty i reguły) oraz panel `src/components/kasa-pin/PromotionsAdminPanel.tsx` używający istniejących paneli promocji, automatów i kuponów. Sprawdzone: `npm run typecheck`, `npm run build` kasy oraz test PGlite `scripts/kasa-pin-test.mjs` (z nowymi regresjami). Pozostało: pełny import/eksport sklepu, pozostałe ścieżki legacy, test na izolowanym PostgREST i przełączenie produkcji wg runbooka. Szczegóły w `HANDOFF_CURRENT.md`.
 
-Kasa (katalog główny):
-```
-npm ci
-# .env.local: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY (patrz .env.example)
-# opcjonalnie do integracji: BANK_APP_URL=https://banksawrk.vercel.app, BANK_API_KEY=<ten sam klucz co w banku>
-npm run dev      # http://localhost:3000
-npm run typecheck
-npm run build
-```
-Bank (folder `bank/`):
-```
-cd bank
-npm ci
-# NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY mają wartości domyślne w bank/src/lib/db.ts
-# BANK_API_KEY=<wspólny klucz> – tylko do API /api/kasa/* (bez niego API zwraca 401)
-npm run dev      # http://localhost:3000 (osobny port, np. npm run dev -- -p 3001)
-npm run typecheck
-npm run build
-```
+## Stan bieżący
 
-## Jak wdrożyć
+**Gotowe na gałęzi `iris/bank-ui-completion`, lokalnie zbudowane, niewdrożone.** Commity UI i bezpieczeństwa zapisu: `9d51385`, `2b12627`. Produkcja pozostaje na wcześniejszej wersji banku. Nie wykonano produkcyjnych odczytów ani zapisów w tej weryfikacji.
 
-- Kasa: z katalogu głównego `npx vercel deploy --prod --yes` (projekt `kasasklep`). Zmienne Vercel: `BANK_APP_URL`, `BANK_API_KEY` (produkcja).
-- Bank: z folderu `bank/` `npx vercel deploy --prod --yes` (projekt `banksawrk`). Zmienna Vercel: `BANK_API_KEY` (ta sama wartość co w kasie).
-- Zmiana `BANK_API_KEY`: `printf '%s' "$KEY" | npx vercel env add BANK_API_KEY production` w obu folderach i ponowny deploy obu aplikacji.
-- Migracja SQL: `supabase/bank.sql` (tabela `bank_records`) wykonana przez Management API Supabase; token Management API tylko w rękach właściciela, nigdy w repo.
+W gałęzi są widoki klienta, firmy, pracownika i menedżera podłączone do nowego rdzenia bez seeda. Dodano zegar, wybór rachunku i widoczne saldo, administrację klientami/rachunkami/kartami/personelu, wnioski z oceną zdolności, zmianę oprocentowania, wcześniejszą spłatę, faktury i zlecenia. Integracja kasy używa lokalnego proxy i API banku. Konto firmy sklepu synchronizuje się z właścicielem sklepu, pracownicy otrzymują osobiste rachunki.
 
-## Czego nie ruszać
+Zapis JSON używa warunku `updated_at` i zwraca konflikt HTTP 409, gdy inny klient zdążył zapisać zmianę. Pusta inicjalizacja używa insertu ignorującego konflikt. Chroni to zgodne wersje przed wzajemnym nadpisaniem. Nie uwierzytelnia użytkownika, nie ogranicza dostępu do rekordów i nie zabezpiecza przed klientem omijającym warunek ani starszą wersją kodu.
 
-- Tabel kasy w Supabase (`stores`, `staff`, `products`, `receipts`, `shifts`, `pay_rates`, `pay_bonuses`, ...) – bank tylko czyta `receipts`. Nowe tabele banku zawsze z prefiksem `bank_`.
-- Kluczy, tokenów, `.env*` – nie commitować (`.gitignore` obejmuje `.env*.local`, `bank/.vercel`, `node_modules`, `.next`).
-- Wyglądu kasy (zielony motyw, układ) i wyglądu banku (biało-czerwony) – bez zmiany szaty przy poprawkach.
-- Blokady panelu menedżera, wspólnej puli nadgodzin i zasad wypłat (kara = minus) – opisane w `PROJECT.md`.
-- Integracji bankowych w banku (konta, przelewy, lokaty, kredyty) – działa; zmiany w `bank/src/lib/bank.ts` wymagają zgodności z zapisanym dokumentem `bank_records` (nowe pola dodawać w `ensureBankExtras`, nie usuwać starych).
+## Weryfikacja lokalna
 
-## Ulepszenia od Sawrka (kolejka na następne rundy)
+- Kasa i bank: `npm run typecheck`, `npm run build` — przeszły.
+- Kasa: `npm test` — 139/139. Dwie asercje zaktualizowano do obecnego zachowania: status oczekującego przydziału nadgodzin oraz ujemna kwota korekty płac.
+- Syntetyczny backend: kompatybilność starego kształtu stanu, powtarzalna synchronizacja pracowników, brak duplikatów, zachowanie sald/historii/rat, odcięcie widoku konta sklepu po odejściu właściciela.
+- Chromium banku przy 375 i 1280 px oraz kontrakt API przez proxy kasy. Równoległe obciążenie: 200/409, jedna operacja zaksięgowana; po ponowieniu świadomie wykonano drugą. Odczyt GET bez zapisu, błędny klucz 401, nieznana ścieżka 404 i nieprawidłowy payload 400.
+- Kasa: sprzedaż demo, paragon, wywołanie druku, połączenie skanera z telefonem, skan produktu i karty klienta przeszły. Starszy skrypt e2e nie ukończył się po tych krokach, więc raporty, zwroty i panel admina nie są potwierdzone tym przebiegiem.
+- W teście kodu EAN-13 dekoder odczytał wygenerowany kod. Testów nie uruchamiano na Supabase Kasa2.
+- Niezweryfikowane: fizyczny wydruk/czytnik, produkcyjne Supabase i wdrożenie.
 
-1. Usunięcie danych demo i pełne podpięcie pod bazę (bank i kasa bez seeda; wszystko trwałe w Supabase).
-2. Logowanie na konto firmowe (osobne logowanie właściciela sklepu / firmy).
-3. Saldo stale widoczne w prawym górnym rogu (po każdej stronie banku).
-4. Symulacja płynącego czasu (przesuwanie daty w banku: odsetki lokat, raty kredytów, kody).
-5. Rozdzielenie konta firmowego sklepu (zarządza właściciel sklepu) od konta firmowego banku (rachunek operacyjny banku).
-6. Menedżer ma wszystkie uprawnienia pracownika banku + swoje + zakładanie i zarządzanie kontami bankowymi.
-7. Rozbudowane wnioski kredytowe (zarobki, stan cywilny, wiek, zatrudnienie itp.) z licznikiem % spłacalności widocznym dla menedżera.
-8. Pracownik wpisuje własne oprocentowanie kredytu; menedżer zatwierdza albo zwiększa/zmniejsza.
-9. Wcześniejsza spłata: całości, części kapitału albo wybranej raty, bez odsetek.
-10. Więcej funkcji bankowych.
+## Konfiguracja i bezpieczne testy lokalne
 
-## Stan na 2026-12-31 15:20 (STOP – niedokończona przebudowa banku)
+Bank wymaga jawnych `NEXT_PUBLIC_SUPABASE_URL` i `NEXT_PUBLIC_SUPABASE_ANON_KEY`. W kodzie banku nie ma domyślnego połączenia produkcyjnego. Ustawienie URL i klucza kasy także jawnie wskazuje backend. Nie uruchamiaj banku lokalnie z adresem produkcji jako bazą testową.
 
-**Zrobione i wypchnięte:** poprzednia wersja banku i integracja kasa–bank działają na produkcji (https://banksawrk.vercel.app, https://kasasklep.vercel.app). Commity: `5bdc08b`, `8301e69`, `394e223`.
+Do syntetycznych testów uruchom lokalny mock PostgREST na osobnym porcie i ustaw URL na `http://127.0.0.1:<port>` oraz niesekretny klucz testowy. Mock przechowuje wyłącznie syntetyczny dokument `bank_records`, odpowiedzi testowe `staff/stores/receipts` i wspiera filtrowany PATCH zwracający pustą listę przy konflikcie. Ustaw `BANK_API_KEY` na osobną wartość testową w obu lokalnych aplikacjach oraz `BANK_APP_URL=http://127.0.0.1:<port-banku>` w kasie. Sprawdź logi i ruch, by potwierdzić wyłącznie adresy loopback. Nie ustawiaj produkcyjnych sekretów w sesji testowej. Lokalny klient banku zapisuje do wskazanej bazy, dlatego mock musi działać przed otwarciem aplikacji.
 
-**W toku (tylko w repo, NIEWDROŻONE – produkcja nadal na poprzedniej wersji):** przebudowa banku wg listy Sawrka. Gotowe w kodzie:
-- `bank/src/lib/bank.ts`: nowy rdzeń – bez danych demo; zegar banku (`bankNow`, `setClockSpeed`, `advanceClock`); konta z typami (client/store/bank/tax), statusami, subkontami i limitem dziennym; karty wirtualne, limity kart; faktury, zlecenia przelewów, zlecenia stałe; rozszerzone wnioski kredytowe (dochód, zobowiązania, stan cywilny, wiek, osoby na utrzymaniu, zatrudnienie, staż, majątek, wnioskowane oprocentowanie) + ocena zdolności (`assessLoan`: DTI, % spłacalności, ryzyko, ocena A–D, rekomendacja); menedżer zatwierdza/zmienia oprocentowanie; wcześniejsza spłata całości, części kapitału albo wybranych rat bez odsetek z przeliczeniem harmonogramu; zarządzanie klientami/kontami/kartami/pracownikami banku; `syncKasaStaff` (automatyczne konta bankowe dla pracowników sklepu z kasy, właściciel sklepu widzi konto firmowe sklepu, osobne konto firmowe banku); `payKasaPayouts`, `payKasaTax`.
-- `bank/src/lib/initial.ts`: stan startowy – tylko konto administratora (login `admin`, hasło `bank123`).
-- `bank/src/lib/db.ts`: `loadKasaStaff` (czyta `staff` i `stores` z Supabase).
-- `bank/src/app/api/kasa/[action]/route.ts`: API używa zegara banku i synchronizuje pracowników sklepu.
-- `bank/src/components/ctx.ts`: nowy kontekst (konta klienta, aktywne konto, data banku).
+## Bezpieczeństwo i przejście ze starego zapisu
 
-**Czego brakuje, żeby to wdrożyć na produkcję:** przepisać UI banku pod nowy rdzeń (`BankApp.tsx`, `ClientView.tsx`, `TellerView.tsx`, `ManagerView.tsx` są jeszcze stare – typy się nie zgadzają, typecheck/build banku NIE przechodził po tej przebudowie), wtedy typecheck, build, deploy banku (i kasę bez zmian), reset `bank_records` do stanu startowego (`admin`/`bank123`, bez demo). Stare `bank/src/lib/seed.ts` zostaje nieużywane.
+Schemat `supabase/bank.sql` przyznaje `anon` i `authenticated` odczyt, zapis i kasowanie całego `bank_records`. Przeglądarka banku nadal odczytuje i zapisuje cały JSON kluczem anon. Kasa przekazuje `BANK_API_KEY` serwerowym proxy, lecz proxy nie ma sesji użytkownika ani kontroli roli. Allowlista akcji i kontrola źródła przeglądarkowego ograniczają przypadkowe wywołania, ale nie zastępują uwierzytelniania. CAS nie jest kontrolą dostępu. Nie podnoś tej wersji jako bezpiecznej dla prawdziwych danych klientów.
 
-**Jak odpalic:** jak wyżej w sekcji „Jak uruchomić lokalnie” (kasa: `npm ci && npm run dev`; bank: `cd bank && npm ci && npm run dev`). Po dokończeniu: `BANK_API_KEY` w Vercel dla obu projektów (już ustawiony), deploy `npx vercel deploy --prod --yes` w banku i w katalogu głównym.
+Przed migracją właściciel musi zdecydować o przeznaczeniu istniejącego dokumentu demo i dostępie do danych. Procedura bez utraty danych:
+1. Zatwierdzić model użytkowników, ról, właścicieli rachunków oraz los wpisów demo.
+2. Wykonać kontrolowaną kopię starego dokumentu i sprawdzić możliwość odtworzenia poza produkcją.
+3. Na izolowanej bazie przenieść stan bez usuwania źródła, porównać konta, salda, transakcje, kredyty, karty i powiązania pracowników.
+4. Dodać serwerowe uwierzytelnianie, kontrolę właściciela/roli, filtrowane operacje, RLS i klucze serwisowe wyłącznie po stronie serwera. Dodać klucze idempotencji dla płatności, podatków i wypłat.
+5. Uzgodnić okno odcięcia wszystkich starych zapisujących klientów, wykonać migrację dopiero po kopii i zatwierdzić ją z właścicielem. Zachować źródło do weryfikacji, bez resetu ani kasowania.
+6. Przetestować integrację i odtworzenie na kopii. Dopiero po osobnej decyzji właściciela planować wdrożenie.
+
+## Otwarte pozycje
+
+- Wymagane przed prawdziwymi danymi: auth, kontrola ról/właściciela, RLS, idempotencja oraz bezpieczny plan migracji.
+- Architektura: rozbicie jednego JSON na tabele albo utrzymanie CAS z pełną obsługą wersji; decyzja i test obciążeniowy.
+- Operacyjne: cykliczne wypłaty z kasy i lokalna historia zleceń.
+- Symulator: zdecydować, czy pracownicy sklepu bez konta mają pozostać przypadkiem „brak konta”; ustalić zachowanie kart dla pracowników.
+- Symulator: ewentualne reguły wyliczania PIT/ZUS. Nie dopisywać reguł rzeczywistych bez uzgodnienia.
+- Kasa: aktualizacja README o zasadach zmian/płac oraz trwałe testy kontraktu integracji.
+- Sprzęt: fizyczny czytnik kart. EAN-13 i terminal programowy są gotowe.
+
+**Checkpoint dla Luna:** zaktualizować PROJECT.md, PLAN.md i README o branch-only/local status, jawne env, CAS 409 i ograniczenia, lokalny mock, plan migracji, otwarty anon/proxy auth oraz backlog. Nie sugerować resetu ani produkcyjnego fallbacku.
+
+## Dopisek 2027-01-01 — rozwinięcie rdzenia aktualizacji (gałąź iris/update-core)
+
+Zrobione na gałęzi (niewdrożone):
+- Pobieranie opłat z taryfy: przelew (transferFee), bankomat (atmFee), pakiet miesięczny (monthlyFee, idempotentne, status pominięte przy braku środków), wymiana walut (fxFeePercent).
+- Magazyn gotówki banku (cashPoints: sejf/oddział/bankomat), przenoszenie gotówki (moveBankCash), blokada wypłaty przy braku gotówki w kasie oddziału, powiązanie wpłaty gotówkowej (settleKasaCash) z sejfem.
+- Wybór wersji oferty w wnioskach: openDeposit/submitLoan przyjmują offerId; zapisują offerId/offerVersion; nowa lokata/kredyt używa oprocentowania wybranej oferty.
+- Zwrot prowizji przy zwrotach: reguła proporcjonalna (feeShare = fee * kwota_zwrotu / brutto), zapis zwrotu w cardSales (ujemne kwoty), zwrot na konto sklepu z konta operacyjnego banku, bez duplikacji (refunded/feeRefunded).
+- UP-03: accountStatement (saldo otwarcia/zamknięcia, wpływy/wydatki, lista).
+- UP-04: spendAnalysis (kategorie, budżety, wykluczenie przesunięć własnych i wymiany).
+- UP-05: odbiorcy (zapis/edycja/usuwanie/ulubieni) i payload QR (BANKSIM1).
+- UP-06: powiadomienia (model, deduplikacja, oznacz przeczytane/wszystkie, generowanie przy transakcjach, ratach, opłatach, niskim saldzie, reklamacjach).
+- UP-07: limity i flagi karty (zamrożenie tymczasowe vs blokada admin, online/zagranica/ATM, limity ATM), egzekwowanie w payByCard.
+- UP-09: reklamacje (zgłoszenie, przypisanie, rekomendacja, decyzja, częściowy zwrot skorelowany, statusy, historia, powiadomienia).
+- UP-11: wirtualny bankomat (atmWithdraw/atmDeposit, PIN na serwerze, stan gotówki, limity, opłata, transakcje).
+- UP-13: zmiany kasjerskie (otwarcie/zamknięcie z różnicą, zatwierdzenie przez menedżera).
+- UP-14: zgłoszenia obsługi (numer, kategoria, przypisanie, statusy, historia).
+- UP-15: audyt (dopisywany dziennik, filtrowanie przez menedżera).
+- UP-16: dashboard finansowy banku (gotówka, depozyty, kredyty, prowizje, liczby).
+- UP-18: odczyt salda firmowego (companyBalance).
+- Dodano opłaty cykliczne (processRecurringFees) i niski stan salda (checkLowBalance) w runAutomation.
+- Typecheck i build banku oraz kasy przeszły; testy rdzenia 4/4.
+- Pozostało: pełne UI (panele) dla nowych funkcji, UP-03 PDF/druk, UP-04 wykresy, UP-05 skan QR, UP-11/13 ekrany, testy kodu dla nowych funkcji, wdrożenie po zgodzie.
+- Decyzje biznesowe otwarte: zwrot prowizji proporcjonalny (przyjęty domyślnie; do potwierdzenia przed włączeniem niezerowych prowizji), opłaty monthlyFee domyślnie 0, gotówka początkowa sejfu to symulacja.
+
+## Dopisek 2027-01-01 (3) — korekta UI i testów (gałąź iris/update-core)
+
+Zrobione (niewdrożone):
+- UP-06: dzwoneczek z licznikiem i badge 99+ w nagłówku (BankApp), rozwijana lista.
+- UP-15: filtry audytu (data, aktor, typ, wynik).
+- UP-16: definicje metryk w DashboardPanel + „Stan na”.
+- UP-03: układ wyciągu A4 (print) + potwierdzenie pojedynczej transakcji z ID i statusem.
+- UP-04: zapis budżetu i porównanie okresów.
+- UP-11: trasa /bankomat i dotykowe przyciski.
+- UP-13: przeniesienie gotówki w UI.
+- Testy: edge-cases.test.ts (9); łącznie 18/18. Typecheck i build banku PASS.
+- Checklist: docs/UP-CHECKLIST.md.

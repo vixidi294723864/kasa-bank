@@ -2,7 +2,7 @@
 import type { BankState } from "./bank";
 
 export const START_ADMIN_LOGIN = "admin";
-export const START_ADMIN_PASSWORD = "bank123";
+export const START_ADMIN_PASSWORD = "";
 
 export function buildInitialState(now: Date = new Date()): BankState {
   return {

@@ -1,113 +1,112 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Landmark, LogOut, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
+import { Bell, Landmark, LogOut, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
 import { Alert, Badge, Btn, Card, Field, Input, cx } from "./ui";
 import { ClientView } from "./ClientView";
 import { TellerView } from "./TellerView";
 import { ManagerView } from "./ManagerView";
 import type { Actor } from "./ctx";
-import { loadBankState, saveBankState } from "@/lib/db";
-import { loginClient, loginClientPin, loginStaff, runAutomation, type BankState } from "@/lib/bank";
-import { buildSeedState } from "@/lib/seed";
-
-type Notice = { tone: "info" | "error" | "success"; text: string } | null;
-
-function clientActor(s: BankState, id: string): Actor | null {
-  const c = s.clients.find((x) => x.id === id);
-  return c ? { type: "client", id: c.id, name: c.name, role: "client" } : null;
+import { bankNow, clientAccounts, SPEED_LABEL, type BankState } from "@/lib/bank";
+import { fmtPln } from "@/lib/format";
+import type { BankCtx } from "./ctx";
+type Result = { state: BankState; actor: Actor; message: string };
+async function request(body: object): Promise<Result> {
+  const res = await fetch("/api/bank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status });
+  return data;
 }
-
-function staffActor(s: BankState, id: string): Actor | null {
-  const st = s.staff.find((x) => x.id === id);
-  return st ? { type: "staff", id: st.id, name: st.name, role: st.role } : null;
-}
-
 export function BankApp() {
-  const [state, setState] = useState<BankState | null>(null);
-  const [actor, setActor] = useState<Actor | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [data, setData] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
-  const stateRef = useRef<BankState | null>(null);
-  stateRef.current = state;
-
-  const refresh = useCallback(async (showSpinner: boolean) => {
-    if (showSpinner) setLoading(true);
-    try {
-      let s = await loadBankState();
-      if (!s) {
-        s = buildSeedState();
-        runAutomation(s);
-        await saveBankState(s);
-      } else {
-        const before = JSON.stringify(s);
-        runAutomation(s);
-        if (JSON.stringify(s) !== before) await saveBankState(s);
-      }
-      setState(s);
-      setLoadError("");
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Nie udało się połączyć z bankiem.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh(true);
-    const t = window.setInterval(() => void refresh(false), 15000);
-    return () => window.clearInterval(t);
-  }, [refresh]);
-
-  const run = useCallback(async (fn: (s: BankState) => string | Promise<string>) => {
-    if (busy) return;
+  const [selected, setSelected] = useState("");
+  const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [real, setReal] = useState(() => new Date());
+  const [loadError, setLoadError] = useState("");
+  const [notifOpen, setNotifOpen] = useState(false);
+  const pending = useRef(false);
+  const refresh = useCallback(async (_spinner: boolean) => {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     try {
-      let work: BankState;
-      try {
-        work = (await loadBankState()) ?? structuredClone(stateRef.current ?? buildSeedState());
-      } catch {
-        work = structuredClone(stateRef.current ?? buildSeedState());
-      }
-      runAutomation(work);
-      const msg = await fn(work);
-      await saveBankState(work);
-      setState(work);
-      setNotice({ tone: "success", text: msg });
+      setData(await request({ action: "refresh" }));
+      setLoadError("");
     } catch (e) {
-      setNotice({ tone: "error", text: e instanceof Error ? e.message : "Nie udało się wykonać operacji." });
+      if (e instanceof Error && "status" in e && e.status === 401) setData(null);
+      else setLoadError("Odświeżenie danych nie powiodło się.");
     } finally {
+      pending.current = false;
       setBusy(false);
     }
-  }, [busy]);
-
-  if (loading && !state) {
+  }, []);
+  useEffect(() => {
+    if (!data) return;
+    const timer = setInterval(() => void refresh(false), 15000);
+    const tick = setInterval(() => setReal(new Date()), 1000);
+    return () => {
+      clearInterval(timer);
+      clearInterval(tick);
+    };
+  }, [!!data, refresh]);
+  if (!data)
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
-        <RefreshCw className="mr-2 h-5 w-5 animate-spin" /> Wczytuję BankSawrk…
-      </div>
+      <LoginScreen
+        onLogin={(result, firm) => {
+          setSelected(firm ? (result.state.accounts.find((a) => a.kind === "business")?.id ?? "") : "");
+          setData(result);
+          setNotice(null);
+          setLoadError("");
+        }}
+      />
     );
-  }
-
-  if (loadError && !state) {
-    return (
-      <div className="mx-auto max-w-xl p-6">
-        <Alert tone="error">{loadError}</Alert>
-        <div className="mt-4">
-          <Btn onClick={() => void refresh(true)}>Spróbuj ponownie</Btn>
-        </div>
-      </div>
-    );
-  }
-
-  if (!state) return null;
-
-  if (!actor) {
-    return <LoginScreen state={state} onLogin={setActor} />;
-  }
-
+  const { actor, state } = data;
+  const loading = busy;
+  const run: BankCtx["run"] = async (fn) => {
+    if (pending.current) {
+      setNotice({ tone: "error", text: "Trwa odświeżanie. Spróbuj ponownie." });
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    try {
+      const command = await fn(state, bankNow(state));
+      const body = { action: "run", id: crypto.randomUUID(), command };
+      const result = await request(body).catch((e) => {
+        if (e instanceof TypeError || (e instanceof Error && "status" in e && (e.status === 409 || e.status === 503)))
+          return request(body);
+        throw e;
+      });
+      setData(result);
+      setNotice({ tone: "success", text: result.message });
+    } catch (e) {
+      if (e instanceof Error && "status" in e) {
+        if (e.status === 401) setData(null);
+        if (e.status === 409)
+          await request({ action: "refresh" })
+            .then(setData)
+            .catch(() => setData(null));
+      }
+      setNotice({ tone: "error", text: e instanceof Error ? e.message : "Błąd operacji." });
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const client = actor.type === "client" ? state.clients.find((c) => c.id === actor.id) : undefined;
+  const accounts = client ? clientAccounts(state, client).filter((a) => a.status !== "closed") : [];
+  const active =
+    actor.type === "client"
+      ? (accounts.find((a) => a.id === selected) ?? accounts[0])
+      : state.accounts.find((a) => a.ownerType === "bank");
+  const activeAccountId = active?.id ?? "";
+  const now = bankNow(state, real);
+  const ctx = { state, actor, run, busy, accounts, activeAccountId, setActiveAccountId: setSelected, now };
   return (
     <div className="min-h-screen bg-slate-50 pb-10">
       <header className="sticky top-0 z-20 border-b border-red-100 bg-white/95 backdrop-blur">
@@ -120,12 +119,23 @@ export function BankApp() {
               <div className="text-lg font-extrabold leading-tight tracking-tight text-slate-900">
                 Bank<span className="text-red-600">Sawrk</span>
               </div>
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">bank do nauki i zabawy</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                bank do nauki i zabawy
+              </div>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="order-last text-right text-xs text-slate-600 sm:order-none">
+            {now.toLocaleString("pl-PL")} · {SPEED_LABEL(state.clock.speed)}
+          </div>
+          <div className="order-last flex w-full flex-wrap items-center gap-2 md:order-none md:w-auto">
             <Badge color={actor.role === "client" ? "blue" : actor.role === "manager" ? "red" : "amber"}>
-              {actor.role === "client" ? "Klient" : actor.role === "manager" ? "Menedżer" : "Pracownik banku"}
+              {actor.role === "admin"
+                ? "Administrator"
+                : actor.role === "client"
+                  ? "Klient"
+                  : actor.role === "manager"
+                    ? "Menedżer"
+                    : "Pracownik banku"}
             </Badge>
             <span className="text-sm font-bold text-slate-800">{actor.name}</span>
             <button
@@ -137,76 +147,183 @@ export function BankApp() {
             >
               <RefreshCw className={cx("h-4 w-4", loading && "animate-spin")} />
             </button>
+            {data.actor.type === "client" ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                  title="Powiadomienia"
+                  aria-label="Powiadomienia"
+                >
+                  <Bell className="h-4 w-4" />
+                  {(() => {
+                    const unread = (data.state.notifications ?? []).filter((n) => n.clientId === data.actor.id && !n.read).length;
+                    if (unread <= 0) return null;
+                    return (
+                      <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    );
+                  })()}
+                </button>
+                {notifOpen ? (
+                  <div className="absolute right-0 top-11 z-40 w-80 max-h-96 overflow-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-lg">
+                    {(() => {
+                      const list = (data.state.notifications ?? []).filter((n) => n.clientId === data.actor.id).slice(0, 20);
+                      const unread = list.filter((n) => !n.read).length;
+                      return (
+                        <>
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-sm font-extrabold text-slate-900">Powiadomienia {unread > 0 ? `· ${unread} nowych` : ""}</span>
+                            <button
+                              type="button"
+                              disabled={unread === 0}
+                              onClick={() => void run(() => ({ name: "markAllNotificationsRead", input: {} } as any))}
+                              className="text-xs font-bold text-red-600 disabled:opacity-40"
+                            >
+                              Oznacz wszystkie
+                            </button>
+                          </div>
+                          {list.length === 0 ? (
+                            <div className="px-2 py-4 text-sm text-slate-500">Brak powiadomień.</div>
+                          ) : (
+                            <ul className="divide-y divide-slate-100">
+                              {list.map((n) => (
+                                <li key={n.id} className="flex items-start justify-between gap-2 px-2 py-2 text-sm">
+                                  <div>
+                                    <div className={cx("font-bold", !n.read && "text-red-700")}>{!n.read ? "Nowe · " : ""}{n.title}</div>
+                                    <div className="text-xs text-slate-500">{n.body}</div>
+                                  </div>
+                                  {!n.read ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void run(() => ({ name: "markNotificationRead", input: { id: n.id } } as any))}
+                                      className="shrink-0 text-xs font-bold text-red-600"
+                                    >
+                                      Przeczytane
+                                    </button>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <Btn
               size="sm"
+              disabled={busy}
               variant="secondary"
-              onClick={() => {
-                setActor(null);
-                setNotice(null);
+              onClick={async () => {
+                if (pending.current) return;
+                pending.current = true;
+                setBusy(true);
+                try {
+                  await request({ action: "logout" });
+                  setData(null);
+                  setNotice(null);
+                } catch {
+                  setNotice({ tone: "error", text: "Wylogowanie nie powiodło się. Spróbuj ponownie." });
+                } finally {
+                  pending.current = false;
+                  setBusy(false);
+                }
               }}
             >
               <LogOut className="h-4 w-4" /> Wyloguj
             </Btn>
           </div>
+          <div className="ml-auto max-w-[55%] text-right text-xs text-slate-600">
+            <div className="truncate">{actor.type === "client" ? active?.name : "Rachunek banku"}</div>
+            <strong className="text-base text-red-700">{active ? fmtPln(active.balance) : "Brak konta"}</strong>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl space-y-4 px-4 pt-4">
+        {loadError && <Alert tone="error">{loadError}</Alert>}
         {notice ? (
-          <div className="flex items-start justify-between gap-3">
-            <div className={cx("flex-1 rounded-xl border px-4 py-3 text-sm font-semibold", notice.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800")}>
+          <div
+            role="status"
+            className="fixed bottom-3 left-1/2 z-30 flex max-h-40 w-11/12 max-w-xl -translate-x-1/2 items-start gap-2 overflow-auto rounded-xl bg-white p-2 shadow-lg"
+          >
+            <div
+              className={cx(
+                "flex-1 rounded-xl border px-4 py-3 text-sm font-semibold",
+                notice.tone === "error"
+                  ? "border-red-200 bg-red-50 text-red-800"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-800",
+              )}
+            >
               {notice.text}
             </div>
-            <button type="button" onClick={() => setNotice(null)} className="mt-1 cursor-pointer text-xs font-bold text-slate-400 hover:text-slate-600">
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="mt-1 cursor-pointer text-xs font-bold text-slate-400 hover:text-slate-600"
+            >
               Zamknij
             </button>
           </div>
         ) : null}
         {actor.type === "client" ? (
-          <ClientView key={actor.id} ctx={{ state, actor, run, busy }} />
+          <ClientView key={activeAccountId} ctx={ctx} />
         ) : actor.role === "teller" ? (
-          <TellerView key={actor.id} ctx={{ state, actor, run, busy }} />
+          <TellerView key={actor.id} ctx={ctx} />
         ) : (
-          <ManagerView key={actor.id} ctx={{ state, actor, run, busy }} />
+          <ManagerView key={actor.id} ctx={ctx} />
         )}
       </main>
     </div>
   );
 }
 
-function LoginScreen({ state, onLogin }: { state: BankState; onLogin: (a: Actor) => void }) {
-  const [role, setRole] = useState<"client" | "staff" | "manager">("client");
+function LoginScreen({ onLogin }: { onLogin: (result: Result, firm: boolean) => void }) {
+  const [role, setRole] = useState<"client" | "staff" | "manager" | "admin" | "business">("client");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
 
-  function submit() {
+  async function submit() {
     setErr("");
     try {
-      if (role === "client") {
-        const usePin = pin.trim().length > 0 && !email.trim();
-        const c = usePin ? loginClientPin(state, pin) : loginClient(state, email, password);
-        const a = clientActor(state, c.id);
-        if (!a) throw new Error("Nie znaleziono klienta.");
-        onLogin(a);
-      } else {
-        const st = loginStaff(state, pin);
-        const a = staffActor(state, st.id);
-        if (!a) throw new Error("Nie znaleziono pracownika.");
-        if (role === "manager" && a.role !== "manager") throw new Error("Ten PIN należy do pracownika. Wybierz „Pracownik banku”.");
-        if (role === "staff" && a.role !== "teller") throw new Error("Ten PIN należy do menedżera. Wybierz „Menedżer”.");
-        onLogin(a);
-      }
+      onLogin(await request({ action: "login", role, email, password, pin }), role === "business");
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Nie udało się zalogować.");
+      setErr(e instanceof Error ? e.message : "Błąd logowania.");
     }
   }
-
-  const roles: { id: "client" | "staff" | "manager"; label: string; icon: React.ReactNode; desc: string }[] = [
-    { id: "client", label: "Klient", icon: <UserRound className="h-5 w-5" />, desc: "Konta, karty, przelewy, kod, lokaty, kredyty" },
-    { id: "staff", label: "Pracownik banku", icon: <ShieldCheck className="h-5 w-5" />, desc: "Obsługa klientów, gotówka, wnioski kredytowe, terminal" },
-    { id: "manager", label: "Menedżer", icon: <Landmark className="h-5 w-5" />, desc: "Decyzje kredytowe, statystyki, wynagrodzenia, podatki" },
+  const roles: {
+    id: "client" | "staff" | "manager" | "admin" | "business";
+    label: string;
+    icon: React.ReactNode;
+    desc: string;
+  }[] = [
+    {
+      id: "client",
+      label: "Klient",
+      icon: <UserRound className="h-5 w-5" />,
+      desc: "Konta, karty, przelewy, kod, lokaty, kredyty",
+    },
+    { id: "business", label: "Firma", icon: <Landmark />, desc: "Właściciel firmy lub sklepu · faktury i zlecenia" },
+    { id: "admin", label: "Administrator", icon: <ShieldCheck />, desc: "Zarządzanie bankiem i personelem" },
+    {
+      id: "staff",
+      label: "Pracownik banku",
+      icon: <ShieldCheck className="h-5 w-5" />,
+      desc: "Obsługa klientów, gotówka, wnioski kredytowe, terminal",
+    },
+    {
+      id: "manager",
+      label: "Menedżer",
+      icon: <Landmark className="h-5 w-5" />,
+      desc: "Decyzje kredytowe, statystyki, wynagrodzenia, podatki",
+    },
   ];
 
   return (
@@ -220,11 +337,13 @@ function LoginScreen({ state, onLogin }: { state: BankState; onLogin: (a: Actor)
             <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">
               Bank<span className="text-red-600">Sawrk</span>
             </h1>
-            <p className="text-sm font-medium text-slate-500">Symulator banku do nauki i zabawy. Wybierz rolę i zaloguj się.</p>
+            <p className="text-sm font-medium text-slate-500">
+              Symulator banku do nauki i zabawy. Wybierz rolę i zaloguj się.
+            </p>
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
+        <div className="grid gap-4 mx-auto max-w-xl">
           <Card className="p-5">
             <div className="space-y-2">
               {roles.map((r) => (
@@ -233,15 +352,24 @@ function LoginScreen({ state, onLogin }: { state: BankState; onLogin: (a: Actor)
                   type="button"
                   onClick={() => {
                     setRole(r.id);
+                    setEmail("");
+                    setPassword("");
                     setErr("");
                     setPin("");
                   }}
                   className={cx(
                     "flex w-full cursor-pointer items-center gap-3 rounded-2xl border px-4 py-3 text-left transition",
-                    role === r.id ? "border-red-500 bg-red-50 ring-4 ring-red-500/10" : "border-slate-200 bg-white hover:bg-slate-50",
+                    role === r.id
+                      ? "border-red-500 bg-red-50 ring-4 ring-red-500/10"
+                      : "border-slate-200 bg-white hover:bg-slate-50",
                   )}
                 >
-                  <span className={cx("flex h-10 w-10 shrink-0 items-center justify-center rounded-xl", role === r.id ? "bg-red-600 text-white" : "bg-slate-100 text-slate-600")}>
+                  <span
+                    className={cx(
+                      "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl",
+                      role === r.id ? "bg-red-600 text-white" : "bg-slate-100 text-slate-600",
+                    )}
+                  >
                     {r.icon}
                   </span>
                   <span>
@@ -252,70 +380,64 @@ function LoginScreen({ state, onLogin }: { state: BankState; onLogin: (a: Actor)
               ))}
             </div>
 
-            <div className="mt-5 space-y-3">
+            <div
+              className="mt-5 space-y-3"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && e.target instanceof HTMLInputElement) submit();
+              }}
+            >
               {err ? <Alert tone="error">{err}</Alert> : null}
-              {role === "client" ? (
+              {role !== "staff" && role !== "manager" ? (
                 <>
-                  <Field label="E-mail">
-                    <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="anna@bank.pl" autoComplete="off" />
+                  <Field label={role === "admin" ? "Login" : "E-mail"}>
+                    <Input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
                   </Field>
                   <Field label="Hasło">
-                    <Input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="hasło" type="password" autoComplete="off" />
+                    <Input
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="hasło"
+                      type="password"
+                      autoComplete="off"
+                    />
                   </Field>
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">
-                    <span className="h-px flex-1 bg-slate-200" /> albo PIN demo <span className="h-px flex-1 bg-slate-200" />
-                  </div>
-                  <Field label="PIN klienta (wpisz PIN i zostaw e-mail pusty)">
-                    <Input value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="np. 1234" inputMode="numeric" className="font-mono text-lg tracking-widest" />
-                  </Field>
+                  {role !== "admin" && (
+                    <>
+                      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                        <span className="h-px flex-1 bg-slate-200" /> albo PIN{" "}
+                        <span className="h-px flex-1 bg-slate-200" />
+                      </div>
+                      <Field label="PIN klienta (wpisz PIN i zostaw e-mail pusty)">
+                        <Input
+                          type="password"
+                          value={pin}
+                          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                          placeholder="np. 1234"
+                          inputMode="numeric"
+                          className="font-mono text-lg tracking-widest"
+                        />
+                      </Field>
+                    </>
+                  )}
                 </>
               ) : (
                 <Field label="PIN pracownika banku">
-                  <Input value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder={role === "manager" ? "np. 2002" : "np. 1001"} inputMode="numeric" className="font-mono text-lg tracking-widest" onKeyDown={(e) => e.key === "Enter" && submit()} />
+                  <Input
+                    type="password"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    inputMode="numeric"
+                    className="font-mono text-lg tracking-widest"
+                  />
                 </Field>
               )}
               <Btn className="w-full" size="lg" onClick={submit}>
                 Zaloguj się
               </Btn>
               <p className="text-xs text-slate-500">
-                Konto pracownika i menedżera nie ma pieniędzy. Służy do obsługi banku i wypłaty wynagrodzeń pracowników banku.
+                Konto pracownika i menedżera nie ma pieniędzy. Służy do obsługi banku i wypłaty wynagrodzeń pracowników
+                banku.
               </p>
-            </div>
-          </Card>
-
-          <Card className="p-5">
-            <div className="mb-3 text-sm font-extrabold text-slate-900">Dane demo</div>
-            <div className="space-y-3 text-sm">
-              <div className="rounded-xl bg-slate-50 p-3">
-                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">Klienci (e-mail / hasło / PIN)</div>
-                <ul className="space-y-1 text-slate-700">
-                  <li><b>Anna Nowak</b> · anna@bank.pl · anna123 · PIN 1234</li>
-                  <li><b>Jan Kowalski</b> · jan@bank.pl · jan123 · PIN 2345</li>
-                  <li><b>Maria Wiśniewska</b> · maria@bank.pl · maria123 · PIN 3456</li>
-                </ul>
-                <div className="mt-1 text-xs text-slate-500">PIN klienta potwierdza też płatność kodem.</div>
-              </div>
-              <div className="rounded-xl bg-slate-50 p-3">
-                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">Pracownicy banku (PIN)</div>
-                <ul className="space-y-1 text-slate-700">
-                  <li><b>Marek Kasjer</b> – pracownik · PIN 1001</li>
-                  <li><b>Ola Bankowa</b> – pracownik · PIN 1002</li>
-                  <li><b>Ewa Kierownik</b> – menedżer · PIN 2002</li>
-                </ul>
-              </div>
-              <div className="rounded-xl bg-slate-50 p-3">
-                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">Karty (PIN karty)</div>
-                <ul className="space-y-1 text-slate-700">
-                  <li>Anna · 5160 0000 1111 2222 · PIN 4321</li>
-                  <li>Jan · 5160 0000 3333 4444 · PIN 5432</li>
-                  <li>Maria · 5160 0000 5555 6666 · PIN 6543</li>
-                </ul>
-              </div>
-              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-                Konto firmowe sklepu: <span className="font-mono">12 1020 0001 0000 0000 0000 0505</span> (do przelewów i płatności kodem).
-                Konto firmowe klientki Marii: <span className="font-mono">…0404</span>. Konto Anny: <span className="font-mono">…0101</span>, Jana: <span className="font-mono">…0202</span>.
-                Pełne numery są w zakładce „Konta i karty” po zalogowaniu.
-              </div>
             </div>
           </Card>
         </div>
