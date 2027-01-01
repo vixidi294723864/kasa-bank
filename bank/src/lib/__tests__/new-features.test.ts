@@ -24,6 +24,7 @@ function seeded(now: Date): BankState {
   ensureBankExtras(s, now);
   const pln = openAccount(s, { clientId: "cli_a", kind: "personal" }, now).account;
   pln.balance = 100000;
+  s.accounts.push({ id: "acc_store", ownerId: "store_demo", ownerType: "store", kind: "business", name: "Sklep", number: "12102000010000000000000505", balance: 0, status: "active", createdAt: now.toISOString(), parentId: null, dailyLimit: null, currency: "PLN" });
   s.cards.push({ id: "card_a", accountId: pln.id, clientId: "cli_a", number: "5160000011112222", barcode: "5901000000014", pin: "1234", limitSingle: 100000, limitDaily: 300000, active: true, virtual: true, createdAt: now.toISOString(), spentToday: 0, spentDay: "" });
   return s;
 }
