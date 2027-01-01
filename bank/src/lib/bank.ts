@@ -23,6 +23,7 @@ export interface BankStaff {
   role: "teller" | "manager";
   pin: string;
   accountId: string;
+  clientId?: string;
 }
 
 export interface BankAdmin {
@@ -2392,7 +2393,7 @@ export function createBankEmployee(
   };
   state.clients.push(client);
   state.accounts.push(account);
-  state.staff.push({ id: nid(state, "st"), name, role: input.role === "manager" ? "manager" : "teller", pin, accountId: account.id });
+  state.staff.push({ id: nid(state, "st"), name, role: input.role === "manager" ? "manager" : "teller", pin, accountId: account.id, clientId: client.id });
   return `Pracownik banku ${name} (${input.role === "manager" ? "menedżer" : "pracownik"}) dodany. PIN: ${pin}. Konto osobiste do wynagrodzeń: ${account.number}. Logowanie klienta tym samym PIN-em.`;
 }
 
