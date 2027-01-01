@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CameraModal } from "@/components/CameraModal";
-import { Alert, Badge, Btn, Input, cx, EmptyState } from "@/components/ui";
+import { Alert, Badge, Btn, Field, Input, Modal, cx, EmptyState } from "@/components/ui";
+import { approvalsCoverCart, cartDigest, normalizeScope, requiredScopes, scopeKey, type CartSnapshot, type DiscountScope } from "@/lib/discount-approval";
 import {
   addToCart,
   appliedFromDiscount,
@@ -106,6 +107,16 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
   const [promoOff, setPromoOff] = useState<Set<string>>(() => new Set());
   const [managerLogin, setManagerLogin] = useState<"cart" | "receipt" | null>(null);
   const [managerCamera, setManagerCamera] = useState(false);
+  // Zgody menedżera na rabat niestandardowy lub wyłączenie promocji – ważne 2 minuty, jednorazowe.
+  const [approvals, setApprovals] = useState<{ id: string; scope: DiscountScope; cartDigest: string }[]>([]);
+  const [pendingApproval, setPendingApproval] = useState<{
+    scope: DiscountScope;
+    digest: string;
+    nextApplied: AppliedDiscount[];
+    nextPromoOff: Set<string>;
+  } | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
   const [oneTimeScanner, setOneTimeScanner] = useState(false);
   const [pointsFor, setPointsFor] = useState<Customer | null>(null);
 
@@ -321,9 +332,30 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     setApplied((prev) => (prev.some((a) => a.key === d.id) ? prev : [...prev, appliedFromDiscount(d)]));
   }
 
+  function cartSnapshotFor(nextApplied: AppliedDiscount[], nextPromoOff: Set<string>, nextLines = lines, nextCustomerId = customerId): CartSnapshot {
+    return {
+      lines: nextLines.map((l) => ({ productId: l.productId, qty: l.qty })),
+      customerId: nextCustomerId,
+      applied: nextApplied.map((a) => ({ key: a.key, name: a.name, type: a.type, value: a.value })),
+      promoOff: [...nextPromoOff],
+    };
+  }
+
+  function requestApproval(scope: DiscountScope, nextApplied: AppliedDiscount[], nextPromoOff: Set<string>) {
+    const snapshot = cartSnapshotFor(nextApplied, nextPromoOff);
+    setApprovalError("");
+    setPendingApproval({ scope, digest: cartDigest(snapshot), nextApplied, nextPromoOff });
+  }
+
   function addCustomDiscount(name: string, type: "percent" | "amount", value: number) {
     if (blockIfCannotUse()) return;
-    setApplied((prev) => [...prev, { key: newId("cus"), name, type, value }]);
+    const scope = normalizeScope({ kind: "custom", type, value });
+    if (!scope) {
+      showFlash(false, "Nieprawidłowa wartość rabatu.");
+      return;
+    }
+    const nextApplied = [...applied, { key: newId("cus"), name, type, value }];
+    requestApproval(scope, nextApplied, promoOff);
   }
 
   /* ------------------------------ skaner ------------------------------ */
@@ -531,12 +563,57 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   function togglePromoForReceipt(id: string) {
     if (!canCustom || blockIfCannotUse()) return;
-    setPromoOff((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    const next = new Set(promoOff);
+    if (next.has(id)) {
+      next.delete(id);
+      // Włączenie promocji z powrotem nie wymaga zgody – usuwa tylko wyjątek.
+      setPromoOff(next);
+      setApprovals((prev) => prev.filter((a) => a.scope.kind !== "promo_off"));
+      return;
+    }
+    next.add(id);
+    const scope = normalizeScope({ kind: "promo_off", promotionIds: [...next].sort() });
+    if (!scope) return;
+    requestApproval(scope, applied, next);
+  }
+
+  async function submitApproval(card: string, pin: string) {
+    if (!pendingApproval || approvalBusy) return;
+    setApprovalBusy(true);
+    setApprovalError("");
+    try {
+      const response = await fetch("/api/kasa-discount-approval", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          card,
+          pin,
+          scope: pendingApproval.scope,
+          cartDigest: pendingApproval.digest,
+        }),
+      });
+      const data = (await response.json()) as { ok?: boolean; approval?: string; error?: string };
+      if (!response.ok || !data.ok || !data.approval) {
+        setApprovalError(data.error ?? "Nie udało się potwierdzić rabatu.");
+        return;
+      }
+      const approvalId = data.approval;
+      const approvedScope = pendingApproval.scope;
+      const approvedDigest = pendingApproval.digest;
+      setApprovals((prev) => [
+        ...prev.filter((a) => !(a.scope.kind === approvedScope.kind && a.cartDigest !== approvedDigest)),
+        { id: approvalId, scope: approvedScope, cartDigest: approvedDigest },
+      ]);
+      setApplied(pendingApproval.nextApplied);
+      setPromoOff(new Set(pendingApproval.nextPromoOff));
+      setPendingApproval(null);
+      showFlash(true, "Wyjątek zatwierdzony PIN-em menedżera – tylko ten paragon.");
+    } catch {
+      setApprovalError("Usługa jest chwilowo niedostępna.");
+    } finally {
+      setApprovalBusy(false);
+    }
   }
 
   async function saveCustomerPoints(c: Customer, newPoints: number) {
@@ -618,6 +695,41 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       showFlash(false, g.reason ?? "Nie możesz teraz korzystać z kasy.");
       throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
     }
+    // Wyjątki (rabat niestandardowy, wyłączenie promocji) wymagają ważnej zgody menedżera
+    // związanej z tym koszykiem. Zużywamy zgodę jednorazowo przed zapisem paragonu.
+    const snapshot = cartSnapshotFor(applied, promoOff);
+    const digest = cartDigest(snapshot);
+    if (!approvalsCoverCart(snapshot, approvals)) {
+      setShowPayment(false);
+      showFlash(false, "Koszyk lub rabat się zmienił. Potwierdź wyjątek PIN-em menedżera ponownie.");
+      throw new Error("Brak zgody menedżera na wyjątek.");
+    }
+    for (const scope of requiredScopes(snapshot)) {
+      const approval = approvals.find((a) => a.cartDigest === digest && scopeKey(a.scope) === scopeKey(scope));
+      if (!approval) {
+        setShowPayment(false);
+        throw new Error("Brak zgody menedżera na wyjątek.");
+      }
+      let response: Response;
+      try {
+        response = await fetch("/api/kasa-discount-approval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "consume", approval: approval.id, scope, cartDigest: digest }),
+        });
+      } catch {
+        setShowPayment(false);
+        showFlash(false, "Nie udało się potwierdzić zgody menedżera. Spróbuj ponownie.");
+        throw new Error("Brak połączenia z usługą zgód.");
+      }
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setShowPayment(false);
+        showFlash(false, data.error ?? "Zgoda menedżera jest nieprawidłowa. Potwierdź wyjątek ponownie.");
+        throw new Error(data.error ?? "Nieprawidłowa zgoda menedżera.");
+      }
+    }
+    setApprovals([]);
     const now = new Date();
     const counter = store.receiptCounter + 1;
     const number = `${String(counter).padStart(4, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
@@ -690,6 +802,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     setLines([]);
     setApplied([]);
     setPromoOff(new Set());
+    setApprovals([]);
     setCustomerId(null);
     setAppliedCoupon(null);
     setShowCoupons(false);
@@ -1228,6 +1341,20 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
         />
       ) : null}
 
+      {pendingApproval ? (
+        <ApprovalModal
+          title={pendingApproval.scope.kind === "custom" ? "Potwierdź rabat niestandardowy" : "Potwierdź wyłączenie promocji"}
+          busy={approvalBusy}
+          error={approvalError}
+          defaultCard={elevated ? managerCardCode(elevated) : ""}
+          onSubmit={submitApproval}
+          onClose={() => {
+            setPendingApproval(null);
+            setApprovalError("");
+          }}
+        />
+      ) : null}
+
       {managerLogin ? (
         <ManagerLoginModal
           mode={managerLogin}
@@ -1400,5 +1527,75 @@ function CartRow({
         <Trash2 className="h-4 w-4" />
       </button>
     </li>
+  );
+}
+
+/* ------------------------------ ZGODA MENEDŻERA NA WYJĄTEK ------------------------------ */
+
+function ApprovalModal({
+  title,
+  busy,
+  error,
+  defaultCard,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  busy: boolean;
+  error: string;
+  defaultCard: string;
+  onSubmit: (card: string, pin: string) => void;
+  onClose: () => void;
+}) {
+  const [card, setCard] = useState(defaultCard);
+  const [pin, setPin] = useState("");
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanCard = card.replace(/\D/g, "");
+    const cleanPin = pin.replace(/\D/g, "");
+    if (cleanCard.length < 6 || cleanPin.length !== 4) return;
+    onSubmit(cleanCard, cleanPin);
+  }
+  return (
+    <Modal open onClose={onClose} title={title} subtitle="Karta menedżera lub właściciela tego sklepu i prywatny PIN" size="sm">
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <div className="flex items-start gap-3 rounded-2xl bg-violet-50 p-4 text-sm text-violet-900">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
+          <div>
+            <b>Sam kod karty nie wystarczy.</b> Potwierdź wyjątek PIN-em menedżera. Zgoda działa tylko na ten koszyk, wygasa po 2 minutach i można jej użyć jeden raz.
+          </div>
+        </div>
+        <Field label="Kod karty menedżera lub właściciela">
+          <Input
+            inputMode="numeric"
+            value={card}
+            onChange={(e) => setCard(e.target.value.replace(/\D/g, "").slice(0, 20))}
+            placeholder="np. 812345678"
+            className="text-center font-mono text-lg font-bold tracking-[0.2em]"
+            autoFocus={!defaultCard}
+          />
+        </Field>
+        <Field label="Prywatny PIN menedżera (4 cyfry)">
+          <Input
+            inputMode="numeric"
+            type="password"
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            placeholder="••••"
+            className="text-center font-mono text-2xl font-bold tracking-[0.5em]"
+            autoFocus={Boolean(defaultCard)}
+          />
+        </Field>
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Btn type="button" variant="secondary" onClick={onClose} disabled={busy}>
+            Anuluj
+          </Btn>
+          <Btn type="submit" disabled={busy || card.replace(/\D/g, "").length < 6 || pin.replace(/\D/g, "").length !== 4}>
+            <KeyRound className="h-4 w-4" /> {busy ? "Sprawdzam…" : "Potwierdź"}
+          </Btn>
+        </div>
+      </form>
+    </Modal>
   );
 }
