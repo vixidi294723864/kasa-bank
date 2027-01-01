@@ -50,8 +50,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Niedozwolona ścieżka." }, { status: 400 });
   }
 
-  // Zmiany danych wymagają aktywnej sesji PIN kasy.
-  if (method !== "GET" && method !== "HEAD") {
+  // Publiczne tylko to, co potrzebne do ekranu logowania.
+  const publicRead = method === "GET" && /^\/rest\/v1\/stores(\?.*)?$/.test(path);
+  const publicRpc = method === "POST" && /^\/rest\/v1\/rpc\/(kasa_pin_login|kasa_pin_bootstrap)(\?.*)?$/.test(path);
+  const isPublic = publicRead || publicRpc;
+
+  // Kazdy inny odczyt, zapis i RPC wymaga aktywnej sesji PIN.
+  if (!isPublic) {
     const token = sessionHash(req);
     if (!token) return NextResponse.json({ error: "Brak sesji." }, { status: 403 });
     try {
@@ -63,6 +68,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Brak sesji." }, { status: 403 });
     }
   }
+
 
   const forwardedHeaders: Record<string, string> = {};
   const incomingHeaders = body.headers || {};
