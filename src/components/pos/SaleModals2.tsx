@@ -64,6 +64,20 @@ export function PaymentModal({
     };
   }, [customer?.number]);
 
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ loyaltyCardNumber?: string }>).detail;
+      if (detail?.loyaltyCardNumber && detail.loyaltyCardNumber !== customer?.number) return;
+      setLoyaltyLinked(false);
+      if (!customer?.number) return;
+      import("@/lib/bank-integration").then(({ bankLoyaltyStatus }) =>
+        bankLoyaltyStatus({ loyaltyCardNumber: customer.number }).then((r) => setLoyaltyLinked(Boolean(r.linked))).catch(() => setLoyaltyLinked(false)),
+      );
+    };
+    window.addEventListener("loyalty-link-changed", handler);
+    return () => window.removeEventListener("loyalty-link-changed", handler);
+  }, [customer?.number]);
+
   const maxPoints = customer ? Math.min(customer.points, Math.floor(total) / 100) : 0;
   const pointsEntered = Number(pointsStr.replace(",", ".")) || 0;
   const pointsUsed = customer ? Math.max(0, Math.min(maxPoints, Math.round(pointsEntered * 100) / 100)) : 0;

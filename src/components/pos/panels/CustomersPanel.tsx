@@ -142,6 +142,7 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
       }
       setLoyaltyMsg(r.message);
       toast(r.message);
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("loyalty-link-changed", { detail: { loyaltyCardNumber: loyaltyNumber.trim() } }));
     } catch (e) {
       setLoyaltyMsg(e instanceof Error ? e.message : "Nie udało się powiązać karty.");
     } finally {
@@ -163,6 +164,7 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
       }
       setLoyaltyMsg(r.message);
       toast(r.message);
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("loyalty-link-changed", { detail: { loyaltyCardNumber: loyaltyNumber.trim() } }));
     } catch (e) {
       setLoyaltyMsg(e instanceof Error ? e.message : "Nie udało się zdjąć powiązania.");
     } finally {
