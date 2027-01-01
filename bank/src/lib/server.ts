@@ -340,6 +340,9 @@ export async function execute(s: State, a: Actor, c: Command) {
     case "saveRecipient":
       requireAccess(client);
       return bank.saveRecipient(s, { clientId: a.id, name: String(c.input.name ?? ""), accountNumber: String(c.input.accountNumber ?? ""), currency: c.input.currency as any, templateAmount: c.input.templateAmount as any, templateTitle: String(c.input.templateTitle ?? ""), favorite: Boolean(c.input.favorite) }, n);
+    case "updateRecipient":
+      requireAccess(client);
+      return bank.updateRecipient(s, { clientId: a.id, recipientId: String(c.input.recipientId), name: c.input.name as any, accountNumber: c.input.accountNumber as any, currency: c.input.currency as any, templateAmount: c.input.templateAmount as any, templateTitle: c.input.templateTitle as any, favorite: c.input.favorite as any }, n);
     case "deleteRecipient":
       requireAccess(client);
       return bank.deleteRecipient(s, { clientId: a.id, recipientId: String(c.input.recipientId) });

@@ -46,6 +46,7 @@ type Operation =
   | "recommendComplaint"
   | "decideComplaint"
   | "saveRecipient"
+  | "updateRecipient"
   | "deleteRecipient"
   | "toggleRecipientFavorite"
   | "setBudget"
@@ -77,6 +78,7 @@ type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & {
   recommendComplaint: Parameters<typeof bank.recommendComplaint>[1];
   decideComplaint: Parameters<typeof bank.decideComplaint>[1];
   saveRecipient: Parameters<typeof bank.saveRecipient>[1];
+  updateRecipient: Parameters<typeof bank.updateRecipient>[1];
   deleteRecipient: Parameters<typeof bank.deleteRecipient>[1];
   toggleRecipientFavorite: Parameters<typeof bank.toggleRecipientFavorite>[1];
   setBudget: { clientId: string; category: string; currency?: string; amount: number };

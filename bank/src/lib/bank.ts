@@ -3001,6 +3001,8 @@ export function saveRecipient(
   const number = String(input.accountNumber ?? "").trim().slice(0, 60);
   if (name.length < 2) throw new Error("Podaj nazwę odbiorcy.");
   if (number.length < 5) throw new Error("Podaj numer rachunku odbiorcy.");
+  const dup = (state.recipients ?? []).find((r) => r.clientId === client.id && r.accountNumber === number && r.id !== undefined);
+  if (dup) throw new Error("Taki odbiorca już istnieje na liście.");
   const currency: Currency = input.currency && CURRENCIES.includes(input.currency) ? input.currency : "PLN";
   const rec: Recipient = {
     id: nid(state, "rcp"),
@@ -3034,6 +3036,43 @@ export function toggleRecipientFavorite(state: BankState, input: { clientId: str
 
 export function qrPayload(recipient: Recipient, amount?: number, title?: string): string {
   return `BANKSIM1|${recipient.accountNumber}|${recipient.currency}|${amount ?? ""}|${(title ?? recipient.templateTitle ?? "").slice(0, 60)}`;
+}
+
+export function updateRecipient(
+  state: BankState,
+  input: { clientId: string; recipientId: string; name?: string; accountNumber?: string; currency?: Currency; templateAmount?: number | null; templateTitle?: string; favorite?: boolean },
+  now: Date = new Date(),
+): string {
+  const rec = (state.recipients ?? []).find((r) => r.id === input.recipientId && r.clientId === input.clientId);
+  if (!rec) throw new Error("Nie znaleziono odbiorcy.");
+  if (input.name != null) {
+    const n = String(input.name).trim().slice(0, 80);
+    if (n.length >= 2) rec.name = n;
+  }
+  if (input.accountNumber != null) {
+    const n = String(input.accountNumber).trim().slice(0, 60);
+    if (n.length >= 5) rec.accountNumber = n;
+  }
+  if (input.currency && CURRENCIES.includes(input.currency)) rec.currency = input.currency;
+  if (input.templateAmount !== undefined) rec.templateAmount = input.templateAmount != null ? Math.round(Number(input.templateAmount)) : null;
+  if (input.templateTitle != null) rec.templateTitle = String(input.templateTitle).trim().slice(0, 80);
+  if (input.favorite !== undefined) rec.favorite = Boolean(input.favorite);
+  return "Zaktualizowano odbiorcę.";
+}
+
+export function parseQrPayload(value: string): { accountNumber: string; currency: Currency; amount: number | null; title: string } {
+  const parts = String(value ?? "").trim().split("|");
+  if (parts[0] !== "BANKSIM1") throw new Error("Nieprawidłowy format QR (wersja).");
+  if (parts.length < 3) throw new Error("Niekompletny kod QR.");
+  const accountNumber = parts[1].trim();
+  const currency = (parts[2] || "PLN") as Currency;
+  if (!CURRENCIES.includes(currency)) throw new Error("Nieznana waluta w kodzie QR.");
+  if (accountNumber.length < 5) throw new Error("Nieprawidłowy numer rachunku w kodzie QR.");
+  const rawAmount = parts[3] ? Number(parts[3]) : NaN;
+  const amount = Number.isFinite(rawAmount) && rawAmount >= 0 ? Math.round(rawAmount) : null;
+  if (parts[3] && (!Number.isFinite(rawAmount) || rawAmount < 0)) throw new Error("Nieprawidłowa kwota w kodzie QR.");
+  const title = (parts[4] ?? "").slice(0, 60);
+  return { accountNumber, currency, amount, title };
 }
 
 /* ------------------------------ UP-06 powiadomienia: komendy ------------------------------ */

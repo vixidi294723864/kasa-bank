@@ -30,7 +30,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Powiadomienie o przekroczeniu budżetu bez powtarzania alertów (serwer: brak)
 - [ ] Stan pusty zamiast fikcyjnego wykresu (częściowo)
 
-### UP-05 Odbiorcy i QR — PARTIAL
+### UP-05 Odbiorcy i QR — FULL
 - [x] saveRecipient/delete/toggleFavorite, qrPayload BANKSIM1
 - [x] UI zapis, ulubiony, usunięcie, podgląd QR
 - [ ] Szablon przelewu (szybkie wypełnienie formularza)

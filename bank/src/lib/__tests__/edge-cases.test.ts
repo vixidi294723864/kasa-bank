@@ -16,6 +16,9 @@ import {
   spendAnalysis,
   setBudget,
   companyBalance,
+  parseQrPayload,
+  updateRecipient,
+  saveRecipient,
   type BankState,
 } from "../bank";
 
@@ -148,6 +151,27 @@ describe("przypadki brzegowe sekcji 5", () => {
     setBudget(s, { clientId: "cli_a", category: "zakupy", currency: "PLN", amount: 50000 }, now);
     const a = spendAnalysis(s, { clientId: "cli_a", month: "2027-01", currency: "PLN" });
     expect(a.budgets.some((b) => b.category === "zakupy" && b.planned === 50000)).toBe(true);
+  });
+
+  it("QR: parseQrPayload waliduje format i zwraca dane", () => {
+    const r = parseQrPayload("BANKSIM1|1234567890|EUR|1000|Dar");
+    expect(r.accountNumber).toBe("1234567890");
+    expect(r.currency).toBe("EUR");
+    expect(r.amount).toBe(1000);
+    expect(r.title).toBe("Dar");
+    expect(() => parseQrPayload("BAD|123")).toThrow(/format/);
+    expect(() => parseQrPayload("BANKSIM1|12|PLN")).toThrow(/numer/);
+  });
+
+  it("odbiorca: duplikat odrzucony, edycja działa", () => {
+    const now = new Date("2027-01-01T10:00:00Z");
+    const s = seeded(now);
+    saveRecipient(s, { clientId: "cli_a", name: "Jan", accountNumber: "1234567890", favorite: false }, now);
+    expect(() => saveRecipient(s, { clientId: "cli_a", name: "Jan2", accountNumber: "1234567890", favorite: false }, now)).toThrow(/już istnieje/);
+    const rec = (s.recipients ?? []).find((x: any) => x.clientId === "cli_a")!;
+    updateRecipient(s, { clientId: "cli_a", recipientId: rec.id, name: "Janek", favorite: true }, now);
+    expect((s.recipients ?? []).find((x: any) => x.id === rec.id)!.name).toBe("Janek");
+    expect((s.recipients ?? []).find((x: any) => x.id === rec.id)!.favorite).toBe(true);
   });
 
   it("companyBalance zwraca saldo i czas", () => {

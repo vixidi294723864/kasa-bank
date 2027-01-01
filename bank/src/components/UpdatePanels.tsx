@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { command } from "@/lib/command";
-import { activeTariff, fxQuote, fxTable, accountStatement, spendAnalysis, saveRecipient, deleteRecipient, toggleRecipientFavorite, qrPayload, setCardControls, atmWithdraw, atmDeposit, openTellerShift, closeTellerShift, createServiceTicket, assignServiceTicket, updateServiceTicket, submitComplaint, assignComplaint, recommendComplaint, decideComplaint, markNotificationRead, markAllNotificationsRead, bankDashboard, companyBalance, type Currency, type Recipient } from "@/lib/bank";
+import { activeTariff, fxQuote, fxTable, accountStatement, spendAnalysis, saveRecipient, updateRecipient, deleteRecipient, toggleRecipientFavorite, qrPayload, parseQrPayload, setCardControls, atmWithdraw, atmDeposit, openTellerShift, closeTellerShift, createServiceTicket, assignServiceTicket, updateServiceTicket, submitComplaint, assignComplaint, recommendComplaint, decideComplaint, markNotificationRead, markAllNotificationsRead, bankDashboard, companyBalance, type Currency, type Recipient } from "@/lib/bank";
 import { Badge, Btn, Card, Field, Input, SectionTitle, Select, cx } from "./ui";
 import { fmtCur, fmtDate, fmtDateTime, fmtPln, parsePln } from "@/lib/format";
 import type { BankCtx } from "./ctx";
@@ -516,18 +516,108 @@ export function RecipientsPanel({ ctx }: { ctx: BankCtx }) {
   const [amount, setAmount] = useState("");
   const [title, setTitle] = useState("");
   const [selected, setSelected] = useState<Recipient | null>(null);
+  const [editing, setEditing] = useState<Recipient | null>(null);
+  const [qrInput, setQrInput] = useState("");
+  const [qrPreview, setQrPreview] = useState<ReturnType<typeof parseQrPayload> | null>(null);
+  const [qrError, setQrError] = useState("");
+
+  function resetForm() {
+    setName(""); setNumber(""); setAmount(""); setTitle("");
+  }
+
+  function startEdit(r: Recipient) {
+    setEditing(r);
+    setName(r.name);
+    setNumber(r.accountNumber);
+    setAmount(r.templateAmount != null ? String(r.templateAmount / 100) : "");
+    setTitle(r.templateTitle);
+  }
+
   return (
     <>
       <SectionTitle sub="Zapisani odbiorcy, szablony przelewu i QR (skan tylko przygotowuje podgląd; użytkownik potwierdza).">Odbiorcy i QR</SectionTitle>
       <Card className="space-y-3 p-5">
+        <div className="font-bold">{editing ? "Edytuj odbiorcę" : "Dodaj odbiorcę"}</div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Nazwa"><Input value={name} disabled={ctx.busy} onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="Numer rachunku"><Input value={number} disabled={ctx.busy} onChange={(e) => setNumber(e.target.value)} /></Field>
           <Field label="Domyślna kwota (zł)"><Input value={amount} disabled={ctx.busy} onChange={(e) => setAmount(e.target.value)} /></Field>
           <Field label="Domyślny tytuł"><Input value={title} disabled={ctx.busy} onChange={(e) => setTitle(e.target.value)} /></Field>
         </div>
-        <Btn disabled={ctx.busy || name.trim().length < 2 || number.trim().length < 5} onClick={() => void ctx.run(() => { const a = parsePln(amount); return command("saveRecipient", { clientId: ctx.actor.id, name, accountNumber: number, templateAmount: a ?? undefined, templateTitle: title, favorite: false }); })}>Zapisz odbiorcę</Btn>
+        <div className="flex gap-2">
+          <Btn
+            disabled={ctx.busy || name.trim().length < 2 || number.trim().length < 5}
+            onClick={() => {
+              const a = parsePln(amount);
+              void ctx.run(() => {
+                if (editing) {
+                  return command("updateRecipient", { clientId: ctx.actor.id, recipientId: editing.id, name, accountNumber: number, templateAmount: a ?? undefined, templateTitle: title });
+                }
+                return command("saveRecipient", { clientId: ctx.actor.id, name, accountNumber: number, templateAmount: a ?? undefined, templateTitle: title, favorite: false });
+              });
+              setEditing(null);
+              resetForm();
+            }}
+          >
+            {editing ? "Zapisz zmiany" : "Zapisz odbiorcę"}
+          </Btn>
+          {editing ? <Btn variant="secondary" disabled={ctx.busy} onClick={() => { setEditing(null); resetForm(); }}>Anuluj</Btn> : null}
+        </div>
       </Card>
+
+      <Card className="space-y-3 p-5">
+        <div className="font-bold">Skan QR (wklej odczytany kod)</div>
+        <Field label="Kod QR (tekst)">
+          <Input value={qrInput} disabled={ctx.busy} onChange={(e) => { setQrInput(e.target.value); setQrError(""); setQrPreview(null); }} placeholder="BANKSIM1|..." />
+        </Field>
+        <div className="flex gap-2">
+          <Btn
+            variant="secondary"
+            disabled={ctx.busy || qrInput.trim().length === 0}
+            onClick={() => {
+              try {
+                setQrPreview(parseQrPayload(qrInput));
+                setQrError("");
+              } catch (e) {
+                setQrPreview(null);
+                setQrError((e as Error).message);
+              }
+            }}
+          >
+            Sprawdź kod
+          </Btn>
+        </div>
+        {qrError ? <div className="text-sm text-red-700">{qrError}</div> : null}
+        {qrPreview ? (
+          <div className="rounded-xl bg-slate-50 p-3 text-sm space-y-1">
+            <div className="font-bold">Podgląd przelewu (potwierdź świadomie)</div>
+            <div>Numer rachunku: <span className="font-mono">{qrPreview.accountNumber}</span></div>
+            <div>Waluta: {qrPreview.currency}</div>
+            <div>Kwota: {qrPreview.amount != null ? (qrPreview.amount / 100).toFixed(2) : "brak (uzupełnij)"}</div>
+            <div>Tytuł: {qrPreview.title || "brak"}</div>
+            <div className="text-xs text-slate-500">Skan nie jest autoryzacją. Użytkownik potwierdza przelew ręcznie.</div>
+            <Btn
+              size="sm"
+              disabled={ctx.busy}
+              onClick={() => {
+                void ctx.run(() => command("saveRecipient", {
+                  clientId: ctx.actor.id,
+                  name: "Z QR",
+                  accountNumber: qrPreview.accountNumber,
+                  currency: qrPreview.currency,
+                  templateAmount: qrPreview.amount ?? undefined,
+                  templateTitle: qrPreview.title,
+                  favorite: false,
+                }));
+                setQrInput(""); setQrPreview(null);
+              }}
+            >
+              Zapisz jako odbiorcę
+            </Btn>
+          </div>
+        ) : null}
+      </Card>
+
       <Card className="overflow-hidden">
         {list.length === 0 ? <div className="p-4 text-sm text-slate-500">Brak odbiorców.</div> : (
           <ul className="divide-y divide-slate-100">
@@ -536,9 +626,11 @@ export function RecipientsPanel({ ctx }: { ctx: BankCtx }) {
                 <div>
                   <div className="font-bold">{r.favorite ? "★ " : ""}{r.name}</div>
                   <div className="font-mono text-xs text-slate-500">{r.accountNumber} · {r.currency}</div>
+                  {r.templateAmount != null ? <div className="text-xs text-slate-500">Kwota: {(r.templateAmount / 100).toFixed(2)} · {r.templateTitle}</div> : null}
                 </div>
                 <div className="flex gap-2">
                   <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => setSelected(r)}>QR</Btn>
+                  <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => startEdit(r)}>Edytuj</Btn>
                   <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("toggleRecipientFavorite", { clientId: ctx.actor.id, recipientId: r.id }))}>Ulubiony</Btn>
                   <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("deleteRecipient", { clientId: ctx.actor.id, recipientId: r.id }))}>Usuń</Btn>
                 </div>
@@ -558,7 +650,6 @@ export function RecipientsPanel({ ctx }: { ctx: BankCtx }) {
     </>
   );
 }
-
 /* ---------- UP-06 Powiadomienia ---------- */
 export function NotificationsPanel({ ctx }: { ctx: BankCtx }) {
   const list = (ctx.state.notifications ?? []).filter((n) => n.clientId === ctx.actor.id);
