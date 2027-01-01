@@ -16,6 +16,8 @@ import {
   spendAnalysis,
   setBudget,
   companyBalance,
+  fxTable,
+  fxQuote,
   parseQrPayload,
   updateRecipient,
   saveRecipient,
@@ -172,6 +174,14 @@ describe("przypadki brzegowe sekcji 5", () => {
     updateRecipient(s, { clientId: "cli_a", recipientId: rec.id, name: "Janek", favorite: true }, now);
     expect((s.recipients ?? []).find((x: any) => x.id === rec.id)!.name).toBe("Janek");
     expect((s.recipients ?? []).find((x: any) => x.id === rec.id)!.favorite).toBe(true);
+  });
+
+  it("kantor: kursy deterministyczne w dwóch sesjach", () => {
+    const now = new Date("2027-03-10T10:00:00Z");
+    const a = fxTable(now);
+    const b = fxTable(new Date("2027-03-10T15:00:00Z"));
+    expect(a).toEqual(b);
+    expect(fxQuote("EUR","PLN",now).day).toBe(fxQuote("EUR","PLN",new Date("2027-03-10T15:00:00Z")).day);
   });
 
   it("companyBalance zwraca saldo i czas", () => {

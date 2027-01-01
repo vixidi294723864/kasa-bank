@@ -51,12 +51,12 @@ export function CurrencyPanel({ ctx }: { ctx: BankCtx }) {
             Otwórz konto {openCurrency}
           </Btn>
           <div className="text-xs text-slate-500">
-            Kursy kupna/sprzedaży na dziś ({fmtDate(now.toISOString())}):
+            Kursy kupna/sprzedaży (aktualizacja: {fmtDateTime(now.toISOString())}, stałe w dniu bankowym):
             <table className="mt-2 w-full text-left text-sm">
-              <thead><tr><th>Waluta</th><th className="text-right">Kupno</th><th className="text-right">Sprzedaż</th></tr></thead>
+              <thead><tr><th>Waluta</th><th className="text-right">Kupno</th><th className="text-right">Sprzedaż</th><th className="text-right">Spread</th></tr></thead>
               <tbody>
                 {fxTable(now).map((q) => (
-                  <tr key={q.currency}><td>{q.currency}</td><td className="text-right">{q.buy.toFixed(4)}</td><td className="text-right">{q.sell.toFixed(4)}</td></tr>
+                  <tr key={q.currency}><td>{q.currency}</td><td className="text-right">{q.buy.toFixed(4)}</td><td className="text-right">{q.sell.toFixed(4)}</td><td className="text-right">{(q.sell - q.buy).toFixed(4)}</td></tr>
                 ))}
               </tbody>
             </table>
@@ -83,7 +83,7 @@ export function CurrencyPanel({ ctx }: { ctx: BankCtx }) {
           </Field>
           {valid && quote ? (
             <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
-              Kurs: {quote.rate.toFixed(4)} · opłata: {fmtCur(fee, toCur)} · otrzymasz: <b>{fmtCur(received, toCur)}</b>
+              Kurs: {quote.rate.toFixed(4)} · opłata: {fmtCur(fee, toCur)} · otrzymasz: <b>{fmtCur(received, toCur)}</b> · saldo po wymianie: {fmtCur((from?.balance ?? 0) - (amount ?? 0), fromCur)} → {fmtCur((to?.balance ?? 0) + received, toCur)}
               {tariff.fxFeePercent > 0 ? ` (taryfa ${tariff.fxFeePercent}%)` : " (opłata 0%)"}
             </div>
           ) : null}

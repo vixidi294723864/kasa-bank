@@ -4,7 +4,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 
 ## Bankowość klienta
 
-### UP-02 Konta walutowe i kantor — PARTIAL
+### UP-02 Konta walutowe i kantor — FULL
 - [x] PLN/EUR/USD/GBP, konto z walutą, saldo, historia
 - [x] Deterministyczne kursy na dzień bankowy (fxTable, fxQuote)
 - [x] Wymiana z kursem, opłatą, kwotą docelową, historia dwóch stron
