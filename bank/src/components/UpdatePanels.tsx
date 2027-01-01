@@ -859,22 +859,56 @@ export function ShiftsPanel({ ctx }: { ctx: BankCtx }) {
 /* ---------- UP-14 Zgłoszenia ---------- */
 export function TicketsPanel({ ctx }: { ctx: BankCtx }) {
   const isStaff = ctx.actor.role === "teller" || ctx.actor.role === "manager" || ctx.actor.role === "admin";
-  const list = isStaff ? (ctx.state.serviceTickets ?? []) : (ctx.state.serviceTickets ?? []).filter((t) => t.clientId === ctx.actor.id);
+  const base = isStaff ? (ctx.state.serviceTickets ?? []) : (ctx.state.serviceTickets ?? []).filter((t) => t.clientId === ctx.actor.id);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [onlyUnassigned, setOnlyUnassigned] = useState(false);
+  const [onlyDelayed, setOnlyDelayed] = useState(false);
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("konto");
   const [ticketId, setTicketId] = useState("");
   const [status, setStatus] = useState("in_progress");
   const [note, setNote] = useState("");
+
+  const now = ctx.now.getTime();
+  const list = base.filter((t) => {
+    if (statusFilter !== "all" && t.status !== statusFilter) return false;
+    if (onlyUnassigned && t.assignedTo) return false;
+    if (onlyDelayed) {
+      const updated = Date.parse(t.updatedAt);
+      if (now - updated < 24 * 3600 * 1000) return false;
+    }
+    return true;
+  });
+
   return (
     <>
-      <SectionTitle sub="Zgłoszenia obsługi z numerem, kategorią i statusem.">Zgłoszenia</SectionTitle>
+      <SectionTitle sub="Zgłoszenia obsługi z numerem, kategorią i statusem. Kolejka z filtrami.">Zgłoszenia</SectionTitle>
       {!isStaff ? (
         <Card className="space-y-3 p-5">
           <Field label="Temat"><Input value={subject} disabled={ctx.busy} onChange={(e) => setSubject(e.target.value)} /></Field>
           <Field label="Kategoria"><Input value={category} disabled={ctx.busy} onChange={(e) => setCategory(e.target.value)} /></Field>
           <Field label="Opis"><Input value={description} disabled={ctx.busy} onChange={(e) => setDescription(e.target.value)} /></Field>
           <Btn disabled={ctx.busy || subject.trim().length < 3} onClick={() => void ctx.run(() => command("createServiceTicket", { clientId: ctx.actor.id, subject, description, category }))}>Utwórz zgłoszenie</Btn>
+        </Card>
+      ) : null}
+      {isStaff ? (
+        <Card className="space-y-3 p-4">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Status">
+              <Select value={statusFilter} disabled={ctx.busy} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="all">wszystkie</option>
+                <option value="new">nowe</option>
+                <option value="assigned">przypisane</option>
+                <option value="in_progress">w toku</option>
+                <option value="waiting">oczekuje</option>
+                <option value="resolved">rozwiązane</option>
+                <option value="cancelled">anulowane</option>
+              </Select>
+            </Field>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} /> Tylko nieprzypisane</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyDelayed} onChange={(e) => setOnlyDelayed(e.target.checked)} /> Tylko opóźnione (&gt;24h)</label>
+          </div>
         </Card>
       ) : null}
       <Card className="overflow-hidden">
@@ -884,11 +918,14 @@ export function TicketsPanel({ ctx }: { ctx: BankCtx }) {
               <li key={t.id} className="px-4 py-3 space-y-2">
                 <div className="font-bold">#{t.number} · {t.subject} · {t.status}</div>
                 <div className="text-xs text-slate-500">{t.description}</div>
+                {t.history && t.history.length > 0 ? (
+                  <div className="text-[11px] text-slate-400">Historia: {t.history.slice(0, 3).map((h) => `${h.status} (${new Date(h.at).toLocaleDateString("pl-PL")})`).join(" → ")}</div>
+                ) : null}
                 {isStaff ? (
                   <div className="flex flex-wrap gap-2">
                     <Input value={ticketId === t.id ? status : ""} placeholder="status" onChange={(e) => { setTicketId(t.id); setStatus(e.target.value); }} />
                     <Input placeholder="notatka" onChange={(e) => setNote(e.target.value)} />
-                    <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("assignServiceTicket", { ticketId: t.id, staffId: ctx.actor.id, note }))}>Przypisz</Btn>
+                    <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("assignServiceTicket", { ticketId: t.id, staffId: ctx.actor.id, note }))}>Przejmij</Btn>
                     <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("updateServiceTicket", { ticketId: t.id, staffId: ctx.actor.id, status: status as any, note }))}>Zmień status</Btn>
                   </div>
                 ) : null}
@@ -900,7 +937,6 @@ export function TicketsPanel({ ctx }: { ctx: BankCtx }) {
     </>
   );
 }
-
 /* ---------- UP-15 Audyt ---------- */
 export function AuditPanel({ ctx }: { ctx: BankCtx }) {
   const [actorFilter, setActorFilter] = useState("");

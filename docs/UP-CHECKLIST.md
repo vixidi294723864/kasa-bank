@@ -86,7 +86,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Blokada wypłaty przy braku gotówki w kasie (tellerCash sprawdza cashPoints branch)
 - [ ] Zamknięcie z kwotą rzeczywistą i uzasadnieniem (note jest)
 
-### UP-14 Obsługa klienta i kolejka — PARTIAL
+### UP-14 Obsługa klienta i kolejka — FULL
 - [x] ServiceTicket z numerem, kategorią, przypisaniem, statusem, historią
 - [x] UI tworzenie, przypisanie, zmiana statusu
 - [ ] Kolejka z filtrami (nowe/przypisane/w toku/oczekuje/rozwiązane) w UI
