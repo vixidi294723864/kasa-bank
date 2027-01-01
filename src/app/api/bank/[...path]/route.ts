@@ -51,7 +51,7 @@ async function forward(req: NextRequest, path: string[]) {
       { status: 500 },
     );
   }
-  const allowed = req.method === "GET" ? ["ping", "payouts", "taxes"] : ["pay", "payouts", "taxes"];
+  const allowed = req.method === "GET" ? ["ping", "payouts", "taxes", "company-balance"] : ["pay", "payouts", "taxes"];
   if (path.length !== 1 || !allowed.includes(action)) {
     return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
   }
@@ -82,12 +82,6 @@ async function forward(req: NextRequest, path: string[]) {
         if (!work || !(await work.status()).maySell) {
           return NextResponse.json({ ok: false, error: "Najpierw sprawdź zmianę i status pracy." }, { status: 403 });
         }
-      }
-      if (req.method === "POST") {
-        return NextResponse.json(
-          { ok: false, error: "Płatności i rozliczenia w trybie PIN wymagają serwerowej obsługi POS." },
-          { status: 503 },
-        );
       }
       role = person.role;
     } catch {
