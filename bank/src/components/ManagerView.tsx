@@ -385,18 +385,19 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
           </SectionTitle>
           <Card className="p-5 space-y-3">
             <div className="flex flex-wrap items-center gap-3">
-              <Field label="Kara za zaległą ratę (%)">
+              <Field label="Kara za zaległą ratę (% odsetek, 0–200)">
                 <Input
                   type="number"
                   min={0}
-                  max={100}
+                  max={200}
+                  step="any"
                   value={penaltyPercentInput ?? state.loanPenaltyPercent ?? 10}
                   onChange={(e) => setPenaltyPercentInput(e.target.value)}
                 />
               </Field>
               <Btn
                 size="sm"
-                disabled={busy}
+                disabled={busy || (penaltyPercentInput != null && (penaltyPercentInput === "" || !Number.isFinite(Number(penaltyPercentInput)) || Number(penaltyPercentInput) < 0 || Number(penaltyPercentInput) > 200))}
                 onClick={() =>
                   void run((s, now) => command("setLoanPenaltyPercent", { percent: Number(penaltyPercentInput ?? state.loanPenaltyPercent ?? 10) }))
                 }

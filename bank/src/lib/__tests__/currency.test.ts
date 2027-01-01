@@ -64,7 +64,7 @@ describe("waluty w kredytach i przelewach", () => {
     expect(l.defaultedAmount).toBe(l.installments[0].total + (l.installments[0].penalty ?? 0));
   });
 
-  it("kara liczona od kwoty w walucie kredytu", () => {
+  it("kara liczona od odsetek w walucie kredytu", () => {
     const now = new Date("2027-01-10T10:00:00Z");
     const s = buildInitialState(now);
     s.clients.push({ id: "cli_a", name: "Anna Test", email: "anna@test.pl", password: "x", pin: "enc", phone: "" });
@@ -113,7 +113,7 @@ describe("waluty w kredytach i przelewach", () => {
     s.loans.unshift(loan);
     chargeDueInstallments(s, now);
     const inst = s.loans[0].installments[0];
-    expect(inst.penalty).toBe(Math.round((inst.total * 10) / 100));
+    expect(inst.penalty).toBe(Math.round((inst.interest * 10) / 100));
   });
 
   it("przelew z przeliczeniem zapisuje dwie kwoty i kurs", () => {

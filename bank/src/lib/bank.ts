@@ -1774,9 +1774,9 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
     for (const inst of loan.installments) {
       if (inst.status === "paid") continue;
       if (Date.parse(inst.dueDate) > now.getTime()) continue;
-      // Kara naliczana raz na ratę.
-      if (!inst.penaltyCharged) {
-        inst.penalty = Math.round((inst.total * penaltyPercent) / 100);
+      // W chwili terminu można jeszcze pobrać ratę bez kary.
+      if (!inst.penaltyCharged && Date.parse(inst.dueDate) < now.getTime()) {
+        inst.penalty = Math.round((inst.interest * penaltyPercent) / 100);
         inst.penaltyCharged = true;
       }
       const due = inst.total + (inst.penalty ?? 0);
@@ -1802,7 +1802,7 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
     }
     // Przejście na saldo ujemne po terminie ostatniej raty.
     const lastInst = loan.installments.length ? loan.installments[loan.installments.length - 1] : null;
-    const allDuePassed = lastInst && Date.parse(lastInst.dueDate) <= now.getTime();
+    const allDuePassed = lastInst && Date.parse(lastInst.dueDate) < now.getTime();
     const hasUnpaid = loan.installments.some((i) => i.status !== "paid");
     if (allDuePassed && hasUnpaid && !loan.defaulted) {
       const remaining = loan.installments
@@ -2047,7 +2047,7 @@ export function forgiveLoan(
 
 export function setLoanPenaltyPercent(state: BankState, input: { percent: number }): void {
   const p = Number(input.percent);
-  if (!Number.isFinite(p) || p < 0 || p > 100) throw new Error("Procent kary musi być od 0 do 100.");
+  if (!Number.isFinite(p) || p < 0 || p > 200) throw new Error("Kara musi wynosić od 0 do 200% odsetek raty.");
   state.loanPenaltyPercent = p;
 }
 

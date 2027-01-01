@@ -60,6 +60,25 @@ function seeded(now: Date): BankState {
 }
 
 describe("kary i saldo ujemne", () => {
+  it("kara wynosi do 200% odsetek, powstaje po terminie i nie jest przeliczana", () => {
+    const now = new Date("2027-01-10T10:00:00Z");
+    const state = seeded(now);
+    const installment = state.loans[0].installments[0];
+    installment.dueDate = now.toISOString();
+    expect(() => setLoanPenaltyPercent(state, { percent: 201 })).toThrow();
+    expect(() => setLoanPenaltyPercent(state, { percent: -1 })).toThrow();
+    setLoanPenaltyPercent(state, { percent: 200 });
+    chargeDueInstallments(state, now);
+    expect(installment.penaltyCharged).toBeFalsy();
+    const afterDue = new Date(now.getTime() + 1);
+    chargeDueInstallments(state, afterDue);
+    expect(installment.penalty).toBe(2 * installment.interest);
+    expect(installment.penaltyCharged).toBe(true);
+    setLoanPenaltyPercent(state, { percent: 0 });
+    chargeDueInstallments(state, afterDue);
+    expect(installment.penalty).toBe(2 * installment.interest);
+  });
+
   it("kara nie nalicza sie dwa razy", () => {
     const now = new Date("2027-01-10T10:00:00Z");
     const s = seeded(now);
