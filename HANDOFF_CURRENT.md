@@ -3,6 +3,11 @@ Stan: 1 stycznia 2027 po przełączeniu produkcji (KROK 1 wykonany) i po commitc
 
 ## 2027-01-01 — produkcyjne przełączenie trybu PIN (wykonane)
 
+## 2027-01-01 — revert UI kasy do 06ee03e
+- Przywrócono stare UI kasy: usunięto src/components/kasa-pin/* i /kasa-dostep, cofnięto wrappery w admin/skaner/sklep/kasa.
+- Zostawiono integrację banku: bank-integration.ts, kasa-bank-server.ts, kasa-payout-server.ts, kasa-sale-server.ts (channel pos + receiptId), saldo firmowe w WyplatyPanel.
+- Typecheck, build i 139 testów kodu OK. Commit d65b73b, produkcja kasa https://kasasklep.vercel.app (HTTP 200, /kasa-dostep 404). Bank bez zmian.
+
 - Migracje na Kasa2: `kasa-pin.sql`, management, work, sale, scanner, pay, overtime, catalog, cron, bank-checkout, payout, customers, promotions (13), `bank.sql`, `kasa-pin-update.sql`. Bank: `bank-cutover.sql` → kopia `backup_batch 1715`, 1 dokument; `bank-restore-check.sql` → 15 kont, 59 transakcji, 5 powiązań. Kasa: `kasa-pin-backup.sql` → `backup_batch 1713`; `kasa-pin-restore-check.sql` → 15 tabel OK; `kasa-pin-cutover.sql` z `kasa.restore_batch=1713` → `cutover_ready = true`. Dane po migracjach: 1490 produktów, 29 paragonów, 7 klientów, 9 promocji, 8 kuponów, bank 1 dokument.
 - Vercel `kasasklep` Production: dodano `KASA_SUPABASE_SERVICE_KEY`, `KASA_SYSTEM_ADMIN_SECRET`, `KASA_BOOTSTRAP_SECRET` (usunięty po użyciu), `KASA_BANK_AUTH_MODE=pin`, `NEXT_PUBLIC_KASA_BANK_AUTH_MODE=pin`. Wdrożono `banksawrk` (alias https://banksawrk.vercel.app) i `kasasklep` (alias https://kasasklep.vercel.app).
 - Smoke: / , /kasa, /sklep, /kasa-dostep i bank / → 200; bootstrap właściciela `staff_owner` w `store_demo` → ok; logowanie PIN-em → ok; profil właściciela → ok. Po bootstrapie usunięto `KASA_BOOTSTRAP_SECRET` z konfiguracji i ponownie wdrożono kasę; ponowne logowanie PIN-em nadal ok. Nowy PIN właściciela przekazano Sawrkowi poza repo (zalecana zmiana).

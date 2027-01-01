@@ -194,3 +194,6 @@ Poniższe wartości są proponowanymi domyślnymi regułami symulatora, nie doda
 
 ## 6. Przekazywanie pracy kolejnym modelom
 Każdy etap zaczyna od najnowszego zdalnego commit SHA, sprawdza istniejący kod i aktualny stan testów. Tworzy krótką checklistę konkretnych plików, modeli danych i testów; implementuje jedną spójną grupę funkcji, commit/push i odnotowuje dokładnie ukończone/otwarte elementy. W szczególności nie rozpoczyna rozszerzeń przed ukończeniem migrowania bez utraty danych z bieżącego zadania. Nie wykonuje niezależnych równoczesnych commitów w jednej gałęzi. Nie uruchamia zbędnych pełnych testów dla samych zmian dokumentacji. W razie ograniczenia budżetu, najpierw typecheck/build i ukierunkowane testy kodu; minimalne testy bezpieczeństwa, poprawności księgowej i zachowania danych pozostają obowiązkowe przed wdrożeniem.
+
+## 2027-01-01 — revert UI kasy do 06ee03e
+- Przywrócono stare UI kasy, zostawiono integrację banku. Commit d65b73b. Produkcja kasa zaktualizowana.
