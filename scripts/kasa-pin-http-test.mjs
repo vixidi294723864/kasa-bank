@@ -9,7 +9,7 @@ await db.exec(fs.readFileSync("supabase/schema.sql", "utf8").split("insert into 
 await db.exec(
   "insert into stores(id,name,login,password_hash) values('s','Shop','shop','legacy');insert into staff(id,store_id,name,role,pin_hash) values('o','s','Owner','owner','legacy'),('p','s','Seller','seller','legacy'),('m','s','Manager','manager','legacy')",
 );
-for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron","kasa-pin-bank-checkout","kasa-pin-payout","kasa-pin-customers"])
+for (const migration of ["kasa-pin", "kasa-pin-management", "kasa-pin-work", "kasa-pin-sale","kasa-pin-scanner","kasa-pin-pay","kasa-pin-overtime","kasa-pin-catalog","kasa-pin-cron","kasa-pin-bank-checkout","kasa-pin-payout","kasa-pin-customers","kasa-pin-promotions"])
   await db.exec(fs.readFileSync("supabase/" + migration + ".sql", "utf8"));
 await db.exec(`
   insert into categories(id,store_id,name) values ('food','s','Żywność');
@@ -101,7 +101,7 @@ const server = http.createServer(async (req, res) => {
     const fn = req.url.split("/").at(-1);
     assert.match(
       fn,
-      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|pay_edit|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish|payout_sources|payout_read|payout_reserve|payout_finish|customers|customer_write)$/,
+      /^kasa_pin_(ready|bootstrap|login|session|logout|issue|management_ready|manage_staff|store_settings|work_read|work_close_read|work_save|reports|report_save|pay_edit|overtime_read|overtime_save|catalog_read|catalog_write|cron_read|cron_stores|cron_commit|scan|sale_read|sale_result|sale_commit|sale_history|checkout_read|checkout_reserve|checkout_actor|checkout_finish|payout_sources|payout_read|payout_reserve|payout_finish|customers|customer_write|promotions_read|promotion_write|coupon_write|setting_write)$/,
     );
     let raw = "";
     for await (const chunk of req) raw += chunk;

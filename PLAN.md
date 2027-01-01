@@ -3,7 +3,11 @@
 > **Aktualizacja bezpieczeństwa na gałęzi** — właściciel wybrał zachowanie i migrację wszystkich danych, również dawnych wpisów demo. Bieżący kod banku korzysta z sesji serwerowej i prywatnej konfiguracji. Wcześniejsze opisy dostępu anon, logowania administratora, kluczy publicznych banku i resetu dotyczą starszego kodu. Obowiązuje [procedura przełączenia](docs/BANK-CUTOVER.md). Zmiany wymagają weryfikacji na stagingu i zgody przed produkcją.
 
 
-Ostatnia aktualizacja: **2026-12-31**. Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+Ostatnia aktualizacja: **2026-12-31** (dopisek 2027-01-01: administracja promocjami i kuponami w trybie PIN na gałęzi `iris/kasa-single-pin`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+
+## Dopisek 2027-01-01 — tryb jednego PIN, gałąź `iris/kasa-single-pin`
+
+Lokalnie, bez wdrożenia i bez zmian w danych: dodano administrację promocjami, automatami i kuponami w trybie jednego PIN. Migracja `supabase/kasa-pin-promotions.sql` (odczyt i cztery wąskie funkcje zapisu z blokadą sklepu, kontrolą roli, sklepu, wersji i oczekującego rozliczenia bankowego), API `src/app/api/kasa-promotions/route.ts` (serwer wyznacza rolę, sklep, kwoty i reguły) oraz panel `src/components/kasa-pin/PromotionsAdminPanel.tsx` używający istniejących paneli promocji, automatów i kuponów. Sprawdzone: `npm run typecheck`, `npm run build` kasy oraz test PGlite `scripts/kasa-pin-test.mjs` (z nowymi regresjami). Pozostało: pełny import/eksport sklepu, pozostałe ścieżki legacy, test na izolowanym PostgREST i przełączenie produkcji wg runbooka. Szczegóły w `HANDOFF_CURRENT.md`.
 
 ## Stan bieżący
 

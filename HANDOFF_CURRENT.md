@@ -33,6 +33,17 @@ Właściciel preferuje Sol do standardowych prac i tańsze modele do prostych, m
 
 Właściciel zlecił mały etap administracji promocjami w trybie PIN. Implementacja nie została rozpoczęta, bo lokalny checkout jest starszy i system plików tylko do odczytu. Przed pracą pobierz aktualny branch, zachowaj zmiany i sprawdź status. Kasa w trybie PIN nadal nie została wdrożona.
 
+## Postęp 2027-01-01 — administracja promocjami i kuponami w trybie PIN (lokalnie, niewdrożone)
+
+Zrobione na gałęzi `iris/kasa-single-pin`; produkcja bez zmian, danych nie ruszano:
+- `supabase/kasa-pin-promotions.sql`: `kasa_pin_promotions_read` (właściciel i menedżer, odczyt sklepu z sesji), `kasa_pin_promotion_write` (właściciel lub menedżer dla promocji ręcznych, tylko właściciel dla promocji „auto”), `kasa_pin_coupon_write` (tylko właściciel), `kasa_pin_setting_write` (tylko właściciel, klucze `auto_promo_settings` i `coupon_settings`). Każdy zapis blokuje wiersz sklepu, porównuje stan pracy i wcześniejszą wersję (konflikt), zwraca `conflict` przy oczekującym rozliczeniu bankowym (`checkout_pending`) i pilnuje przynależności produktów, kategorii i klientów do sklepu z sesji. `service_role` ma grant, `anon`/`authenticated` nie.
+- `src/app/api/kasa-promotions/route.ts`: wąskie akcje `list`, `promotion-save`, `promotion-delete`, `coupon-save`, `coupons-save`, `coupon-delete`, `setting-save`. Serwer sprawdza rolę (menedżer tylko podczas pracy), waliduje pola i reguły, sklep bierze z sesji, normalizuje ustawienia automatów, zwraca 409 przy konflikcie i 403 przy braku uprawnień.
+- `src/components/kasa-pin/PromotionsAdminPanel.tsx` + wejście w `ProtectedSurface` (właściciel zawsze, menedżer podczas pracy): ponowne użycie istniejących paneli `PromotionsPanel`, `AutoPromocjePanel`, `KuponyPanel` przez adapter backendu kierowany do `/api/kasa-promotions`. Klienci i katalog ładowane istniejącymi poleceniami.
+- `scripts/kasa-pin-test.mjs`: migracja promocji i regresje SQL (właściciel/menedżer, blokada przy płatności bankowej, konflikt wersji, zakres sklepu). Test PGlite przeszedł. `scripts/kasa-pin-http-test.mjs`: dopisana migracja i nazwy RPC w imitacji PostgREST (testu HTTP/Chromium nie uruchamiano w tej rundzie).
+- Weryfikacja: `npm run typecheck` i `npm run build` kasy przeszły. Nie uruchamiano testów funkcjonalnych w przeglądarce ani na prawdziwym PostgREST; UI nie był klikany.
+
+Nadal do zrobienia z listy priorytetowej: pełny import/eksport sklepu oraz weryfikacja pozostałych ścieżek legacy (raporty, podatki, administracja sklepami, układ POS); potem bezpieczny test na izolowanej bazie i przełączenie produkcji zgodnie z runbookiem.
+
 
 ## Dodatkowy checkpoint 22:32 — bezpieczeństwo katalogu
 - Commit kodu `85f73bc828a468f01d9db0859c9a01ff030dbd6b`: `kasa_pin_catalog_write` po blokadzie sklepu odrzuca modyfikację cen, produktów, kategorii i rabatów przy oczekującej rezerwacji bankowej. HTTP 409 ma właściwy komunikat. Dodano regresję PGlite: oczekujące rozliczenie własnego sklepu blokuje zapis; oczekujące rozliczenie innego sklepu nie blokuje. Test `scripts/kasa-pin-test.mjs` przeszedł wraz z 15-tabelowym restore i pozostałymi rolami/limitami.
