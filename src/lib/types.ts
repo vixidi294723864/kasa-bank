@@ -270,7 +270,7 @@ export interface AppliedDiscount {
   value: number;
 }
 
-export type PaymentMethod = "card" | "cash";
+export type PaymentMethod = "card" | "cash" | "bank";
 
 export interface Receipt {
   id: string;

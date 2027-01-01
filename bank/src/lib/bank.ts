@@ -1191,6 +1191,12 @@ export function refundByLoyalty(
 }
 
 // Aliasy dla testów i API.
+export function loyaltyLinkStatus(state: BankState, input: { loyaltyCardNumber: string }): { linked: boolean; accountId?: string; clientId?: string } {
+  const link = state.loyaltyLinks.find((l) => l.loyaltyCardNumber === String(input.loyaltyCardNumber ?? "").trim());
+  if (!link) return { linked: false };
+  return { linked: true, accountId: link.bankAccountId, clientId: link.clientId };
+}
+
 export const verifyLoyaltyBankCard = verifyBankCard;
 export const createLoyaltyLink = linkLoyaltyCard;
 export const removeLoyaltyLink = unlinkLoyaltyCard;

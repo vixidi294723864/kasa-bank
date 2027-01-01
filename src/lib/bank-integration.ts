@@ -193,6 +193,11 @@ export async function bankSettleCash(): Promise<{ ok: boolean; created?: number;
   return { ok: true, created: r.created, message: r.message };
 }
 
+export async function bankLoyaltyStatus(input: { loyaltyCardNumber: string }): Promise<{ linked: boolean; accountId?: string; clientId?: string }> {
+  const r = await callBank<{ linked: boolean; accountId?: string; clientId?: string }>("loyalty-status", input);
+  return { linked: Boolean(r.linked), accountId: r.accountId, clientId: r.clientId };
+}
+
 export async function bankVerifyLoyaltyCard(input: { cardNumber?: string; barcode?: string; pin?: string }): Promise<{ accountId: string; clientId: string; cardId: string; clientName: string }> {
   const r = await callBank<{ accountId: string; clientId: string; cardId: string; clientName: string }>("loyalty-verify", input);
   return { accountId: r.accountId, clientId: r.clientId, cardId: r.cardId, clientName: r.clientName };

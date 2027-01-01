@@ -46,6 +46,23 @@ export function PaymentModal({
   const [bankCode, setBankCode] = useState("");
   const [bankPin, setBankPin] = useState("");
   const [bankError, setBankError] = useState("");
+  const [loyaltyLinked, setLoyaltyLinked] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoyaltyLinked(false);
+    if (!customer?.number) return;
+    import("@/lib/bank-integration").then(({ bankLoyaltyStatus }) =>
+      bankLoyaltyStatus({ loyaltyCardNumber: customer.number }).then((r) => {
+        if (!cancelled) setLoyaltyLinked(Boolean(r.linked));
+      }).catch(() => {
+        if (!cancelled) setLoyaltyLinked(false);
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [customer?.number]);
 
   const maxPoints = customer ? Math.min(customer.points, Math.floor(total) / 100) : 0;
   const pointsEntered = Number(pointsStr.replace(",", ".")) || 0;
@@ -101,7 +118,7 @@ export function PaymentModal({
       setBankOpen(false);
       setCardState("done");
       await new Promise((r) => setTimeout(r, 450));
-      await finalize({ pointsUsed, method: "card", cashGiven: due, change: 0 });
+      await finalize({ pointsUsed, method: "bank", cashGiven: due, change: 0 });
     } catch (e) {
       setBankError(e instanceof Error ? e.message : "Brak powiązanego konta albo środków.");
       setBusy(false);
@@ -348,7 +365,7 @@ export function PaymentModal({
                 />
               </Field>
               {bankError ? <Alert tone="error">{bankError}</Alert> : null}
-              {customer?.bankLinked ? (
+              {loyaltyLinked ? (
                 <Btn className="w-full" size="lg" variant="secondary" onClick={() => void confirmLoyalty()} disabled={locked || pointsTooHigh}>
                   {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać powiązanym kontem {fmtPln(due)}
                 </Btn>

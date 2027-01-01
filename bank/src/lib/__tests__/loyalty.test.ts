@@ -7,6 +7,7 @@ import {
   unlinkLoyaltyCard,
   payByLoyalty,
   refundByLoyalty,
+  loyaltyLinkStatus,
 } from "../bank";
 
 function seeded(now: Date): BankState {
@@ -65,5 +66,15 @@ describe("lojalnosc sklep-bank (kod)", () => {
     const now = new Date("2027-01-01T10:00:00Z");
     const s = seeded(now);
     expect(() => payByLoyalty(s, { loyaltyCardNumber: "9999", amount: 1000 }, now)).toThrow();
+    expect(loyaltyLinkStatus(s, { loyaltyCardNumber: "9999" }).linked).toBe(false);
+  });
+
+  it("status powiazania po link i unlink", () => {
+    const now = new Date("2027-01-01T10:00:00Z");
+    const s = seeded(now);
+    linkLoyaltyCard(s, { storeId: "store_demo", loyaltyCardNumber: "1234", cardNumber: "5160000011112222", pin: "1234" }, now);
+    expect(loyaltyLinkStatus(s, { loyaltyCardNumber: "1234" }).linked).toBe(true);
+    unlinkLoyaltyCard(s, { loyaltyCardNumber: "1234" }, now);
+    expect(loyaltyLinkStatus(s, { loyaltyCardNumber: "1234" }).linked).toBe(false);
   });
 });

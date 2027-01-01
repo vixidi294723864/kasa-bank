@@ -13,6 +13,7 @@ import {
   unlinkLoyaltyCard,
   payByLoyalty,
   refundByLoyalty,
+  loyaltyLinkStatus,
   runAutomation,
   settleKasaCash,
   warsawDay,
@@ -370,6 +371,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
         message: `${bill.kind} za ${bill.period} zapłacony: ${(bill.amount / 100).toFixed(2)} zł z konta firmowego sklepu.`,
       };
     }, operation);
+  }
+
+  if (action === "loyalty-status") {
+    const snapshot = await loadBankState();
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    const r = loyaltyLinkStatus(state, { loyaltyCardNumber: String(body.loyaltyCardNumber ?? "") });
+    return NextResponse.json({ ok: true, ...r }, { headers: { "Cache-Control": "no-store" } });
   }
 
   if (action === "loyalty-verify") {

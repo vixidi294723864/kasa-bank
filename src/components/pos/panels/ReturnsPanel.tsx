@@ -59,7 +59,8 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
   function selectReceipt(r: Receipt) {
     setSelectedId(r.id);
     setPick({});
-    setMethod(r.customerId ? "points" : "cash");
+    if (r.payment === "bank") setMethod("bank");
+    else setMethod(r.customerId ? "points" : "cash");
     setError("");
     setDone(null);
   }
