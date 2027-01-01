@@ -28,6 +28,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
   const [transferFrom, setTransferFrom] = useState(accounts[0]?.id ?? "");
   const [toNumber, setToNumber] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
+  const [transferTarget, setTransferTarget] = useState("");
   const [transferTitle, setTransferTitle] = useState("");
 
   const [codeAccount, setCodeAccount] = useState(accounts[0]?.id ?? "");
@@ -129,7 +130,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                 <Select value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)}>
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} · {fmtPln(a.balance)}
+                      {a.name} · {fmtCur(a.balance, a.currency)}
                     </option>
                   ))}
                 </Select>
@@ -142,7 +143,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   inputMode="numeric"
                 />
               </Field>
-              <Field label="Kwota (zł)">
+              <Field label={`Kwota (${(accounts.find((a) => a.id === transferFrom)?.currency) ?? "PLN"})`}>
                 <Input
                   value={transferAmount}
                   onChange={(e) => setTransferAmount(e.target.value)}
@@ -150,6 +151,27 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   inputMode="decimal"
                 />
               </Field>
+              {(() => {
+                const fromAcc = accounts.find((a) => a.id === transferFrom);
+                const toAcc = state.accounts.find((a) => a.number.replace(/\s/g, "") === toNumber.replace(/\s/g, ""));
+                const cross = !!toAcc && (toAcc.currency ?? "PLN") !== (fromAcc?.currency ?? "PLN");
+                if (!cross) return null;
+                return (
+                  <>
+                    <Field label={`Kwota docelowa (${toAcc!.currency})`} hint="Odbiorca dostanie tę kwotę.">
+                      <Input
+                        value={transferTarget}
+                        onChange={(e) => setTransferTarget(e.target.value)}
+                        placeholder="np. 150,00"
+                        inputMode="decimal"
+                      />
+                    </Field>
+                    <InfoNote>
+                      Przewalutowanie: wyślesz {transferAmount || "0"} {fromAcc?.currency ?? "PLN"}, odbiorca dostanie {transferTarget || "0"} {toAcc!.currency}.
+                    </InfoNote>
+                  </>
+                );
+              })()}
               <Field label="Tytuł przelewu">
                 <Input
                   value={transferTitle}
@@ -168,14 +190,24 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                     return void run(async () => {
                       throw new Error("Podaj poprawną kwotę, np. 150,00.");
                     });
+                  const fromAcc = accounts.find((a) => a.id === transferFrom);
+                  const toAcc = state.accounts.find((a) => a.number.replace(/\s/g, "") === toNumber.replace(/\s/g, ""));
+                  const cross = !!toAcc && (toAcc.currency ?? "PLN") !== (fromAcc?.currency ?? "PLN");
+                  const targetAmount = cross ? parsePln(transferTarget) : undefined;
+                  if (cross && targetAmount === null)
+                    return void run(async () => {
+                      throw new Error("Podaj poprawną kwotę docelową przelewu.");
+                    });
                   void run((s, now) => {
                     const msg = command("transfer", {
                       fromAccountId: transferFrom,
                       toNumber,
                       amount,
                       title: transferTitle,
+                      targetAmount: targetAmount ?? undefined,
                     });
                     setTransferAmount("");
+                    setTransferTarget("");
                     setTransferTitle("");
                     return msg;
                   });
@@ -218,7 +250,7 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
                   <Select value={codeAccount} onChange={(e) => setCodeAccount(e.target.value)}>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name} · {fmtPln(a.balance)}
+                        {a.name} · {fmtCur(a.balance, a.currency)}
                       </option>
                     ))}
                   </Select>

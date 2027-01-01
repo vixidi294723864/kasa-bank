@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } from "./ui";
 import type { BankCtx } from "./ctx";
 import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
-import { fmtDate, fmtPln, parsePln } from "@/lib/format";
+import { fmtDate, fmtPln, fmtCur, parsePln } from "@/lib/format";
 import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel } from "./UpdatePanels";
 
 type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo";
@@ -161,7 +161,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   <div>
                     <div className="text-base font-extrabold text-slate-900">
                       {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} ·{" "}
-                      {fmtPln(l.amount)}
+                      {fmtCur(l.amount, l.currency)}
                     </div>
                     <div className="text-xs text-slate-500">
                       {l.months} mies. · {l.ratePercent}% w skali roku · cel: {l.purpose} · złożony{" "}
@@ -241,7 +241,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                     <div>
                       <div className="font-bold text-slate-900">
                         {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} ·{" "}
-                        {fmtPln(l.amount)} · {l.months} mies.
+                        {fmtCur(l.amount, l.currency)} · {l.months} mies.
                       </div>
                       <div className="text-xs text-slate-500">
                         Decyzja {fmtDate(l.decidedAt)} · {l.ratePercent}%{" "}
@@ -339,20 +339,20 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   <Card key={l.id} className="p-5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-base font-extrabold text-slate-900">
-                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)}
+                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtCur(l.amount, l.currency)}
                       </div>
                       <Badge color={l.status === "forgiven" ? "slate" : l.status === "defaulted" ? "red" : l.status === "paid" ? "green" : "amber"}>
                         {l.status === "forgiven" ? "Umorzony" : l.status === "defaulted" ? "Po terminie ostatniej raty" : l.status === "paid" ? "Spłacony" : l.status === "approved" ? "Aktywny" : l.status}
                       </Badge>
                     </div>
                     <div className="text-xs text-slate-500">
-                      {l.months} mies. · {l.ratePercent}% · pozostało {fmtPln(remaining)} · zaległe raty: {overdueCount} · kary: {fmtPln(penalties)} · odsetki: {fmtPln(interest)}
-                      {l.defaulted ? ` · saldo ujemne: ${fmtPln(l.defaultedAmount ?? 0)}` : ""}
-                      {l.forgiven ? ` · umorzono: ${fmtPln(l.forgivenAmount ?? 0)} (${l.forgivenReason})` : ""}
+                      {l.months} mies. · {l.ratePercent}% · pozostało {fmtCur(remaining, l.currency)} · zaległe raty: {overdueCount} · kary: {fmtCur(penalties, l.currency)} · odsetki: {fmtCur(interest, l.currency)}
+                      {l.defaulted ? ` · saldo ujemne: ${fmtCur(l.defaultedAmount ?? 0, l.currency)}` : ""}
+                      {l.forgiven ? ` · umorzono: ${fmtCur(l.forgivenAmount ?? 0, l.currency)} (${l.forgivenReason})` : ""}
                     </div>
                     {acc && acc.balance < 0 ? (
                       <div className="text-xs font-semibold text-red-700">
-                        Saldo ujemne konta: {fmtPln(acc.balance)} · pokryto z wpłat: {fmtPln(acc.negativeCovered ?? 0)}
+                        Saldo ujemne konta: {fmtCur(acc.balance, acc.currency)} · pokryto z wpłat: {fmtCur(acc.negativeCovered ?? 0, acc.currency)}
                       </div>
                     ) : null}
                     <details className="text-sm">
@@ -360,7 +360,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                       <ul className="mt-2 space-y-1 text-xs text-slate-600">
                         {l.installments.map((i) => (
                           <li key={i.no}>
-                            Rata {i.no}: {fmtPln(i.total)} (kapitał {fmtPln(i.principal)}, odsetki {fmtPln(i.interest)}){i.penalty ? ` + kara ${fmtPln(i.penalty)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
+                            Rata {i.no}: {fmtCur(i.total, l.currency)} (kapitał {fmtCur(i.principal, l.currency)}, odsetki {fmtCur(i.interest, l.currency)}){i.penalty ? ` + kara ${fmtCur(i.penalty, l.currency)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
                           </li>
                         ))}
                       </ul>

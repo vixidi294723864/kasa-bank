@@ -15,7 +15,7 @@ import {
   type MaritalStatus,
   type LoanKind,
 } from "@/lib/bank";
-import { fmtDate, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { fmtDate, fmtPln, fmtCur, groupNumber, parsePln } from "@/lib/format";
 import { AtmPanel, ShiftsPanel, TicketsPanel, ComplaintsPanel, AuditPanel } from "./UpdatePanels";
 
 type Sub = "klienci" | "gotowka" | "wnioski" | "kredyty" | "terminal" | "karty" | "bankomat" | "zmiany" | "zgloszenia" | "reklamacje" | "audyt";
@@ -299,7 +299,7 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                   <div>
                     <div className="font-bold text-slate-900">
                       {state.clients.find((c) => c.id === l.clientId)?.name ?? "—"} · {LOAN_LABEL[l.kind]} ·{" "}
-                      {fmtPln(l.amount)} · {l.months} mies.
+                      {fmtCur(l.amount, l.currency)} · {l.months} mies.
                     </div>
                     <div className="text-xs text-slate-500">
                       Cel: {l.purpose} · złożony {fmtDate(l.createdAt)}
@@ -379,16 +379,16 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                   return (
                     <li key={l.id} className="px-5 py-3 text-sm">
                       <div className="font-bold text-slate-900">
-                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)}
+                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtCur(l.amount, l.currency)}
                       </div>
                       <div className="text-xs text-slate-500">
-                        pozostało {fmtPln(remaining)} · zaległe raty: {overdueCount} · kary: {fmtPln(penalties)} · odsetki: {fmtPln(interest)}
-                        {l.defaulted ? ` · saldo ujemne: ${fmtPln(l.defaultedAmount ?? 0)}` : ""}
-                        {l.forgiven ? ` · umorzono: ${fmtPln(l.forgivenAmount ?? 0)}` : ""}
+                        pozostało {fmtCur(remaining, l.currency)} · zaległe raty: {overdueCount} · kary: {fmtCur(penalties, l.currency)} · odsetki: {fmtCur(interest, l.currency)}
+                        {l.defaulted ? ` · saldo ujemne: ${fmtCur(l.defaultedAmount ?? 0, l.currency)}` : ""}
+                        {l.forgiven ? ` · umorzono: ${fmtCur(l.forgivenAmount ?? 0, l.currency)}` : ""}
                       </div>
                       {acc && acc.balance < 0 ? (
                         <div className="text-xs font-semibold text-red-700">
-                          Saldo ujemne konta: {fmtPln(acc.balance)} · pokryto z wpłat: {fmtPln(acc.negativeCovered ?? 0)}
+                          Saldo ujemne konta: {fmtCur(acc.balance, acc.currency)} · pokryto z wpłat: {fmtCur(acc.negativeCovered ?? 0, acc.currency)}
                         </div>
                       ) : null}
                       <details className="mt-1 text-xs">
@@ -396,7 +396,7 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
                         <ul className="mt-1 space-y-0.5 text-slate-600">
                           {l.installments.map((i) => (
                             <li key={i.no}>
-                              Rata {i.no}: {fmtPln(i.total)}{i.penalty ? ` + kara ${fmtPln(i.penalty)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
+                              Rata {i.no}: {fmtCur(i.total, l.currency)}{i.penalty ? ` + kara ${fmtCur(i.penalty, l.currency)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
                             </li>
                           ))}
                         </ul>

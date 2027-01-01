@@ -385,6 +385,12 @@ export interface Tx {
   category?: string;
   /** Odwołanie do źródła (paragon, sprawa, transakcja). */
   ref?: string;
+  /** Metadane przewalutowania przelewu. */
+  fromCurrency?: Currency;
+  toCurrency?: Currency;
+  sourceAmount?: number;
+  targetAmount?: number;
+  fxRate?: number;
 }
 
 export interface PayCode {
@@ -460,6 +466,8 @@ export interface Loan {
   accountId: string;
   kind: LoanKind;
   amount: number;
+  /** Waluta kredytu (brak = PLN dla kredytów historycznych). */
+  currency?: Currency;
   /** Oprocentowanie po decyzji menedżera (obowiązuje). */
   ratePercent: number;
   /** Oprocentowanie wnioskowane przez pracownika / klienta. */
@@ -819,7 +827,7 @@ function outgoingToday(state: BankState, accountId: string, today: string): numb
 
 export function transfer(
   state: BankState,
-  input: { fromAccountId: string; toNumber: string; amount: number; title: string },
+  input: { fromAccountId: string; toNumber: string; amount: number; title: string; targetAmount?: number; toAmount?: number; receivedAmount?: number; amountTo?: number; rate?: number; fxRate?: number; exchangeRate?: number; convert?: boolean },
   now: Date = new Date(),
 ): string {
   const from = state.accounts.find((a) => a.id === input.fromAccountId);
@@ -829,42 +837,74 @@ export function transfer(
   if (!to) throw new Error("Nie znaleziono konta o podanym numerze.");
   if (to.id === from.id) throw new Error("Nie można przelać na to samo konto.");
   assertActive(to);
+  const fromCurrency = from.currency ?? "PLN";
+  const toCurrency = to.currency ?? "PLN";
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę przelewu.");
   const tariff = activeTariff(state, now);
-  const fee = (from.currency ?? "PLN") === "PLN" ? Math.round(Number(tariff.transferFee) || 0) : 0;
-  if (amount + fee > from.balance) throw new Error(`Brak środków. Na koncie jest ${(from.balance / 100).toFixed(2)} zł.`);
+  const fee = fromCurrency === "PLN" ? Math.round(Number(tariff.transferFee) || 0) : 0;
+  if (amount + fee > from.balance) throw new Error(`Brak środków. Na koncie jest ${(from.balance / 100).toFixed(2)} ${fromCurrency}.`);
   if (from.dailyLimit !== null) {
     const used = outgoingToday(state, from.id, dayKey(now));
     if (used + amount > from.dailyLimit) {
-      throw new Error(`Przekroczony dzienny limit obciążeń konta (${(from.dailyLimit / 100).toFixed(2)} zł, wykorzystano ${(used / 100).toFixed(2)} zł).`);
+      throw new Error(`Przekroczony dzienny limit obciążeń konta (${(from.dailyLimit / 100).toFixed(2)} ${fromCurrency}, wykorzystano ${(used / 100).toFixed(2)} ${fromCurrency}).`);
     }
   }
   const title = String(input.title ?? "").trim().slice(0, 80) || "Przelew";
   const at = now.toISOString();
+  // Przewalutowanie tylko przy różnych walutach i jawnej kwocie docelowej.
+  let targetAmount = amount;
+  let rate = 1;
+  const requestedTarget = input.targetAmount ?? input.toAmount ?? input.receivedAmount ?? input.amountTo;
+  if (fromCurrency !== toCurrency) {
+    if (requestedTarget !== undefined) {
+      targetAmount = Math.round(Number(requestedTarget));
+      if (!Number.isFinite(targetAmount) || targetAmount <= 0) throw new Error("Podaj poprawną kwotę docelową przelewu.");
+      rate = input.rate ?? input.fxRate ?? input.exchangeRate ?? (targetAmount / amount);
+      if (input.rate !== undefined || input.fxRate !== undefined || input.exchangeRate !== undefined) {
+        rate = Number(input.rate ?? input.fxRate ?? input.exchangeRate);
+        if (!Number.isFinite(rate) || rate <= 0) throw new Error("Podaj poprawny kurs wymiany.");
+      }
+    } else if (input.convert || input.rate !== undefined || input.fxRate !== undefined || input.exchangeRate !== undefined) {
+      rate = input.rate ?? input.fxRate ?? input.exchangeRate ?? fxRate(fromCurrency, toCurrency, now);
+      rate = Number(rate);
+      if (!Number.isFinite(rate) || rate <= 0) throw new Error("Podaj poprawny kurs wymiany.");
+      targetAmount = Math.round(amount * rate);
+    } else {
+      throw new Error("Przelew w różnych walutach wymaga jawnej kwoty docelowej albo kursu wymiany.");
+    }
+  } else {
+    targetAmount = amount;
+    rate = 1;
+  }
+  if (!Number.isFinite(targetAmount) || targetAmount <= 0) throw new Error("Podaj poprawną kwotę przelewu.");
   from.balance -= amount + fee;
   const prevTo = to.balance;
-  to.balance += amount;
+  to.balance += targetAmount;
   if (prevTo < 0) {
-    to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(amount, -prevTo);
+    to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(targetAmount, -prevTo);
   }
-  addTx(state, { accountId: from.id, type: "transfer_out", amount: -amount, title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
-  addTx(state, { accountId: to.id, type: "transfer_in", amount, title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
+  addTx(state, { accountId: from.id, type: "transfer_out", amount: -amount, title, counterparty: `${to.name} · ${to.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: amount, targetAmount, fxRate: rate });
+  addTx(state, { accountId: to.id, type: "transfer_in", amount: targetAmount, title, counterparty: `${from.name} · ${from.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: amount, targetAmount, fxRate: rate });
   if (fee > 0) {
     const bankAcc = bankOperatingAccount(state);
     bankAcc.balance += fee;
     addTx(state, { accountId: from.id, type: "fee", amount: -fee, title: `Opłata za przelew (taryfa v${tariff.version})`, counterparty: "BankSawrk", createdAt: at });
     addTx(state, { accountId: bankAcc.id, type: "fee", amount: fee, title: `Opłata za przelew – ${from.name}`, counterparty: from.name, createdAt: at });
-    notify(state, from.ownerId, `fee:${from.id}:${dayKey(now)}`, { kind: "fee", title: "Pobrano opłatę za przelew", body: `${(fee / 100).toFixed(2)} zł · taryfa v${tariff.version}`, ref: from.id, day: dayKey(now), now });
+    notify(state, from.ownerId, `fee:${from.id}:${dayKey(now)}`, { kind: "fee", title: "Pobrano opłatę za przelew", body: `${(fee / 100).toFixed(2)} ${fromCurrency} · taryfa v${tariff.version}`, ref: from.id, day: dayKey(now), now });
   }
-  notify(state, from.ownerId, `transfer:out:${from.id}:${state.seq}`, { kind: "transaction", title: "Przelew wychodzący", body: `${(amount / 100).toFixed(2)} zł do ${to.name}`, ref: from.id, day: dayKey(now), now });
-  notify(state, to.ownerId, `transfer:in:${to.id}:${state.seq}`, { kind: "transaction", title: "Przelew przychodzący", body: `${(amount / 100).toFixed(2)} zł od ${from.name}`, ref: to.id, day: dayKey(now), now });
+  const outLabel = fromCurrency === toCurrency ? `${(amount / 100).toFixed(2)} ${fromCurrency}` : `${(amount / 100).toFixed(2)} ${fromCurrency} → ${(targetAmount / 100).toFixed(2)} ${toCurrency}`;
+  notify(state, from.ownerId, `transfer:out:${from.id}:${state.seq}`, { kind: "transaction", title: "Przelew wychodzący", body: `${outLabel} do ${to.name}`, ref: from.id, day: dayKey(now), now });
+  notify(state, to.ownerId, `transfer:in:${to.id}:${state.seq}`, { kind: "transaction", title: "Przelew przychodzący", body: `${outLabel} od ${from.name}`, ref: to.id, day: dayKey(now), now });
   checkLowBalance(state, now);
   if (amount >= 1000000) {
     const owner = state.clients.find((c) => c.id === from.ownerId);
-    if (owner) notify(state, owner.id, `unusual:${from.id}:${now.toISOString().slice(0,10)}`, { kind: "warning", title: "Nietypowe zdarzenie", body: `Duża kwota przelewu: ${(amount / 100).toFixed(2)} ${from.currency}`, ref: "transfer", day: warsawDay(now), now });
+    if (owner) notify(state, owner.id, `unusual:${from.id}:${now.toISOString().slice(0, 10)}`, { kind: "warning", title: "Nietypowe zdarzenie", body: `Duża kwota przelewu: ${(amount / 100).toFixed(2)} ${fromCurrency}`, ref: "transfer", day: warsawDay(now), now });
   }
-  return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} zł wykonany${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} zł)` : ""}.`;
+  if (fromCurrency === toCurrency) {
+    return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} ${fromCurrency} wykonany${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} ${fromCurrency})` : ""}.`;
+  }
+  return `Przelew natychmiastowy ${(amount / 100).toFixed(2)} ${fromCurrency} → ${(targetAmount / 100).toFixed(2)} ${toCurrency} wykonany (kurs ${rate.toFixed(4)})${fee > 0 ? ` (opłata ${(fee / 100).toFixed(2)} ${fromCurrency})` : ""}.`;
 }
 
 /* ------------------------------ płatność kodem ------------------------------ */
@@ -1281,6 +1321,7 @@ export function submitLoan(state: BankState, input: LoanApplicationInput, now: D
     accountId: acc.id,
     kind,
     amount,
+    currency: acc.currency ?? "PLN",
     ratePercent: Math.round(rate * 100) / 100,
     offerId: offer?.id,
     offerVersion: offer?.version,
@@ -2341,13 +2382,23 @@ export function processScheduled(state: BankState, now: Date): string[] {
       notes.push(`Zlecenie przelewu ${s.id} nie powiodło się: ${s.note}`);
       continue;
     }
+    const fromCurrency = from.currency ?? "PLN";
+    const toCurrency = to.currency ?? "PLN";
+    let targetAmount = s.amount;
+    let rate = 1;
+    if (fromCurrency !== toCurrency) {
+      try { rate = fxRate(fromCurrency, toCurrency, now); } catch { rate = 0; }
+      if (!rate) { s.status = "failed"; s.note = "Brak kursu wymiany."; notes.push(`Zlecenie przelewu ${s.id} nie powiodło się: ${s.note}`); continue; }
+      targetAmount = Math.round(s.amount * rate);
+    }
+    if (s.amount > from.balance) { s.status = "failed"; s.note = "Brak środków na koncie."; notes.push(`Zlecenie przelewu ${s.id} nie powiodło się: ${s.note}`); continue; }
     from.balance -= s.amount;
     const prevSched = to.balance;
-    to.balance += s.amount;
-    if (prevSched < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(s.amount, -prevSched);
+    to.balance += targetAmount;
+    if (prevSched < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(targetAmount, -prevSched);
     const at = now.toISOString();
-    addTx(state, { accountId: from.id, type: "scheduled", amount: -s.amount, title: s.title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
-    addTx(state, { accountId: to.id, type: "scheduled", amount: s.amount, title: s.title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
+    addTx(state, { accountId: from.id, type: "scheduled", amount: -s.amount, title: s.title, counterparty: `${to.name} · ${to.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: s.amount, targetAmount, fxRate: rate });
+    addTx(state, { accountId: to.id, type: "scheduled", amount: targetAmount, title: s.title, counterparty: `${from.name} · ${from.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: s.amount, targetAmount, fxRate: rate });
     s.status = "done";
     s.note = "";
     notes.push(`Wykonano zlecenie przelewu: ${s.title} (${(s.amount / 100).toFixed(2)} zł).`);
@@ -2358,13 +2409,22 @@ export function processScheduled(state: BankState, now: Date): string[] {
     const to = accountByNumber(state, so.toNumber);
     const withinLimit = from?.dailyLimit == null || outgoingToday(state, from.id, today) + so.amount <= from.dailyLimit;
     if (from && to && from.id !== to.id && from.status === "active" && to.status === "active" && from.balance >= so.amount && withinLimit) {
+      const fromCurrency = from.currency ?? "PLN";
+      const toCurrency = to.currency ?? "PLN";
+      let targetAmount = so.amount;
+      let rate = 1;
+      if (fromCurrency !== toCurrency) {
+        try { rate = fxRate(fromCurrency, toCurrency, now); } catch { rate = 0; }
+        if (!rate) { so.nextDate = dayKey(addMonths(new Date(`${so.nextDate}T12:00:00`), 1)); continue; }
+        targetAmount = Math.round(so.amount * rate);
+      }
       from.balance -= so.amount;
       const prevStand = to.balance;
-      to.balance += so.amount;
-      if (prevStand < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(so.amount, -prevStand);
+      to.balance += targetAmount;
+      if (prevStand < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(targetAmount, -prevStand);
       const at = now.toISOString();
-      addTx(state, { accountId: from.id, type: "standing", amount: -so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${to.name} · ${to.number}`, createdAt: at });
-      addTx(state, { accountId: to.id, type: "standing", amount: so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${from.name} · ${from.number}`, createdAt: at });
+      addTx(state, { accountId: from.id, type: "standing", amount: -so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${to.name} · ${to.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: so.amount, targetAmount, fxRate: rate });
+      addTx(state, { accountId: to.id, type: "standing", amount: targetAmount, title: `${so.title} (zlecenie stałe)`, counterparty: `${from.name} · ${from.number}`, createdAt: at, fromCurrency, toCurrency, sourceAmount: so.amount, targetAmount, fxRate: rate });
       notes.push(`Zlecenie stałe: ${so.title} (${(so.amount / 100).toFixed(2)} zł).`);
     }
     so.nextDate = dayKey(addMonths(new Date(`${so.nextDate}T12:00:00`), 1));
