@@ -231,6 +231,7 @@ export interface Complaint {
   refundAmount: number;
   refundedTotal: number;
   refundTxId: string | null;
+  refundExecution: "none" | "pending" | "done";
   history: { at: string; by: string; status: string; note: string }[];
   createdAt: string;
   updatedAt: string;
@@ -3141,6 +3142,7 @@ export function submitComplaint(
     refundAmount: 0,
     refundedTotal: 0,
     refundTxId: null,
+    refundExecution: "none",
     history: [{ at: now.toISOString(), by: client.id, status: "submitted", note: "Zgłoszenie złożone." }],
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
@@ -3208,6 +3210,7 @@ export function decideComplaint(state: BankState, input: { complaintId: string; 
     addTx(state, { accountId: bankAcc.id, type: "complaint_refund", amount: -amt, title: `Zwrot z reklamacji ${c.id}`, counterparty: clientAcc?.name ?? "Klient", createdAt: at, ref: c.id });
     c.refundTxId = txId;
     c.refundedTotal = (c.refundedTotal ?? 0) + amt;
+    c.refundExecution = amt > 0 ? "done" : "none";
   }
   c.status = amt > 0 && amt === remaining ? "refunded" : "accepted";
   if (amt === 0) c.status = "accepted";

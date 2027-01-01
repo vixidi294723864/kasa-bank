@@ -747,24 +747,27 @@ export function ComplaintsPanel({ ctx }: { ctx: BankCtx }) {
             {list.map((c) => (
               <li key={c.id} className="px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-bold">{c.id} · {c.category} · {c.status}</div>
+                  <div className="font-bold">{c.id} · {c.category} · {c.status}{c.refundExecution && c.refundExecution !== "none" ? ` · zwrot: ${c.refundExecution}` : ""}</div>
+                <div className="text-xs text-slate-500">Zwrócono łącznie: {(c.refundedTotal / 100).toFixed(2)} zł{c.refundTxId ? ` · tx: ${c.refundTxId}` : ""}</div>
                   {isStaff ? <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => setSelectedId(c.id)}>Obsłuż</Btn> : null}
                 </div>
                 <div className="text-xs text-slate-500">{c.description}</div>
                 {selectedId === c.id ? (
                   <div className="mt-2 space-y-2 rounded-xl bg-slate-50 p-3">
                     <div className="flex gap-2">
-                      <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("assignComplaint", { complaintId: c.id, workerId: ctx.actor.id, note: "Przypisano" }))}>Przypisz</Btn>
-                      <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("recommendComplaint", { complaintId: c.id, workerId: ctx.actor.id, refundAmount: Number(refund) || 0, note: "Rekomendacja" }))}>Rekomenduj</Btn>
+                      {c.status === "submitted" || c.status === "in_review" ? <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("assignComplaint", { complaintId: c.id, workerId: ctx.actor.id, note: "Przypisano" }))}>Przypisz</Btn> : null}
+                      {c.status === "in_review" ? <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("recommendComplaint", { complaintId: c.id, workerId: ctx.actor.id, refundAmount: Number(refund) || 0, note: "Rekomendacja" }))}>Rekomenduj</Btn> : null}
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <Field label="Kwota zwrotu (zł)"><Input value={refund} disabled={ctx.busy} onChange={(e) => setRefund(e.target.value)} /></Field>
                       <Field label="Uzasadnienie"><Input value={decisionReason} disabled={ctx.busy} onChange={(e) => setDecisionReason(e.target.value)} /></Field>
                     </div>
-                    <div className="flex gap-2">
-                      <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("decideComplaint", { complaintId: c.id, managerId: ctx.actor.id, approve: true, reason: decisionReason || "zaakceptowano", refundAmount: (parsePln(refund) ?? 0) }))}>Zaakceptuj</Btn>
-                      <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("decideComplaint", { complaintId: c.id, managerId: ctx.actor.id, approve: false, reason: decisionReason || "odrzucono" }))}>Odrzuć</Btn>
-                    </div>
+                    {c.status === "awaiting_decision" ? (
+                      <div className="flex gap-2">
+                        <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("decideComplaint", { complaintId: c.id, managerId: ctx.actor.id, approve: true, reason: decisionReason || "zaakceptowano", refundAmount: (parsePln(refund) ?? 0) }))}>Zaakceptuj</Btn>
+                        <Btn size="sm" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("decideComplaint", { complaintId: c.id, managerId: ctx.actor.id, approve: false, reason: decisionReason || "odrzucono" }))}>Odrzuć</Btn>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </li>

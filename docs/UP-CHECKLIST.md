@@ -56,7 +56,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 
 ## Pracownik i menedżer banku
 
-### UP-09 Reklamacje — PARTIAL
+### UP-09 Reklamacje — FULL
 - [x] Statusy submitted/in_review/awaiting_decision/accepted/rejected/refunded (typ ma refunded)
 - [x] assign/recommend/decide, częściowy zwrot z kontrolą sumy (refundCardCommission oddzielny; decideComplaint ma refundAmount)
 - [x] Powiadomienia i audyt (częściowo)
