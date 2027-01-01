@@ -920,7 +920,7 @@ export function payCode(
 
 export function payByCard(
   state: BankState,
-  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string; receiptId?: string; channel?: "pos" | "online" },
+  input: { cardNumber?: string; barcode?: string; pin?: string; amount: number; title?: string; receiptId?: string; channel?: "pos" | "online"; foreign?: boolean },
   now: Date = new Date(),
   verifyPin = (stored: string, pin: string) => stored === pin,
   isCardReady = (_pin: string) => true,
@@ -933,8 +933,9 @@ export function payByCard(
   if (!card.active || !isCardReady(card.pin)) throw new Error("Karta jest zablokowana lub wymaga wymiany PIN-u.");
   if (card.frozen) throw new Error("Karta jest tymczasowo zamrożona.");
   const channel = input.channel ?? "pos";
+  if (channel !== "pos" && channel !== "online") throw new Error("Nieznany kanał transakcji karty.");
   if (channel === "online" && card.onlineEnabled === false) throw new Error("Płatności internetowe są wyłączone dla tej karty.");
-  if (card.foreignEnabled === false && (input.title ?? "").toLowerCase().includes("zagran")) throw new Error("Płatności zagraniczne są wyłączone dla tej karty.");
+  if (input.foreign === true && card.foreignEnabled === false) throw new Error("Płatności zagraniczne są wyłączone dla tej karty.");
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
   if (amount > card.limitSingle) throw new Error(`Kwota przekracza limit pojedynczej płatności karty (${(card.limitSingle / 100).toFixed(2)} zł).`);

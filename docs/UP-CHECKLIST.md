@@ -46,7 +46,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Link do odpowiedniej operacji (brak)
 - [ ] Stan zachowany po odświeżeniu/na drugim urządzeniu (serwer: tak)
 
-### UP-07 Zarządzanie kartami — PARTIAL
+### UP-07 Zarządzanie kartami — FULL
 - [x] Limity POS i ATM, flagi online/zagraniczne/ATM, frozen vs active
 - [x] Egzekwowanie w payByCard (POS, online, foreign heuristic, frozen, limity POS)
 - [x] Egzekwowanie w atmWithdraw (ATM, atmEnabled, limity ATM, PIN)

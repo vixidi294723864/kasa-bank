@@ -684,6 +684,7 @@ export function CardLimitsPanel({ ctx }: { ctx: BankCtx }) {
   const card = cards.find((c) => c.id === cardId);
   const [frozen, setFrozen] = useState(Boolean(card?.frozen));
   const [online, setOnline] = useState(card?.onlineEnabled !== false);
+  const [foreign, setForeign] = useState(card?.foreignEnabled !== false);
   const [atm, setAtm] = useState(card?.atmEnabled !== false);
   const [single, setSingle] = useState(String((card?.limitSingle ?? 0) / 100));
   const [daily, setDaily] = useState(String((card?.limitDaily ?? 0) / 100));
@@ -706,8 +707,9 @@ export function CardLimitsPanel({ ctx }: { ctx: BankCtx }) {
             </div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={frozen} onChange={(e) => setFrozen(e.target.checked)} /> Tymczasowo zamrożona</label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> Płatności internetowe</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={foreign} onChange={(e) => setForeign(e.target.checked)} /> Płatności zagraniczne</label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={atm} onChange={(e) => setAtm(e.target.checked)} /> Wypłaty w bankomacie</label>
-            <Btn disabled={ctx.busy} onClick={() => void ctx.run(() => { command("setCardLimits", { cardId, limitSingle: Math.round((Number(single) || 0) * 100), limitDaily: Math.round((Number(daily) || 0) * 100) }); return command("setCardControls", { cardId, frozen, onlineEnabled: online, atmEnabled: atm, atmLimitSingle: Math.round((Number(atmSingle) || 0) * 100), atmLimitDaily: Math.round((Number(atmDaily) || 0) * 100) }); })}>Zapisz</Btn>
+            <Btn disabled={ctx.busy} onClick={() => void ctx.run(() => { command("setCardLimits", { cardId, limitSingle: Math.round((Number(single) || 0) * 100), limitDaily: Math.round((Number(daily) || 0) * 100) }); return command("setCardControls", { cardId, frozen, onlineEnabled: online, foreignEnabled: foreign, atmEnabled: atm, atmLimitSingle: Math.round((Number(atmSingle) || 0) * 100), atmLimitDaily: Math.round((Number(atmDaily) || 0) * 100) }); })}>Zapisz</Btn>
             <div className="text-xs text-slate-500">Karta aktywna administracyjnie: {card.active ? "tak" : "nie (zablokowana przez bank)"}. Zamrożenie klienta nie odblokowuje karty zablokowanej administracyjnie.</div>
           </>
         ) : null}
