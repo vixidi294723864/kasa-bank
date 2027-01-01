@@ -6,6 +6,8 @@ type Operation =
   | "openDeposit"
   | "closeDeposit"
   | "repayLoan"
+  | "forgiveLoan"
+  | "setLoanPenaltyPercent"
   | "createVirtualCard"
   | "setCardActive"
   | "setCardLimits"

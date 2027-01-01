@@ -430,6 +430,11 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.orderSalary(s, { ...c.input, managerId: a.id }, n);
     case "decideLoan":
       return bank.decideLoan(s, { ...c.input, managerId: a.id }, n);
+    case "forgiveLoan":
+      return bank.forgiveLoan(s, { managerId: a.id, loanId: String(c.input.loanId), reason: String(c.input.reason ?? "") }, n);
+    case "setLoanPenaltyPercent":
+      bank.setLoanPenaltyPercent(s, { percent: Number(c.input.percent) });
+      return "Ustawiono karę za zaległą ratę.";
     case "payTax":
       return bank.payTax(s, c.input, n);
     case "syncTaxes":

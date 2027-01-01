@@ -11,7 +11,7 @@ import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, parsePln } from "@/lib/format";
 import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel } from "./UpdatePanels";
 
-type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo";
+type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo";
 
 export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -20,6 +20,9 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const [rates, setRates] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [salaryStaff, setSalaryStaff] = useState(state.staff[0]?.id ?? "");
+  const [loanFilter, setLoanFilter] = useState<"all" | "active" | "overdue" | "defaulted" | "paid" | "forgiven">("all");
+  const [penaltyPercentInput, setPenaltyPercentInput] = useState<string>("");
+  const [forgiveReasons, setForgiveReasons] = useState<Record<string, string>>({});
   const [salaryAmount, setSalaryAmount] = useState("");
   const [salaryTitle, setSalaryTitle] = useState("Wynagrodzenie");
 
@@ -68,6 +71,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
     { id: "admin", label: "Klienci i konta" },
     { id: "clock", label: "Zegar" },
     { id: "decyzje", label: `Decyzje kredytowe${pending.length > 0 ? ` (${pending.length})` : ""}` },
+    { id: "kredyty", label: "Kredyty" },
     { id: "wyplaty", label: "Wynagrodzenia pracowników banku" },
     { id: "podatki", label: "Podatki" },
     { id: "taryfy", label: "Taryfy i raporty" },
@@ -268,6 +272,127 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
           >
             Pobierz należne raty
           </Btn>
+        </>
+      ) : null}
+
+      {sub === "kredyty" ? (
+        <>
+          <SectionTitle sub="Monitoring kredytów: aktywne, zaległe raty, po terminie ostatniej raty, spłacone, umorzone. Menedżer może umorzyć kredyt z uzasadnieniem.">
+            Kredyty
+          </SectionTitle>
+          <Card className="p-5 space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <Field label="Kara za zaległą ratę (%)">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={penaltyPercentInput ?? state.loanPenaltyPercent ?? 10}
+                  onChange={(e) => setPenaltyPercentInput(e.target.value)}
+                />
+              </Field>
+              <Btn
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run((s, now) => command("setLoanPenaltyPercent", { percent: Number(penaltyPercentInput ?? state.loanPenaltyPercent ?? 10) }))
+                }
+              >
+                Zapisz procent kary
+              </Btn>
+            </div>
+          </Card>
+          <div className="flex flex-wrap gap-2">
+            {(["all", "active", "overdue", "defaulted", "paid", "forgiven"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setLoanFilter(f)}
+                className={cx(
+                  "h-8 cursor-pointer rounded-xl px-3 text-xs font-bold transition",
+                  loanFilter === f ? "bg-red-600 text-white" : "text-slate-600 hover:bg-red-50",
+                )}
+              >
+                {f === "all" ? "Wszystkie" : f === "active" ? "Aktywne" : f === "overdue" ? "Zaległe raty" : f === "defaulted" ? "Po terminie ostatniej raty" : f === "paid" ? "Spłacone" : "Umorzone"}
+              </button>
+            ))}
+          </div>
+          <div className="space-y-3">
+            {state.loans
+              .filter((l) => {
+                if (loanFilter === "all") return true;
+                if (loanFilter === "active") return l.status === "approved";
+                if (loanFilter === "overdue") return l.installments.some((i) => i.status === "overdue");
+                if (loanFilter === "defaulted") return l.status === "defaulted";
+                if (loanFilter === "paid") return l.status === "paid";
+                if (loanFilter === "forgiven") return l.status === "forgiven";
+                return true;
+              })
+              .map((l) => {
+                const client = state.clients.find((c) => c.id === l.clientId);
+                const acc = state.accounts.find((a) => a.id === l.accountId);
+                const overdueCount = l.installments.filter((i) => i.status === "overdue").length;
+                const remaining = l.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total + (i.penalty ?? 0), 0);
+                const penalties = l.installments.reduce((s, i) => s + (i.penalty ?? 0), 0);
+                const interest = l.installments.reduce((s, i) => s + i.interest, 0);
+                return (
+                  <Card key={l.id} className="p-5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-base font-extrabold text-slate-900">
+                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)}
+                      </div>
+                      <Badge color={l.status === "forgiven" ? "slate" : l.status === "defaulted" ? "red" : l.status === "paid" ? "green" : "amber"}>
+                        {l.status === "forgiven" ? "Umorzony" : l.status === "defaulted" ? "Po terminie ostatniej raty" : l.status === "paid" ? "Spłacony" : l.status === "approved" ? "Aktywny" : l.status}
+                      </Badge>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {l.months} mies. · {l.ratePercent}% · pozostało {fmtPln(remaining)} · zaległe raty: {overdueCount} · kary: {fmtPln(penalties)} · odsetki: {fmtPln(interest)}
+                      {l.defaulted ? ` · saldo ujemne: ${fmtPln(l.defaultedAmount ?? 0)}` : ""}
+                      {l.forgiven ? ` · umorzono: ${fmtPln(l.forgivenAmount ?? 0)} (${l.forgivenReason})` : ""}
+                    </div>
+                    {acc && acc.balance < 0 ? (
+                      <div className="text-xs font-semibold text-red-700">
+                        Saldo ujemne konta: {fmtPln(acc.balance)} · pokryto z wpłat: {fmtPln(acc.negativeCovered ?? 0)}
+                      </div>
+                    ) : null}
+                    <details className="text-sm">
+                      <summary className="cursor-pointer font-bold text-slate-700">Historia rat</summary>
+                      <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                        {l.installments.map((i) => (
+                          <li key={i.no}>
+                            Rata {i.no}: {fmtPln(i.total)} (kapitał {fmtPln(i.principal)}, odsetki {fmtPln(i.interest)}){i.penalty ? ` + kara ${fmtPln(i.penalty)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                    {!l.forgiven && l.status !== "paid" && (
+                      <div className="flex items-end gap-2">
+                        <Input
+                          placeholder="Uzasadnienie umorzenia"
+                          value={forgiveReasons[l.id] ?? ""}
+                          onChange={(e) => setForgiveReasons((r) => ({ ...r, [l.id]: e.target.value }))}
+                        />
+                        <Btn
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void run((s, now) =>
+                              command("forgiveLoan", { loanId: l.id, reason: forgiveReasons[l.id] ?? "" }),
+                            )
+                          }
+                        >
+                          Umórz
+                        </Btn>
+                      </div>
+                    )}
+                  </Card>
+                );
+              })}
+            {state.loans.length === 0 ? (
+              <Card className="p-5 text-sm text-slate-500">Brak kredytów.</Card>
+            ) : null}
+          </div>
         </>
       ) : null}
 

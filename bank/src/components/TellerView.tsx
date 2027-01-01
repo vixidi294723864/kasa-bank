@@ -18,11 +18,12 @@ import {
 import { fmtDate, fmtPln, groupNumber, parsePln } from "@/lib/format";
 import { AtmPanel, ShiftsPanel, TicketsPanel, ComplaintsPanel, AuditPanel } from "./UpdatePanels";
 
-type Sub = "klienci" | "gotowka" | "wnioski" | "terminal" | "karty" | "bankomat" | "zmiany" | "zgloszenia" | "reklamacje" | "audyt";
+type Sub = "klienci" | "gotowka" | "wnioski" | "kredyty" | "terminal" | "karty" | "bankomat" | "zmiany" | "zgloszenia" | "reklamacje" | "audyt";
 
 export function TellerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
   const [sub, setSub] = useState<Sub>("klienci");
+  const [loanFilter, setLoanFilter] = useState<"all" | "active" | "overdue" | "defaulted" | "paid" | "forgiven">("all");
 
   const clientAccounts = state.accounts.filter(
     (a) => a.status === "active" && (a.ownerType === "client" || a.ownerType === "store"),
@@ -48,6 +49,7 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
     { id: "klienci", label: "Klienci" },
     { id: "gotowka", label: "Wpłata / wypłata gotówkowa" },
     { id: "wnioski", label: "Wnioski kredytowe" },
+    { id: "kredyty", label: "Kredyty" },
     { id: "terminal", label: "Terminal" },
     { id: "karty", label: "Karty" },
     { id: "bankomat", label: "Bankomat" },
@@ -329,6 +331,81 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               ))}
               {state.loans.length === 0 ? (
                 <li className="px-5 py-6 text-center text-sm text-slate-500">Brak wniosków.</li>
+              ) : null}
+            </ul>
+          </Card>
+        </>
+      ) : null}
+
+      {sub === "kredyty" ? (
+        <>
+          <SectionTitle sub="Monitoring kredytów (tylko podgląd).">
+            Kredyty
+          </SectionTitle>
+          <div className="flex flex-wrap gap-2">
+            {(["all", "active", "overdue", "defaulted", "paid", "forgiven"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setLoanFilter(f)}
+                className={cx(
+                  "h-8 cursor-pointer rounded-xl px-3 text-xs font-bold transition",
+                  loanFilter === f ? "bg-red-600 text-white" : "text-slate-600 hover:bg-red-50",
+                )}
+              >
+                {f === "all" ? "Wszystkie" : f === "active" ? "Aktywne" : f === "overdue" ? "Zaległe raty" : f === "defaulted" ? "Po terminie ostatniej raty" : f === "paid" ? "Spłacone" : "Umorzone"}
+              </button>
+            ))}
+          </div>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {state.loans
+                .filter((l) => {
+                  if (loanFilter === "all") return true;
+                  if (loanFilter === "active") return l.status === "approved";
+                  if (loanFilter === "overdue") return l.installments.some((i) => i.status === "overdue");
+                  if (loanFilter === "defaulted") return l.status === "defaulted";
+                  if (loanFilter === "paid") return l.status === "paid";
+                  if (loanFilter === "forgiven") return l.status === "forgiven";
+                  return true;
+                })
+                .map((l) => {
+                  const client = state.clients.find((c) => c.id === l.clientId);
+                  const acc = state.accounts.find((a) => a.id === l.accountId);
+                  const overdueCount = l.installments.filter((i) => i.status === "overdue").length;
+                  const remaining = l.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total + (i.penalty ?? 0), 0);
+                  const penalties = l.installments.reduce((s, i) => s + (i.penalty ?? 0), 0);
+                  const interest = l.installments.reduce((s, i) => s + i.interest, 0);
+                  return (
+                    <li key={l.id} className="px-5 py-3 text-sm">
+                      <div className="font-bold text-slate-900">
+                        {client?.name ?? "—"} · {LOAN_LABEL[l.kind]} · {fmtPln(l.amount)}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        pozostało {fmtPln(remaining)} · zaległe raty: {overdueCount} · kary: {fmtPln(penalties)} · odsetki: {fmtPln(interest)}
+                        {l.defaulted ? ` · saldo ujemne: ${fmtPln(l.defaultedAmount ?? 0)}` : ""}
+                        {l.forgiven ? ` · umorzono: ${fmtPln(l.forgivenAmount ?? 0)}` : ""}
+                      </div>
+                      {acc && acc.balance < 0 ? (
+                        <div className="text-xs font-semibold text-red-700">
+                          Saldo ujemne konta: {fmtPln(acc.balance)} · pokryto z wpłat: {fmtPln(acc.negativeCovered ?? 0)}
+                        </div>
+                      ) : null}
+                      <details className="mt-1 text-xs">
+                        <summary className="cursor-pointer font-bold text-slate-700">Historia rat</summary>
+                        <ul className="mt-1 space-y-0.5 text-slate-600">
+                          {l.installments.map((i) => (
+                            <li key={i.no}>
+                              Rata {i.no}: {fmtPln(i.total)}{i.penalty ? ` + kara ${fmtPln(i.penalty)}` : ""} · termin {fmtDate(i.dueDate)} · {i.status}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </li>
+                  );
+                })}
+              {state.loans.length === 0 ? (
+                <li className="px-5 py-6 text-center text-sm text-slate-500">Brak kredytów.</li>
               ) : null}
             </ul>
           </Card>

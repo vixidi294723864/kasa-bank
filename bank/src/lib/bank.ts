@@ -54,6 +54,8 @@ export interface Account {
   dailyLimit: number | null;
   /** Waluta rachunku (brak = PLN dla rachunków historycznych). */
   currency?: Currency;
+  /** Skumulowana kwota wpłat, która pokryła saldo ujemne. */
+  negativeCovered?: number;
 }
 
 export interface Tariff {
@@ -324,6 +326,8 @@ export type TxType =
   | "loan_disbursement"
   | "loan_installment"
   | "loan_repay"
+  | "loan_default"
+  | "loan_forgive"
   | "deposit_open"
   | "deposit_close"
   | "salary"
@@ -356,6 +360,8 @@ export const TX_LABEL: Record<TxType, string> = {
   loan_disbursement: "Wypłata kredytu",
   loan_installment: "Rata kredytu",
   loan_repay: "Wcześniejsza spłata",
+  loan_default: "Przejście na saldo ujemne",
+  loan_forgive: "Umorzenie kredytu",
   deposit_open: "Otwarcie lokaty",
   deposit_close: "Zamknięcie lokaty",
   salary: "Wynagrodzenie",
@@ -443,6 +449,9 @@ export interface Installment {
   status: "planned" | "paid" | "overdue";
   paidAt: string | null;
   paidAmount: number;
+  /** Kara za zaległą ratę (naliczona raz). */
+  penalty?: number;
+  penaltyCharged?: boolean;
 }
 
 export interface Loan {
@@ -465,7 +474,7 @@ export interface Loan {
   employmentType: EmploymentType;
   employmentYears: number;
   assetsValue: number;
-  status: "pending" | "approved" | "rejected" | "paid";
+  status: "pending" | "approved" | "rejected" | "paid" | "defaulted" | "forgiven";
   rejectReason: string;
   createdBy: string;
   createdAt: string;
@@ -476,6 +485,16 @@ export interface Loan {
   installments: Installment[];
   offerId?: string;
   offerVersion?: number;
+  /** Czy kredyt przeszedł na saldo ujemne po terminie ostatniej raty. */
+  defaulted?: boolean;
+  defaultedAt?: string | null;
+  defaultedAmount?: number;
+  /** Czy kredyt został umorzony. */
+  forgiven?: boolean;
+  forgivenAt?: string | null;
+  forgivenBy?: string;
+  forgivenReason?: string;
+  forgivenAmount?: number;
 }
 
 export type TaxKind = "VAT" | "PIT" | "ZUS";
@@ -615,6 +634,8 @@ export interface BankState {
   tellerShifts?: TellerShift[];
   clock: BankClock;
   seq: number;
+  /** Procent kary za zaległą ratę (domyślnie 10). */
+  loanPenaltyPercent?: number;
 }
 
 /* ------------------------------ zegar banku ------------------------------ */
@@ -822,7 +843,11 @@ export function transfer(
   const title = String(input.title ?? "").trim().slice(0, 80) || "Przelew";
   const at = now.toISOString();
   from.balance -= amount + fee;
+  const prevTo = to.balance;
   to.balance += amount;
+  if (prevTo < 0) {
+    to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(amount, -prevTo);
+  }
   addTx(state, { accountId: from.id, type: "transfer_out", amount: -amount, title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
   addTx(state, { accountId: to.id, type: "transfer_in", amount, title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
   if (fee > 0) {
@@ -1329,39 +1354,120 @@ export function decideLoan(
 /** Automatyczne pobranie rat, których termin już minął (lub mija dziś). */
 export function chargeDueInstallments(state: BankState, now: Date = new Date()): string[] {
   const notes: string[] = [];
+  const penaltyPercent = state.loanPenaltyPercent ?? 10;
   for (const loan of state.loans) {
-    if (loan.status !== "approved") continue;
+    if (loan.status !== "approved" && loan.status !== "defaulted") continue;
+    if (loan.forgiven) continue;
+    if (loan.defaulted) continue;
     const acc = state.accounts.find((a) => a.id === loan.accountId);
     if (!acc) continue;
     for (const inst of loan.installments) {
       if (inst.status === "paid") continue;
       if (Date.parse(inst.dueDate) > now.getTime()) continue;
-      if (acc.status === "active" && acc.balance >= inst.total) {
-        acc.balance -= inst.total;
+      // Kara naliczana raz na ratę.
+      if (!inst.penaltyCharged) {
+        inst.penalty = Math.round((inst.total * penaltyPercent) / 100);
+        inst.penaltyCharged = true;
+      }
+      const due = inst.total + (inst.penalty ?? 0);
+      if (acc.status === "active" && acc.balance >= due) {
+        acc.balance -= due;
         inst.status = "paid";
         inst.paidAt = now.toISOString();
-        inst.paidAmount = inst.total;
+        inst.paidAmount = due;
         addTx(state, {
           accountId: acc.id,
           type: "loan_installment",
-          amount: -inst.total,
-          title: `Rata ${inst.no}/${loan.months} – ${LOAN_LABEL[loan.kind].toLowerCase()} nr ${loan.id}`,
+          amount: -due,
+          title: `Rata ${inst.no}/${loan.months} – ${LOAN_LABEL[loan.kind].toLowerCase()} nr ${loan.id}${(inst.penalty ?? 0) > 0 ? ` (kara ${(inst.penalty! / 100).toFixed(2)} zł)` : ""}`,
           counterparty: "BankSawrk",
           createdAt: now.toISOString(),
         });
-        notify(state, loan.clientId, `inst:${loan.id}:${inst.no}:${warsawDay(now)}`, { kind: "installment", title: "Pobrano ratę kredytu", body: `${(inst.total / 100).toFixed(2)} zł · rata ${inst.no}/${loan.months}`, ref: loan.id, day: warsawDay(now), now });
-        notes.push(`Pobrano ratę ${inst.no} (${(inst.total / 100).toFixed(2)} zł) z kredytu ${loan.id}.`);
+        notify(state, loan.clientId, `inst:${loan.id}:${inst.no}:${warsawDay(now)}`, { kind: "installment", title: "Pobrano ratę kredytu", body: `${(due / 100).toFixed(2)} zł · rata ${inst.no}/${loan.months}`, ref: loan.id, day: warsawDay(now), now });
+        notes.push(`Pobrano ratę ${inst.no} (${(due / 100).toFixed(2)} zł) z kredytu ${loan.id}.`);
       } else {
         inst.status = "overdue";
         notify(state, loan.clientId, `overdue:${loan.id}:${inst.no}:${warsawDay(now)}`, { kind: "installment", title: "Rata kredytu zaległa", body: `Rata ${inst.no}/${loan.months} nie została pobrana – brak środków.`, ref: loan.id, day: warsawDay(now), now });
       }
     }
-    if (loan.installments.length > 0 && loan.installments.every((i) => i.status === "paid")) {
+    // Przejście na saldo ujemne po terminie ostatniej raty.
+    const lastInst = loan.installments.length ? loan.installments[loan.installments.length - 1] : null;
+    const allDuePassed = lastInst && Date.parse(lastInst.dueDate) <= now.getTime();
+    const hasUnpaid = loan.installments.some((i) => i.status !== "paid");
+    if (allDuePassed && hasUnpaid && !loan.defaulted) {
+      const remaining = loan.installments
+        .filter((i) => i.status !== "paid")
+        .reduce((s, i) => s + i.total + (i.penalty ?? 0), 0);
+      acc.balance -= remaining;
+      if (acc.negativeCovered === undefined) acc.negativeCovered = 0;
+      loan.defaulted = true;
+      loan.defaultedAt = now.toISOString();
+      loan.defaultedAmount = remaining;
+      loan.status = "defaulted";
+      addTx(state, {
+        accountId: acc.id,
+        type: "loan_default",
+        amount: -remaining,
+        title: `Przejście kredytu ${loan.id} na saldo ujemne`,
+        counterparty: "BankSawrk",
+        createdAt: now.toISOString(),
+      });
+      audit(state, { actorId: "system", actorRole: "system", action: "loan_default", target: loan.id, result: "ok", reason: "Termin ostatniej raty minął, kredyt niespłacony", ref: loan.id, now });
+      notes.push(`Kredyt ${loan.id} przeszedł na saldo ujemne: ${(remaining / 100).toFixed(2)} zł.`);
+    }
+    if (loan.installments.length > 0 && loan.installments.every((i) => i.status === "paid") && loan.status !== "defaulted") {
       loan.status = "paid";
       notes.push(`Kredyt ${loan.id} został w pełni spłacony.`);
     }
   }
   return notes;
+}
+
+export function forgiveLoan(
+  state: BankState,
+  input: { managerId?: string; loanId: string; reason: string },
+  now: Date = new Date(),
+): string {
+  const loan = state.loans.find((l) => l.id === input.loanId);
+  if (!loan) throw new Error("Nie znaleziono kredytu.");
+  if (loan.forgiven) throw new Error("Ten kredyt został już umorzony.");
+  const reason = String(input.reason ?? "").trim();
+  if (reason.length < 3) throw new Error("Podaj uzasadnienie umorzenia (min. 3 znaki).");
+  const acc = state.accounts.find((a) => a.id === loan.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  let amount = 0;
+  if (loan.defaulted && loan.defaultedAmount) {
+    amount = loan.defaultedAmount;
+    acc.balance += amount;
+  } else {
+    // umorzenie aktywnego kredytu: zdejmij pozostały kapitał
+    const unpaid = loan.installments.filter((i) => i.status !== "paid");
+    amount = unpaid.reduce((s, i) => s + i.principal + (i.penalty ?? 0), 0);
+    // nie zmieniamy salda ujemnego, ale oznaczamy raty jako umorzone
+  }
+  loan.forgiven = true;
+  loan.forgivenAt = now.toISOString();
+  loan.forgivenBy = input.managerId ?? "manager";
+  loan.forgivenReason = reason;
+  loan.forgivenAmount = amount;
+  loan.status = "forgiven";
+  for (const i of loan.installments) if (i.status !== "paid") i.status = "paid";
+  addTx(state, {
+    accountId: acc.id,
+    type: "loan_forgive",
+    amount: amount,
+    title: `Umorzenie kredytu ${loan.id}`,
+    counterparty: "BankSawrk",
+    createdAt: now.toISOString(),
+  });
+  audit(state, { actorId: input.managerId ?? "manager", actorRole: "manager", action: "loan_forgive", target: loan.id, result: "ok", reason, ref: loan.id, now });
+  return `Kredyt ${loan.id} umorzony. Dług ${(amount / 100).toFixed(2)} zł usunięty z salda.`;
+}
+
+export function setLoanPenaltyPercent(state: BankState, input: { percent: number }): void {
+  const p = Number(input.percent);
+  if (!Number.isFinite(p) || p < 0 || p > 100) throw new Error("Procent kary musi być od 0 do 100.");
+  state.loanPenaltyPercent = p;
 }
 
 /**
@@ -1876,7 +1982,11 @@ export function tellerCash(
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
   const branch = (state.cashPoints ?? []).find((p) => p.id === "cash_branch");
   if (input.kind === "deposit") {
+    const prev = acc.balance;
     acc.balance += amount;
+    if (prev < 0) {
+      acc.negativeCovered = (acc.negativeCovered ?? 0) + Math.min(amount, -prev);
+    }
     if (branch) branch.balance += amount;
     addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
     audit(state, { actorId: input.tellerId, actorRole: "teller", action: "teller_cash_deposit", target: acc.id, result: "ok", now });
@@ -2181,6 +2291,9 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
   state.serviceTickets ??= [];
   state.auditLog ??= [];
   state.tellerShifts ??= [];
+  state.loanPenaltyPercent ??= 10;
+  for (const a of state.accounts) a.negativeCovered ??= 0;
+  for (const l of state.loans) for (const i of l.installments ?? []) { i.penalty ??= 0; i.penaltyCharged ??= false; }
   if (!state.accounts.some((a) => a.ownerType === "bank")) {
     state.accounts.push({
       id: "acc_bank",
@@ -2229,7 +2342,9 @@ export function processScheduled(state: BankState, now: Date): string[] {
       continue;
     }
     from.balance -= s.amount;
+    const prevSched = to.balance;
     to.balance += s.amount;
+    if (prevSched < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(s.amount, -prevSched);
     const at = now.toISOString();
     addTx(state, { accountId: from.id, type: "scheduled", amount: -s.amount, title: s.title, counterparty: `${to.name} · ${to.number}`, createdAt: at });
     addTx(state, { accountId: to.id, type: "scheduled", amount: s.amount, title: s.title, counterparty: `${from.name} · ${from.number}`, createdAt: at });
@@ -2244,7 +2359,9 @@ export function processScheduled(state: BankState, now: Date): string[] {
     const withinLimit = from?.dailyLimit == null || outgoingToday(state, from.id, today) + so.amount <= from.dailyLimit;
     if (from && to && from.id !== to.id && from.status === "active" && to.status === "active" && from.balance >= so.amount && withinLimit) {
       from.balance -= so.amount;
+      const prevStand = to.balance;
       to.balance += so.amount;
+      if (prevStand < 0) to.negativeCovered = (to.negativeCovered ?? 0) + Math.min(so.amount, -prevStand);
       const at = now.toISOString();
       addTx(state, { accountId: from.id, type: "standing", amount: -so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${to.name} · ${to.number}`, createdAt: at });
       addTx(state, { accountId: to.id, type: "standing", amount: so.amount, title: `${so.title} (zlecenie stałe)`, counterparty: `${from.name} · ${from.number}`, createdAt: at });
