@@ -9,7 +9,17 @@
 
 **Aktualizacja (KROK 2) — rdzeń na gałęzi `iris/update-core` (od `iris/kasa-single-pin`), commit `a136447`, wypchnięta na GitHub, niewdrożona na produkcję.** Zrobione: UP-02 konta walutowe (PLN/EUR/USD/GBP), deterministyczne kursy na dzień bankowy Europe/Warsaw, wymiana z kursem i opłatą z taryfy, historia; UP-10 wersjonowana taryfa (domyślnie wszystkie opłaty 0, prowizja kartowa, opłata wymiany, przelew, bankomat, pakiet); UP-17 wersjonowana oferta lokat/kredytów z wycofywaniem i zachowaniem warunków starych umów; UP-19 prowizja kartowa (0 do włączenia taryfy), netto natychmiast na konto sklepu, prowizja na konto operacyjne banku, wieczorny raport dzienny bez przelewów i bez duplikatów; UP-20 usunięcie fikcyjnej płatności kartą z okna płatności (zostaje BankSawrk i gotówka); UP-21 rozliczenie gotówki kasy o 23:59 czasu banku (Europe/Warsaw), idempotentne, z wpłatą na konto sklepu i statusem rozbieżności bez obciążenia; wywołanie z cronu kasy (`/api/kasa/cash-settlement`). Dodano `supabase/kasa-pin-update.sql` (grant SELECT refunds dla service_role, zaaplikowany na produkcji). Test rdzenia: 4/4 (`bank/src/lib/__tests__/core.test.ts`), typecheck i build kasy i banku przeszły. Pozostało: UI/pełny zakres UP-02/10/17/19/21 (m.in. zwrot prowizji przy zwrotach do uzgodnienia, pełny wybór wersji produktu przy wnioskach, opłaty za przelewy/bankomat w operacjach), pozostałe funkcje UP-03..UP-18, wdrożenie aktualizacji na produkcję po weryfikacji.
 
-Ostatnia aktualizacja: **2027-01-01** (rozszerzenie rdzenia aktualizacji na gałęzi `iris/update-core`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+Ostatnia aktualizacja: **2027-01-01** (UI i testy kodu na gałęzi `iris/update-core`). Repozytorium `vixidi294723864/kasa-bank`. Produkcja: kasa https://kasasklep.vercel.app, bank https://banksawrk.vercel.app.
+
+## Dopisek 2027-01-01 (2) — UI i testy kodu
+
+Zrobione:
+- Dodano panele i zakładki: Dashboard (UP-16), Wyciąg (UP-03), Analiza wydatków (UP-04), Odbiorcy i QR (UP-05), Powiadomienia (UP-06), Limity kart (UP-07), Reklamacje (UP-09), Bankomat (UP-11), Zmiany kasjerskie (UP-13), Zgłoszenia (UP-14), Audyt (UP-15), Saldo firmy (UP-18).
+- Podpięto w widokach klienta, menedżera i pracownika.
+- Dodano testy kodu nowych funkcji (9 testów łącznie z 4 rdzenia) — zero testów funkcjonalnych.
+- Typecheck i build banku oraz kasy: PASS.
+- Commit i push na `iris/update-core`.
+Pozostało do wdrożenia: deploy po zgodzie Sawrka; opcjonalne dopracowanie UI (PDF/druk, wykresy, skan QR, ekrany).
 
 ## Dopisek 2027-01-01 — tryb jednego PIN, gałąź `iris/kasa-single-pin`
 

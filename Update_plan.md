@@ -1,5 +1,5 @@
 # Update_plan.md — BankSawrk: aktualizacja rozszerzająca
-**Ustalenia:** 31.12.2026 • **Status:** plan uzgodniony z właścicielem; implementacja rdzenia i funkcji serwerowych na gałęzi `iris/update-core` (niewdrożone).  
+**Ustalenia:** 31.12.2026 • **Status:** implementacja rdzenia, funkcji serwerowych i UI na gałęzi `iris/update-core` (niewdrożone).  
 **Zależność:** najpierw zakończyć bieżące prace nad bezpieczeństwem, kontrolą dostępu i migracją bez utraty danych. Nie mieszać tej aktualizacji z produkcyjnym przełączeniem. Zachować konta, salda, historię, powiązania, ustawienia i funkcjonalność KasaSklep. BankSawrk jest symulatorem edukacyjnym, nie prawdziwym bankiem; żadnych prawdziwych płatności, kart, połączeń z bankami ani płatnych API.
 
 ## 1. Uzgodniony zakres (18 funkcji)

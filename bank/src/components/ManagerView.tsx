@@ -9,9 +9,9 @@ import { Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } fr
 import type { BankCtx } from "./ctx";
 import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, parsePln } from "@/lib/format";
-import { OfferPanel, TariffPanel } from "./UpdatePanels";
+import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel } from "./UpdatePanels";
 
-type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki" | "taryfy" | "oferta";
+type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo";
 
 export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -72,6 +72,13 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
     { id: "podatki", label: "Podatki" },
     { id: "taryfy", label: "Taryfy i raporty" },
     { id: "oferta", label: "Oferta produktów" },
+    { id: "dashboard", label: "Dashboard" },
+    { id: "audyt", label: "Audyt" },
+    { id: "zgloszenia", label: "Zgłoszenia" },
+    { id: "reklamacje", label: "Reklamacje" },
+    { id: "bankomat", label: "Bankomat" },
+    { id: "zmiany", label: "Zmiany" },
+    { id: "saldo", label: "Saldo firmy" },
   ];
 
   return (
@@ -432,6 +439,13 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
         </>
       ) : null}
 
+      {sub === "dashboard" ? <DashboardPanel ctx={ctx} /> : null}
+      {sub === "audyt" ? <AuditPanel ctx={ctx} /> : null}
+      {sub === "zgloszenia" ? <TicketsPanel ctx={ctx} /> : null}
+      {sub === "reklamacje" ? <ComplaintsPanel ctx={ctx} /> : null}
+      {sub === "bankomat" ? <AtmPanel ctx={ctx} /> : null}
+      {sub === "zmiany" ? <ShiftsPanel ctx={ctx} /> : null}
+      {sub === "saldo" ? <CompanyBalancePanel ctx={ctx} /> : null}
       {sub === "podatki" ? (
         <>
           <SectionTitle sub="Podatki sklepu: VAT liczony z paragonów kasy (23% wliczone w cenę) oraz PIT i ZUS z kasy. Zapłata idzie z konta firmowego sklepu.">

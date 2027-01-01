@@ -16,8 +16,9 @@ import {
   type LoanKind,
 } from "@/lib/bank";
 import { fmtDate, fmtPln, groupNumber, parsePln } from "@/lib/format";
+import { AtmPanel, ShiftsPanel, TicketsPanel, ComplaintsPanel, AuditPanel } from "./UpdatePanels";
 
-type Sub = "klienci" | "gotowka" | "wnioski" | "terminal" | "karty";
+type Sub = "klienci" | "gotowka" | "wnioski" | "terminal" | "karty" | "bankomat" | "zmiany" | "zgloszenia" | "reklamacje" | "audyt";
 
 export function TellerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -49,6 +50,11 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
     { id: "wnioski", label: "Wnioski kredytowe" },
     { id: "terminal", label: "Terminal" },
     { id: "karty", label: "Karty" },
+    { id: "bankomat", label: "Bankomat" },
+    { id: "zmiany", label: "Zmiany" },
+    { id: "zgloszenia", label: "Zgłoszenia" },
+    { id: "reklamacje", label: "Reklamacje" },
+    { id: "audyt", label: "Audyt" },
   ];
 
   return (
@@ -404,6 +410,11 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
         </>
       ) : null}
       {sub === "karty" && <Cards ctx={ctx} />}
+      {sub === "bankomat" && <AtmPanel ctx={ctx} />}
+      {sub === "zmiany" && <ShiftsPanel ctx={ctx} />}
+      {sub === "zgloszenia" && <TicketsPanel ctx={ctx} />}
+      {sub === "reklamacje" && <ComplaintsPanel ctx={ctx} />}
+      {sub === "audyt" && <AuditPanel ctx={ctx} />}
     </div>
   );
 }

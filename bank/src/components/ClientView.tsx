@@ -8,9 +8,9 @@ import { TxRow } from "./parts";
 import type { BankCtx } from "./ctx";
 import { DEPOSIT_RATES, LOAN_LABEL, depositInterest } from "@/lib/bank";
 import { fmtCur, fmtDate, fmtDateTime, fmtPln, groupNumber, parsePln } from "@/lib/format";
-import { CurrencyPanel } from "./UpdatePanels";
+import { CurrencyPanel, StatementPanel, SpendPanel, RecipientsPanel, NotificationsPanel, CardLimitsPanel, ComplaintsPanel } from "./UpdatePanels";
 
-type Sub = "faktury" | "konta" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia";
+type Sub = "faktury" | "konta" | "kantor" | "przelewy" | "kod" | "lokaty" | "kredyty" | "historia" | "wyciag" | "finanse" | "odbiorcy" | "powiadomienia" | "karty" | "reklamacje";
 
 export function ClientView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -47,6 +47,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
     { id: "lokaty", label: "Lokaty" },
     { id: "kredyty", label: "Kredyty" },
     { id: "historia", label: "Historia" },
+    { id: "wyciag", label: "Wyciąg" },
+    { id: "finanse", label: "Finanse" },
+    { id: "odbiorcy", label: "Odbiorcy" },
+    { id: "powiadomienia", label: "Powiadomienia" },
+    { id: "karty", label: "Limity kart" },
+    { id: "reklamacje", label: "Reklamacje" },
   ];
 
   if (!accounts.length) return <Alert tone="info">Brak rachunków. Skontaktuj się z menedżerem banku.</Alert>;
@@ -600,6 +606,12 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
         </>
       ) : null}
 
+      {sub === "wyciag" ? <StatementPanel ctx={ctx} /> : null}
+      {sub === "finanse" ? <SpendPanel ctx={ctx} /> : null}
+      {sub === "odbiorcy" ? <RecipientsPanel ctx={ctx} /> : null}
+      {sub === "powiadomienia" ? <NotificationsPanel ctx={ctx} /> : null}
+      {sub === "karty" ? <CardLimitsPanel ctx={ctx} /> : null}
+      {sub === "reklamacje" ? <ComplaintsPanel ctx={ctx} /> : null}
       {sub === "historia" ? (
         <>
           <SectionTitle sub="Operacje na wybranym koncie, od najnowszej.">Historia</SectionTitle>
