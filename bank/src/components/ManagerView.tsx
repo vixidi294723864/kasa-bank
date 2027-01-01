@@ -386,6 +386,27 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                         </Btn>
                       </div>
                     )}
+                    {!l.forgiven && l.status !== "paid" && (
+                      <div className="flex flex-wrap gap-2">
+                        {(["a", "b", "c"] as const).map((mode) => (
+                          <Btn
+                            key={mode}
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => {
+                              const reason = window.prompt("Uzasadnienie windykacji:") ?? "";
+                              if (mode === "c" && !window.confirm("Wymagane zatwierdzenie menedżera. Kontynuować?")) return;
+                              void run((s, now) =>
+                                command("forecloseLoan", { loanId: l.id, mode, approved: mode === "c", reason }),
+                              );
+                            }}
+                          >
+                            Windykacja {mode.toUpperCase()}
+                          </Btn>
+                        ))}
+                      </div>
+                    )}
                   </Card>
                 );
               })}

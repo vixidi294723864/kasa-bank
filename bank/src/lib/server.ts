@@ -432,6 +432,12 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.decideLoan(s, { ...c.input, managerId: a.id }, n);
     case "forgiveLoan":
       return bank.forgiveLoan(s, { managerId: a.id, loanId: String(c.input.loanId), reason: String(c.input.reason ?? "") }, n);
+    case "forecloseLoan":
+      return bank.forecloseLoan(s, { staffId: a.id, managerId: a.type === "staff" && a.role === "manager" ? a.id : undefined, loanId: String(c.input.loanId), mode: c.input.mode, approved: c.input.approved === true, reason: String(c.input.reason ?? "") }, n);
+    case "submitForeclosureComplaint":
+      return bank.submitForeclosureComplaint(s, { clientId: a.id, loanId: String(c.input.loanId), description: String(c.input.description ?? ""), managerId: String(c.input.managerId ?? "") }, n);
+    case "decideForeclosureComplaint":
+      return bank.decideForeclosureComplaint(s, { complaintId: String(c.input.complaintId), adminId: a.id, approve: c.input.approve === true, reason: String(c.input.reason ?? ""), fineAmount: Number(c.input.fineAmount ?? 0), managerId: c.input.managerId ? String(c.input.managerId) : undefined }, n);
     case "setLoanPenaltyPercent":
       bank.setLoanPenaltyPercent(s, { percent: Number(c.input.percent) });
       return "Ustawiono karę za zaległą ratę.";

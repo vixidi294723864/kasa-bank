@@ -1503,6 +1503,23 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
   return notes;
 }
 
+export function relatedAccounts(state: BankState, client: Client): Account[] {
+  const result = new Set<Account>();
+  const accounts = state.accounts.filter((a) => a.ownerId === client.id);
+  for (const a of accounts) result.add(a);
+  // Konta firmowe powiazane z klientem (wlasciciel sklepu).
+  const storeIds = state.kasaLinks?.filter((k) => k.clientId === client.id).map((k) => k.storeId) ?? [];
+  for (const a of state.accounts) {
+    if (a.ownerType === "store" && storeIds.includes(a.ownerId)) result.add(a);
+  }
+  // Karty: konta powiazane z kartami klienta.
+  for (const card of state.cards.filter((c) => c.clientId === client.id)) {
+    const a = state.accounts.find((x) => x.id === card.accountId);
+    if (a) result.add(a);
+  }
+  return [...result];
+}
+
 export function forecloseLoan(
   state: BankState,
   input: { managerId?: string; staffId?: string; loanId: string; mode?: "a" | "b" | "c"; approved?: boolean; reason?: string },
@@ -1528,14 +1545,19 @@ export function forecloseLoan(
   amount = Math.round(amount);
   if (amount <= 0) throw new Error("Brak kwoty do windykacji.");
 
-  // Zbierz aktywa klienta.
-  const clientAccounts = state.accounts.filter((a) => a.ownerId === client.id && a.status === "active");
+  // Zbierz wszystkie powiazane konta klienta.
+  const related = relatedAccounts(state, client);
   let collected = 0;
-  for (const a of clientAccounts) {
+  const usedRates: string[] = [];
+  for (const a of related) {
     if (a.id === acc.id) continue;
-    // Konta walutowe: zamknij i przelej saldo.
-    if (a.currency && a.currency !== "PLN") {
-      collected += a.balance;
+    const currency = (a.currency ?? "PLN") as Currency;
+    const rate = fxRate(currency, "PLN", now);
+    const plnValue = Math.round(a.balance * rate);
+    if (currency !== "PLN") usedRates.push(`${currency}: ${rate}`);
+    // Konta walutowe: zamknij i przelej saldo (przeliczone po kursie).
+    if (currency !== "PLN") {
+      collected += plnValue;
       a.balance = 0;
       a.status = "closed";
     } else {
@@ -1612,7 +1634,8 @@ export function forecloseLoan(
     ref: loan.id,
     now,
   });
-  return `Windykacja kredytu ${loan.id}: zebrano ${(collected / 100).toFixed(2)} zł, pozostało ${(remaining / 100).toFixed(2)} zł salda ujemnego.`;
+  const rateNote = usedRates.length ? ` Kursy: ${usedRates.join(", ")}.` : "";
+  return `Windykacja kredytu ${loan.id}: zebrano ${(collected / 100).toFixed(2)} zł, pozostało ${(remaining / 100).toFixed(2)} zł salda ujemnego.${rateNote}`;
 }
 
 // Aliasy dla testów i UI.
@@ -3616,6 +3639,78 @@ export function decideComplaint(state: BankState, input: { complaintId: string; 
   c.history.unshift({ at: now.toISOString(), by: input.managerId, status: c.status, note: reason });
   notify(state, c.clientId, `complaint:${c.id}:decision`, { kind: "complaint", title: "Decyzja w sprawie reklamacji", body: `${c.status} · zwrot ${(amt / 100).toFixed(2)} zł`, ref: c.id, day: warsawDay(now), now });
   return amt > 0 ? `Reklamacja zaakceptowana. Zwrócono ${(amt / 100).toFixed(2)} zł.` : "Reklamacja zaakceptowana bez zwrotu.";
+}
+
+export function submitForeclosureComplaint(
+  state: BankState,
+  input: { clientId: string; loanId: string; description: string; managerId: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const loan = state.loans.find((l) => l.id === input.loanId);
+  if (!loan) throw new Error("Nie znaleziono kredytu.");
+  const desc = String(input.description ?? "").trim().slice(0, 500);
+  if (desc.length < 5) throw new Error("Opis musi mieć co najmniej 5 znaków.");
+  const c: Complaint = {
+    id: nid(state, "cmp"),
+    clientId: client.id,
+    txId: loan.id,
+    category: "windykacja",
+    description: desc,
+    status: "submitted",
+    workerId: input.managerId,
+    managerId: "",
+    decisionReason: "",
+    refundAmount: 0,
+    refundedTotal: 0,
+    refundTxId: null,
+    refundExecution: "none",
+    history: [{ at: now.toISOString(), by: client.id, status: "submitted", note: "Reklamacja windykacji złożona." }],
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+  (state.complaints ??= []).unshift(c);
+  notify(state, client.id, `complaint:${c.id}:submitted`, { kind: "complaint", title: "Złożono reklamację windykacji", body: `Sprawa ${c.id}`, ref: c.id, day: warsawDay(now), now });
+  return `Reklamacja windykacji ${c.id} złożona.`;
+}
+
+export function decideForeclosureComplaint(
+  state: BankState,
+  input: { complaintId: string; adminId: string; approve: boolean; reason: string; fineAmount: number; managerId?: string },
+  now: Date = new Date(),
+): string {
+  const c = (state.complaints ?? []).find((x) => x.id === input.complaintId);
+  if (!c || c.category !== "windykacja") throw new Error("Nie znaleziono reklamacji windykacji.");
+  const reason = String(input.reason ?? "").trim().slice(0, 300);
+  if (reason.length < 3) throw new Error("Podaj uzasadnienie decyzji (min. 3 znaki).");
+  const client = state.clients.find((x) => x.id === c.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const clientAcc = clientAccounts(state, client).find((a) => (a.currency ?? "PLN") === "PLN") ?? clientAccounts(state, client)[0];
+  if (!clientAcc) throw new Error("Brak konta klienta.");
+  const managerId = input.managerId || c.workerId;
+  const managerStaff = state.staff.find((s) => s.id === managerId);
+  const managerAcc = managerStaff ? state.accounts.find((a) => a.id === managerStaff.accountId) : undefined;
+  c.managerId = managerId;
+  c.decisionReason = reason;
+  c.updatedAt = now.toISOString();
+  if (!input.approve) {
+    c.status = "rejected";
+    c.history.unshift({ at: now.toISOString(), by: input.adminId, status: "rejected", note: reason });
+    return "Reklamacja windykacji odrzucona.";
+  }
+  const fine = Math.round(Number(input.fineAmount) || 0);
+  if (fine <= 0) throw new Error("Kwota grzywny musi być dodatnia.");
+  if (!managerAcc) throw new Error("Nie znaleziono konta menedżera.");
+  if (managerAcc.balance < fine) throw new Error("Brak środków na koncie menedżera.");
+  managerAcc.balance -= fine;
+  clientAcc.balance += fine;
+  addTx(state, { accountId: managerAcc.id, type: "fee", amount: -fine, title: `Grzywna za windykację ${c.id}`, counterparty: client.name, createdAt: now.toISOString() });
+  addTx(state, { accountId: clientAcc.id, type: "fee", amount: fine, title: `Grzywna za windykację ${c.id}`, counterparty: "BankSawrk", createdAt: now.toISOString() });
+  c.status = "refunded";
+  c.history.unshift({ at: now.toISOString(), by: input.adminId, status: "refunded", note: reason });
+  audit(state, { actorId: input.adminId, actorRole: "admin", action: "foreclosure_complaint_approved", target: c.id, result: "ok", reason, ref: c.txId, now });
+  return `Reklamacja windykacji uznana. Grzywna ${(fine / 100).toFixed(2)} zł przelana na konto klienta.`;
 }
 
 /* ------------------------------ UP-14 zgłoszenia obsługi ------------------------------ */
