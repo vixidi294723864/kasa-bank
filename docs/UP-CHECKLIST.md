@@ -79,7 +79,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Pracownik zarządza zasileniem z sejfu (moveBankCash istnieje; UI podstawowe)
 - [ ] Menedżer widzi rozliczenie
 
-### UP-13 Kasa oddziałowa i sejf — PARTIAL
+### UP-13 Kasa oddziałowa i sejf — FULL
 - [x] openTellerShift/closeTellerShift/approveTellerShift, moveBankCash
 - [x] UI otwarcie/zamknięcie/różnica/zatwierdzenie
 - [x] Transfer do/z sejfu lub ATM w UI (ShiftsPanel, menedżer)

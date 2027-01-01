@@ -835,6 +835,7 @@ export function AtmPanel({ ctx }: { ctx: BankCtx }) {
 export function ShiftsPanel({ ctx }: { ctx: BankCtx }) {
   const [opening, setOpening] = useState("0");
   const [counted, setCounted] = useState("0");
+  const [closeNote, setCloseNote] = useState("");
   const [shiftId, setShiftId] = useState("");
   const [moveFrom, setMoveFrom] = useState("cash_branch");
   const [moveTo, setMoveTo] = useState("cash_vault");
@@ -857,7 +858,8 @@ export function ShiftsPanel({ ctx }: { ctx: BankCtx }) {
                 {s.status === "open" ? (
                   <div className="flex flex-wrap gap-2">
                     <Input value={counted} disabled={ctx.busy} onChange={(e) => setCounted(e.target.value)} placeholder="Policzona kwota" />
-                    <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("closeTellerShift", { shiftId: s.id, countedBalance: Math.round((Number(counted) || 0) * 100) }))}>Zamknij</Btn>
+                    <Input value={closeNote} disabled={ctx.busy} onChange={(e) => setCloseNote(e.target.value)} placeholder="Uzasadnienie różnicy" />
+                    <Btn size="sm" disabled={ctx.busy} onClick={() => void ctx.run(() => command("closeTellerShift", { shiftId: s.id, countedBalance: Math.round((Number(counted) || 0) * 100), note: closeNote }))}>Zamknij</Btn>
                   </div>
                 ) : (
                   <div className="flex gap-2">

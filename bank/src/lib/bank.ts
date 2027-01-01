@@ -1879,6 +1879,7 @@ export function tellerCash(
     acc.balance += amount;
     if (branch) branch.balance += amount;
     addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
+    audit(state, { actorId: input.tellerId, actorRole: "teller", action: "teller_cash_deposit", target: acc.id, result: "ok", now });
     return `Wpłacono ${(amount / 100).toFixed(2)} zł gotówką na konto.`;
   }
   if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
@@ -1886,6 +1887,7 @@ export function tellerCash(
   acc.balance -= amount;
   if (branch) branch.balance -= amount;
   addTx(state, { accountId: acc.id, type: "cash_withdraw", amount: -amount, title: "Wypłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
+  audit(state, { actorId: input.tellerId, actorRole: "teller", action: "teller_cash_withdraw", target: acc.id, result: "ok", now });
   return `Wypłacono ${(amount / 100).toFixed(2)} zł gotówką z konta.`;
 }
 
@@ -3354,6 +3356,7 @@ export function openTellerShift(state: BankState, input: { tellerId: string; tel
     managerApproved: false,
   };
   (state.tellerShifts ??= []).unshift(shift);
+  audit(state, { actorId: input.tellerId, actorRole: "teller", action: "teller_shift_open", target: shift.id, result: "ok", now });
   return `Otwarto zmianę ${shift.id}.`;
 }
 
@@ -3368,6 +3371,7 @@ export function closeTellerShift(state: BankState, input: { shiftId: string; cou
   shift.note = String(input.note ?? "").slice(0, 300);
   shift.status = "closed";
   shift.closedAt = now.toISOString();
+  audit(state, { actorId: shift.tellerId, actorRole: "teller", action: "teller_shift_close", target: shift.id, result: "ok", reason: shift.note, now });
   return shift.difference === 0 ? "Zmiana zamknięta bez różnicy." : `Zmiana zamknięta. Różnica: ${(shift.difference / 100).toFixed(2)} zł.`;
 }
 
