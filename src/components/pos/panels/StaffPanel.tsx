@@ -60,12 +60,36 @@ export function StaffPanel({ pos }: { pos: PosCtx }) {
       }
       const prev = staffList.find((s) => s.id === form.id);
       if (!prev) return;
-      if (form.pin && staffList.some((s) => s.id !== prev.id && s.pinHash === hashSecret(form.pin))) {
+      if (form.pin && backend.mode === "local" && staffList.some((s) => s.id !== prev.id && s.pinHash === hashSecret(form.pin))) {
         setError("Ten PIN jest już używany przez inną osobę. Wybierz inny.");
         return;
       }
       if (prev.role === "owner" && form.role !== "owner" && owners.length <= 1) {
         setError("W sklepie musi zostać przynajmniej jeden właściciel.");
+        return;
+      }
+      if (backend.mode === "supabase" && form.pin) {
+        if (name !== prev.name || form.role !== prev.role) {
+          setError("Zapisz nowy PIN osobno, bez zmiany imienia lub roli.");
+          return;
+        }
+        setSaving(true);
+        try {
+          const response = await fetch("/api/kasa-auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-bank-request": "1" },
+            body: JSON.stringify({ action: "issue", staff: prev.id, pin: form.pin, active: true }),
+          });
+          const result = await response.json();
+          if (!response.ok || result.ok !== true) throw new Error(result.error || "Nie udało się ustawić PIN-u.");
+          toast(prev.id === staff.id ? "PIN zmieniony. Zaloguj się ponownie." : "Zapisano nowy PIN pracownika.");
+          setForm(null);
+          if (prev.id === staff.id) window.location.assign("/sklep");
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Nie udało się ustawić PIN-u.");
+        } finally {
+          setSaving(false);
+        }
         return;
       }
       let cardCode = prev.cardCode ?? null;

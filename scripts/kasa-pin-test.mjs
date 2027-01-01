@@ -55,6 +55,11 @@ assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as
 assert.equal(await q("select kasa_pin_login('seller','shop',$1,'seller-session') as result", [pin]), "ok");
 assert.equal(await q("select role as result from kasa_pin_session('seller-session')"), "seller");
 assert.equal(await q("select kasa_pin_issue('seller-session','owner',$1,true) as result", [pin]), false);
+const rotatedPin = "b".repeat(64);
+assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result", [rotatedPin]), true);
+assert.equal(await q("select role as result from kasa_pin_session('seller-session')"), undefined);
+assert.equal(await q("select kasa_pin_login('seller','shop',$1,'old-pin') as result", [pin]), "denied");
+assert.equal(await q("select kasa_pin_login('seller','shop',$1,'seller-session') as result", [rotatedPin]), "ok");
 await db.exec("update staff set role='manager' where id='seller'");
 assert.equal(await q("select role as result from kasa_pin_session('seller-session')"), undefined);
 assert.equal(await q("select kasa_pin_issue('owner-session','seller',$1,true) as result", [pin]), false);
