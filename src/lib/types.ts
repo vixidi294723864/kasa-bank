@@ -240,6 +240,8 @@ export interface Customer {
   number: string;
   /** Saldo punktów. 1 punkt = 1 zł. */
   points: number;
+  /** Czy karta lojalnościowa jest powiązana z kontem bankowym. */
+  bankLinked?: boolean;
   createdAt: string;
 }
 
@@ -315,7 +317,7 @@ export interface Refund {
   customerName: string | null;
   items: RefundItem[];
   amount: number;
-  method: "points" | "cash";
+  method: "points" | "cash" | "bank";
 }
 
 export interface VatSummaryRow {

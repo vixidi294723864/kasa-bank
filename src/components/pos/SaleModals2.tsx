@@ -348,7 +348,7 @@ export function PaymentModal({
                 />
               </Field>
               {bankError ? <Alert tone="error">{bankError}</Alert> : null}
-              {customer ? (
+              {customer?.bankLinked ? (
                 <Btn className="w-full" size="lg" variant="secondary" onClick={() => void confirmLoyalty()} disabled={locked || pointsTooHigh}>
                   {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać powiązanym kontem {fmtPln(due)}
                 </Btn>

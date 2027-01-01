@@ -22,7 +22,7 @@ import { fmtDateTime, fmtPln, fmtPoints, fmtQty, round2 } from "@/lib/money";
 import type { Customer, Receipt, Refund, RefundItem } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
-type Method = "points" | "cash";
+type Method = "points" | "cash" | "bank";
 
 interface DoneInfo {
   amount: number;
@@ -180,6 +180,10 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
       const customerAfter: Customer | null =
         method === "points" && customer ? { ...customer, points: round2(customer.points + refundAmount / 100) } : null;
 
+      if (method === "bank" && customer?.bankLinked) {
+        const { bankRefundLoyalty } = await import("@/lib/bank-integration");
+        await bankRefundLoyalty({ loyaltyCardNumber: customer.number, amount: refundAmount, title: "Zwrot w sklepie", receiptId: receipt.id });
+      }
       await backend.saveRefund(refund);
       await backend.saveReceipt(receiptAfter);
       if (customerAfter) await backend.saveCustomer(customerAfter);
@@ -466,6 +470,21 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                       <span className="text-xs text-slate-500">Menedżer wydaje gotówkę. Kwota pomniejsza stan kasy i sprzedaż w raportach.</span>
                     </span>
                   </button>
+                  {customer?.bankLinked ? (
+                    <button
+                      onClick={() => setMethod("bank")}
+                      className={cx(
+                        "flex cursor-pointer items-start gap-3 rounded-2xl border-2 p-4 text-left transition",
+                        method === "bank" ? "border-emerald-500 bg-emerald-50" : "border-slate-200 bg-white hover:border-slate-300",
+                      )}
+                    >
+                      <Banknote className={cx("mt-0.5 h-6 w-6", method === "bank" ? "text-emerald-700" : "text-slate-400")} />
+                      <span>
+                        <span className="block font-bold text-slate-900">Zwrot na powiązane konto bankowe</span>
+                        <span className="text-xs text-slate-500">Kwota wraca na konto bankowe powiązane z kartą lojalnościową.</span>
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
                 {!receipt.customerId ? (
                   <p className="mt-2 text-xs text-slate-500">Ten paragon nie ma klienta, więc dostępny jest tylko zwrot w gotówce.</p>

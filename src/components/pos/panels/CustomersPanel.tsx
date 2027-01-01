@@ -134,6 +134,12 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
     try {
       const { bankLinkLoyalty } = await import("@/lib/bank-integration");
       const r = await bankLinkLoyalty({ loyaltyCardNumber: loyaltyNumber.trim(), cardNumber: bankCard.trim(), pin: bankPin.trim() });
+      const c = customers.find((x) => x.number === loyaltyNumber.trim());
+      if (c) {
+        const next = { ...c, bankLinked: true };
+        await backend.saveCustomer(next);
+        setCustomers((l) => l.map((x) => (x.id === next.id ? next : x)));
+      }
       setLoyaltyMsg(r.message);
       toast(r.message);
     } catch (e) {
@@ -149,6 +155,12 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
     try {
       const { bankUnlinkLoyalty } = await import("@/lib/bank-integration");
       const r = await bankUnlinkLoyalty({ loyaltyCardNumber: loyaltyNumber.trim() });
+      const c = customers.find((x) => x.number === loyaltyNumber.trim());
+      if (c) {
+        const next = { ...c, bankLinked: false };
+        await backend.saveCustomer(next);
+        setCustomers((l) => l.map((x) => (x.id === next.id ? next : x)));
+      }
       setLoyaltyMsg(r.message);
       toast(r.message);
     } catch (e) {
