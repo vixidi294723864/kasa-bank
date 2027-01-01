@@ -1,11 +1,29 @@
 # HANDOFF_CURRENT.md — KasaSklep / BankSawrk
-Stan: 31 grudnia 2026, 22:15 (Europe/Warsaw). **Nie zaczynaj od nowa i nie przełączaj na produkcję niedokończonego trybu PIN.**
+Stan: 1 stycznia 2027 po przełączeniu produkcji (KROK 1 wykonany) i po commitcie rdzenia aktualizacji (KROK 2, gałąź `iris/update-core`).
+
+## 2027-01-01 — produkcyjne przełączenie trybu PIN (wykonane)
+
+- Migracje na Kasa2: `kasa-pin.sql`, management, work, sale, scanner, pay, overtime, catalog, cron, bank-checkout, payout, customers, promotions (13), `bank.sql`, `kasa-pin-update.sql`. Bank: `bank-cutover.sql` → kopia `backup_batch 1715`, 1 dokument; `bank-restore-check.sql` → 15 kont, 59 transakcji, 5 powiązań. Kasa: `kasa-pin-backup.sql` → `backup_batch 1713`; `kasa-pin-restore-check.sql` → 15 tabel OK; `kasa-pin-cutover.sql` z `kasa.restore_batch=1713` → `cutover_ready = true`. Dane po migracjach: 1490 produktów, 29 paragonów, 7 klientów, 9 promocji, 8 kuponów, bank 1 dokument.
+- Vercel `kasasklep` Production: dodano `KASA_SUPABASE_SERVICE_KEY`, `KASA_SYSTEM_ADMIN_SECRET`, `KASA_BOOTSTRAP_SECRET` (usunięty po użyciu), `KASA_BANK_AUTH_MODE=pin`, `NEXT_PUBLIC_KASA_BANK_AUTH_MODE=pin`. Wdrożono `banksawrk` (alias https://banksawrk.vercel.app) i `kasasklep` (alias https://kasasklep.vercel.app).
+- Smoke: / , /kasa, /sklep, /kasa-dostep i bank / → 200; bootstrap właściciela `staff_owner` w `store_demo` → ok; logowanie PIN-em → ok; profil właściciela → ok. Po bootstrapie usunięto `KASA_BOOTSTRAP_SECRET` z konfiguracji i ponownie wdrożono kasę; ponowne logowanie PIN-em nadal ok. Nowy PIN właściciela przekazano Sawrkowi poza repo (zalecana zmiana).
+- Nie uruchamiano testów funkcjonalnych (zgodnie z poleceniem).
+
+## 2027-01-01 — rdzeń aktualizacji (gałąź `iris/update-core`, commit `a136447`, wypchnięta, niewdrożona)
+
+- `bank/src/lib/bank.ts`: waluty `PLN/EUR/USD/GBP`, konta walutowe, deterministyczne kursy na dzień bankowy Europe/Warsaw (`fxTable`, `fxQuote`), wymiana (`exchangeCurrency`) z kursem i opłatą z taryfy, historia wymian; wersjonowana taryfa (`saveTariff`, `activeTariff`, domyślnie 0%); wersjonowana oferta (`saveOffer`, `withdrawOffer`, `ensureOffers`) używana przez nowe lokaty/kredyty bez zmiany istniejących; `payByCard` z prowizją z taryfy (0 domyślnie), netto na konto sklepu, prowizja na konto banku, zapis sprzedaży i dzienny raport kartowy (`processCardReports`); `settleKasaCash` dla UP-21 (cutoff 23:59 Europe/Warsaw, idempotencja, status `discrepancy` bez obciążenia).
+- `bank/src/lib/server.ts`, `command.ts`: nowe polecenia `openCurrencyAccount`, `exchangeCurrency`, `saveTariff`, `saveOffer`, `withdrawOffer`; widok udostępnia taryfy, ofertę, wymiany, raporty i rozliczenia. `bank/src/app/api/kasa/[action]/route.ts`: `checkout` przekazuje identyfikator paragonu do sprzedaży kartowej; nowa akcja `cash-settlement` (GET/POST) czyta paragony i zwroty kasy i rozlicza zamknięte dni. `bank/src/lib/db.ts`: `loadKasaCash`. `supabase/kasa-pin-update.sql`: grant SELECT na `refunds` dla `service_role` (zastosowany na produkcji).
+- UI: `bank/src/components/UpdatePanels.tsx` (Kantor i waluty u klienta; Taryfy/raporty kartowe/rozliczenia gotówki oraz Oferta produktów u menedżera), podpięte w `ClientView`/`ManagerView`; kwoty walutowe przez `fmtCur`.
+- Kasa: UP-20 — usunięto fikcyjną płatność kartą z `PaymentModal` (`src/components/pos/SaleModals2.tsx`); karta tylko przez BankSawrk, gotówka bez zmian; historia starych paragonów „card” bez zmian. UP-21 — cron kasy (`kasa-cron-server.ts`) wywołuje bankową akcję `cash-settlement` (`kasa-bank-server.ts`).
+- Test: `bank/src/lib/__tests__/core.test.ts` 4/4 (kantor, taryfa+prowizja+raport, oferta, gotówka). Typecheck i build kasy oraz banku przeszły. Testy funkcjonalne/UI nie były uruchamiane.
+- Pozostało z aktualizacji: dalsze funkcje UP-03..UP-18; dokończenie szczegółów rdzenia (zwroty prowizji przy zwrotach do uzgodnienia, wybór wersji oferty w formularzu wniosku, egzekwowanie opłat przelew/bankomat/pakiet, magazyn gotówki banku) i wdrożenie aktualizacji po weryfikacji.
+
+**Historyczny stan z 31 grudnia 2026, 22:15 — poniższe akapity opisują etap przed przełączeniem.**
 
 ## Punkt startowy
 - Repozytorium: `vixidi294723864/kasa-bank`.
 - Najnowszy sprawdzony **kod**: branch `iris/kasa-single-pin`, commit [6b7ad9405f60d46a8fd400370980d7d7663e8b9a](https://github.com/vixidi294723864/kasa-bank/commit/6b7ad9405f60d46a8fd400370980d7d7663e8b9a). Niniejszy dokument może być w późniejszym commicie dokumentacyjnym. Sprawdź HEAD, git status i diff; kontynuuj tę gałąź bez resetowania zmian.
 - Przeczytaj [docs/KASA-PIN-CHECKPOINT.md](docs/KASA-PIN-CHECKPOINT.md), [docs/KASA-JEDEN-PIN.md](docs/KASA-JEDEN-PIN.md) i [docs/BANK-CUTOVER.md](docs/BANK-CUTOVER.md).
-- Witryny produkcyjne: [BankSawrk](https://banksawrk.vercel.app), projekt Vercel `banksawrk`, root `bank/`; [KasaSklep](https://kasasklep.vercel.app), projekt `kasasklep`, root repo. Bank jest na `ce0532859b95d17250fecd286dcea69ca5c9d478`, kasa na `7df210d2e366de1ffb52fe865d39318c2dc09a82`. Nie wdrożono jeszcze trybu jednego PIN-u. Zdalna gałąź kodu nie oznacza wdrożenia.
+- Witryny produkcyjne: [BankSawrk](https://banksawrk.vercel.app), projekt Vercel `banksawrk`, root `bank/`; [KasaSklep](https://kasasklep.vercel.app), projekt `kasasklep`, root repo. Bank jest na `ce0532859b95d17250fecd286dcea69ca5c9d478`, kasa na `7df210d2e366de1ffb52fe865d39318c2dc09a82`. (Aktualnie: tryb PIN wdrożony na produkcji — patrz sekcja 2027-01-01 powyżej.)
 - Wcześniejsze prace już wdrożone: prywatny bank_records w Supabase, wycofane prawa anon/authenticated, minimalne uprawnienia serwera, poprawione logowanie administratora i klienta (wymóg odpowiednio 16 i 12 znaków zniesiony; puste hasło klienta i >256 znaków odrzucane, scrypt i limity zachowane). Duplikaty dwóch klientów połączono po zgodzie właściciela, zachowując wszystkie rachunki, salda oraz historię; pięć powiązań sklepu zweryfikowano, nowe hasła przekazano właścicielowi. Nie powtarzaj merge ani resetu.
 
 ## Gotowe w kodzie i zweryfikowane lokalnie
