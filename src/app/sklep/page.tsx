@@ -1,8 +1,5 @@
 "use client";
 
-import Access from "@/components/kasa-pin/Access";
-import {pinMode} from "@/components/kasa-pin/request";
-
 // Logowanie sklepu (login + hasło sklepu), a potem PIN pracownika. Po zalogowaniu przejście do kasy.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,7 +13,7 @@ import { DEMO_STORE } from "@/lib/seed";
 import { storeSession, staffSession } from "@/lib/session";
 import type { Staff, Store } from "@/lib/types";
 
-function LegacyStoreLoginPage() {
+export default function StoreLoginPage() {
   const router = useRouter();
   const [backend, setBackend] = useState<Backend | null>(null);
   const [store, setStore] = useState<Store | null>(null);
@@ -183,8 +180,4 @@ function LegacyStoreLoginPage() {
       </div>
     </main>
   );
-}
-
-export default function StoreLoginPage() {
-  return pinMode ? <Access destination="/kasa" /> : <LegacyStoreLoginPage />;
 }

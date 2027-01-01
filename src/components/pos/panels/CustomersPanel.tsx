@@ -17,13 +17,7 @@ interface FormState {
   points: string;
 }
 
-type CustomerContext = Pick<PosCtx,"customers"|"setCustomers"|"toast"> & {
-  backend:Pick<PosCtx["backend"],"saveCustomer"|"deleteCustomer">;
-  staff:Pick<PosCtx["staff"],"role">;
-  store:Pick<PosCtx["store"],"id">;
-};
-
-export function CustomersPanel({ pos }: { pos: CustomerContext }) {
+export function CustomersPanel({ pos }: { pos: PosCtx }) {
   const { backend, store, customers, setCustomers, staff, toast } = pos;
   const isOwner = staff.role === "owner";
   const [query, setQuery] = useState("");

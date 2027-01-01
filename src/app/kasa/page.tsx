@@ -1,8 +1,5 @@
 "use client";
 
-import ProtectedSurface from "@/components/kasa-pin/ProtectedSurface";
-import {pinMode} from "@/components/kasa-pin/request";
-
 import { endOperatorSession } from "@/lib/bank-integration";
 
 // Strona kasy: brama sklepu (sesja), logowanie PIN-em i główny panel kasy.
@@ -217,5 +214,5 @@ function LegacyKasaPage() {
 }
 
 export default function KasaPage() {
-  return pinMode ? <ProtectedSurface /> : <LegacyKasaPage />;
+  return <LegacyKasaPage />;
 }
