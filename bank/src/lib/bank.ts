@@ -553,6 +553,16 @@ export interface KasaLink {
   accountId: string;
 }
 
+export interface LoyaltyLink {
+  id: string;
+  storeId: string;
+  loyaltyCardNumber: string;
+  bankAccountId: string;
+  bankCardId: string;
+  clientId: string;
+  createdAt: string;
+}
+
 export interface Invoice {
   id: string;
   accountId: string;
@@ -620,6 +630,7 @@ export interface BankState {
   taxes: TaxBill[];
   salaries: SalaryOrder[];
   kasaLinks: KasaLink[];
+  loyaltyLinks: LoyaltyLink[];
   payoutOrders: PayoutOrder[];
   checkoutOrders?: Record<string, CheckoutOrder>;
   invoices: Invoice[];
@@ -1054,6 +1065,137 @@ export function payByCard(
   checkLowBalance(state, now);
   return { message: `Zapłacono kartą ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
 }
+
+/* ------------------------------ lojalnosc sklep-bank ------------------------------ */
+
+export function verifyBankCard(
+  state: BankState,
+  input: { cardNumber?: string; barcode?: string; pin?: string },
+  now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
+): { accountId: string; clientId: string; cardId: string; clientName: string } {
+  const num = String(input.cardNumber ?? "").replace(/\D/g, "");
+  const bar = String(input.barcode ?? "").replace(/\D/g, "");
+  if (!num && !bar) throw new Error("Podaj numer karty albo zeskanuj kod kreskowy karty.");
+  const card = state.cards.find((c) => (num && c.number === num) || (bar && c.barcode === bar));
+  if (!card) throw new Error("Nie znaleziono karty w banku.");
+  if (!card.active) throw new Error("Karta jest zablokowana lub wymaga wymiany PIN-u.");
+  if (card.frozen) throw new Error("Karta jest tymczasowo zamrożona.");
+  if (!/^\d{4}$/.test(String(input.pin ?? ""))) throw new Error("Podaj 4-cyfrowy PIN karty.");
+  if (!verifyPin(card.pin, String(input.pin))) throw new Error("Błędny PIN karty.");
+  const acc = state.accounts.find((a) => a.id === card.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta karty.");
+  assertActive(acc);
+  const client = state.clients.find((c) => c.id === card.clientId);
+  return { accountId: acc.id, clientId: card.clientId, cardId: card.id, clientName: client?.name ?? acc.name };
+}
+
+export const verifyLoyaltyCard = verifyBankCard;
+
+export function linkLoyaltyCard(
+  state: BankState,
+  input: { storeId: string; loyaltyCardNumber: string; cardNumber?: string; barcode?: string; pin?: string; managerId?: string },
+  now: Date = new Date(),
+  verifyPin = (stored: string, pin: string) => stored === pin,
+): string {
+  const loyaltyCardNumber = String(input.loyaltyCardNumber ?? "").trim();
+  if (!loyaltyCardNumber) throw new Error("Podaj numer karty lojalnościowej.");
+  const verified = verifyBankCard(state, input, now, verifyPin);
+  const storeId = String(input.storeId ?? "").trim();
+  const existing = state.loyaltyLinks.find((l) => l.loyaltyCardNumber === loyaltyCardNumber);
+  if (existing) {
+    existing.bankAccountId = verified.accountId;
+    existing.bankCardId = verified.cardId;
+    existing.clientId = verified.clientId;
+    existing.storeId = storeId || existing.storeId;
+  } else {
+    state.loyaltyLinks.unshift({
+      id: nid(state, "loy"),
+      storeId,
+      loyaltyCardNumber,
+      bankAccountId: verified.accountId,
+      bankCardId: verified.cardId,
+      clientId: verified.clientId,
+      createdAt: now.toISOString(),
+    });
+  }
+  audit(state, { actorId: input.managerId ?? "manager", actorRole: "manager", action: "loyalty_link", target: loyaltyCardNumber, result: "ok", reason: "Powiązano kartę lojalnościową z kontem bankowym.", ref: verified.accountId, now });
+  return `Karta lojalnościowa ${loyaltyCardNumber} została powiązana z kontem ${verified.clientName}.`;
+}
+
+export function unlinkLoyaltyCard(
+  state: BankState,
+  input: { storeId?: string; loyaltyCardNumber: string; managerId?: string },
+  now: Date = new Date(),
+): string {
+  const loyaltyCardNumber = String(input.loyaltyCardNumber ?? "").trim();
+  const idx = state.loyaltyLinks.findIndex((l) => l.loyaltyCardNumber === loyaltyCardNumber);
+  if (idx < 0) throw new Error("Nie znaleziono powiązania karty lojalnościowej.");
+  state.loyaltyLinks.splice(idx, 1);
+  audit(state, { actorId: input.managerId ?? "manager", actorRole: "manager", action: "loyalty_unlink", target: loyaltyCardNumber, result: "ok", reason: "Zdjęto powiązanie karty lojalnościowej.", now });
+  return `Powiązanie karty lojalnościowej ${loyaltyCardNumber} zostało zdjęte.`;
+}
+
+export function payByLoyalty(
+  state: BankState,
+  input: { loyaltyCardNumber: string; amount: number; title?: string; receiptId?: string },
+  now: Date = new Date(),
+): { message: string; clientName: string; amount: number } {
+  const loyaltyCardNumber = String(input.loyaltyCardNumber ?? "").trim();
+  const link = state.loyaltyLinks.find((l) => l.loyaltyCardNumber === loyaltyCardNumber);
+  if (!link) throw new Error("Brak powiązania karty lojalnościowej z kontem bankowym.");
+  const acc = state.accounts.find((a) => a.id === link.bankAccountId);
+  if (!acc) throw new Error("Nie znaleziono konta powiązanego z kartą.");
+  assertActive(acc);
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota płatności.");
+  if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
+  const client = state.clients.find((c) => c.id === link.clientId);
+  const merchant = storeAccount(state);
+  assertActive(merchant);
+  if (merchant.id === acc.id) throw new Error("Nie można zapłacić samemu sobie.");
+  const at = now.toISOString();
+  const title = (input.title || "Zakup w sklepie").slice(0, 80);
+  acc.balance -= amount;
+  merchant.balance += amount;
+  addTx(state, { accountId: acc.id, type: "code_pay", amount: -amount, title, counterparty: merchant.name, createdAt: at });
+  addTx(state, { accountId: merchant.id, type: "code_receive", amount, title, counterparty: `${client?.name ?? acc.name} · ${acc.number}`, createdAt: at });
+  audit(state, { actorId: "kasa", actorRole: "kasa", action: "loyalty_pay", target: loyaltyCardNumber, result: "ok", reason: title, ref: String(input.receiptId ?? ""), now });
+  return { message: `Zapłacono kartą lojalnościową ${(amount / 100).toFixed(2)} zł.`, clientName: client?.name ?? acc.name, amount };
+}
+
+export function refundByLoyalty(
+  state: BankState,
+  input: { loyaltyCardNumber: string; amount: number; title?: string; receiptId?: string },
+  now: Date = new Date(),
+): { message: string; amount: number } {
+  const loyaltyCardNumber = String(input.loyaltyCardNumber ?? "").trim();
+  const link = state.loyaltyLinks.find((l) => l.loyaltyCardNumber === loyaltyCardNumber);
+  if (!link) throw new Error("Brak powiązania karty lojalnościowej z kontem bankowym.");
+  const acc = state.accounts.find((a) => a.id === link.bankAccountId);
+  if (!acc) throw new Error("Nie znaleziono konta powiązanego z kartą.");
+  assertActive(acc);
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota zwrotu.");
+  const merchant = storeAccount(state);
+  assertActive(merchant);
+  if (amount > merchant.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
+  const at = now.toISOString();
+  const title = (input.title || "Zwrot w sklepie").slice(0, 80);
+  merchant.balance -= amount;
+  acc.balance += amount;
+  addTx(state, { accountId: merchant.id, type: "code_pay", amount: -amount, title, counterparty: `${acc.name} · ${acc.number}`, createdAt: at });
+  addTx(state, { accountId: acc.id, type: "code_receive", amount, title, counterparty: merchant.name, createdAt: at });
+  audit(state, { actorId: "kasa", actorRole: "kasa", action: "loyalty_refund", target: loyaltyCardNumber, result: "ok", reason: title, ref: String(input.receiptId ?? ""), now });
+  return { message: `Zwrócono ${(amount / 100).toFixed(2)} zł na konto powiązane z kartą lojalnościową.`, amount };
+}
+
+// Aliasy dla testów i API.
+export const verifyLoyaltyBankCard = verifyBankCard;
+export const createLoyaltyLink = linkLoyaltyCard;
+export const removeLoyaltyLink = unlinkLoyaltyCard;
+export const chargeLoyalty = payByLoyalty;
+export const refundLoyaltyCard = refundByLoyalty;
 
 /* ------------------------------ lokaty ------------------------------ */
 
@@ -2473,6 +2615,7 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
     loan.rateChanged ??= false;
   }
   if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
+  if (!Array.isArray(state.loyaltyLinks)) state.loyaltyLinks = [];
   if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
   if (!Array.isArray(state.invoices)) state.invoices = [];
   if (!Array.isArray(state.scheduled)) state.scheduled = [];

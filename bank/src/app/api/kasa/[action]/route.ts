@@ -8,6 +8,11 @@ import {
   ensureBankExtras,
   payKasaPayouts,
   payKasaTax,
+  verifyBankCard,
+  linkLoyaltyCard,
+  unlinkLoyaltyCard,
+  payByLoyalty,
+  refundByLoyalty,
   runAutomation,
   settleKasaCash,
   warsawDay,
@@ -365,6 +370,44 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
         message: `${bill.kind} za ${bill.period} zapłacony: ${(bill.amount / 100).toFixed(2)} zł z konta firmowego sklepu.`,
       };
     }, operation);
+  }
+
+  if (action === "loyalty-verify") {
+    const snapshot = await loadBankState();
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    try {
+      return NextResponse.json({ ok: true, ...verifyBankCard(state, { cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string }) }, { headers: { "Cache-Control": "no-store" } });
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "Błąd weryfikacji." }, { status: 400 });
+    }
+  }
+
+  if (action === "loyalty-link") {
+    const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
+    return withState((s, now) => ({ message: linkLoyaltyCard(s, { storeId: String(body.storeId ?? process.env.BANK_STORE_ID ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string, managerId: body.managerId as string }, now) }), op);
+  }
+
+  if (action === "loyalty-unlink") {
+    const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
+    return withState((s, now) => ({ message: unlinkLoyaltyCard(s, { storeId: String(body.storeId ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), managerId: body.managerId as string }, now) }), op);
+  }
+
+  if (action === "loyalty-charge") {
+    const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
+    return withState((s, now) => {
+      const r = payByLoyalty(s, { loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), amount: Number(body.amount), title: body.title as string, receiptId: body.receiptId as string }, now);
+      return { ...r };
+    }, op);
+  }
+
+  if (action === "loyalty-refund") {
+    const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
+    return withState((s, now) => {
+      const r = refundByLoyalty(s, { loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), amount: Number(body.amount), title: body.title as string, receiptId: body.receiptId as string }, now);
+      return { ...r };
+    }, op);
   }
 
   return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });

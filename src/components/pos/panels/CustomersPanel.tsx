@@ -26,6 +26,11 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
   const [pointsValue, setPointsValue] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [loyaltyNumber, setLoyaltyNumber] = useState("");
+  const [bankCard, setBankCard] = useState("");
+  const [bankPin, setBankPin] = useState("");
+  const [loyaltyMsg, setLoyaltyMsg] = useState("");
+  const [loyaltyBusy, setLoyaltyBusy] = useState(false);
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -120,6 +125,36 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
       setError(err instanceof Error ? err.message : "Nie udało się zapisać.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function linkLoyalty() {
+    setLoyaltyBusy(true);
+    setLoyaltyMsg("");
+    try {
+      const { bankLinkLoyalty } = await import("@/lib/bank-integration");
+      const r = await bankLinkLoyalty({ loyaltyCardNumber: loyaltyNumber.trim(), cardNumber: bankCard.trim(), pin: bankPin.trim() });
+      setLoyaltyMsg(r.message);
+      toast(r.message);
+    } catch (e) {
+      setLoyaltyMsg(e instanceof Error ? e.message : "Nie udało się powiązać karty.");
+    } finally {
+      setLoyaltyBusy(false);
+    }
+  }
+
+  async function unlinkLoyalty() {
+    setLoyaltyBusy(true);
+    setLoyaltyMsg("");
+    try {
+      const { bankUnlinkLoyalty } = await import("@/lib/bank-integration");
+      const r = await bankUnlinkLoyalty({ loyaltyCardNumber: loyaltyNumber.trim() });
+      setLoyaltyMsg(r.message);
+      toast(r.message);
+    } catch (e) {
+      setLoyaltyMsg(e instanceof Error ? e.message : "Nie udało się zdjąć powiązania.");
+    } finally {
+      setLoyaltyBusy(false);
     }
   }
 
@@ -272,6 +307,30 @@ export function CustomersPanel({ pos }: { pos: PosCtx }) {
           </form>
         ) : null}
       </Modal>
+
+      <Card className="p-5 space-y-3 mt-4">
+        <h2 className="text-lg font-extrabold">Powiązanie karty lojalnościowej z kontem bankowym</h2>
+        <div className="grid gap-3 md:grid-cols-3">
+          <Field label="Numer karty lojalnościowej">
+            <Input value={loyaltyNumber} onChange={(e) => setLoyaltyNumber(e.target.value.replace(/\D/g, ""))} />
+          </Field>
+          <Field label="Numer karty bankowej (lub kod kreskowy)">
+            <Input value={bankCard} onChange={(e) => setBankCard(e.target.value.replace(/\D/g, ""))} />
+          </Field>
+          <Field label="PIN karty bankowej">
+            <Input type="password" value={bankPin} onChange={(e) => setBankPin(e.target.value.replace(/\D/g, "").slice(0, 4))} />
+          </Field>
+        </div>
+        {loyaltyMsg ? <Alert tone="success">{loyaltyMsg}</Alert> : null}
+        <div className="flex gap-2">
+          <Btn onClick={() => void linkLoyalty()} disabled={loyaltyBusy}>
+            Powiąż
+          </Btn>
+          <Btn variant="secondary" onClick={() => void unlinkLoyalty()} disabled={loyaltyBusy}>
+            Zdejmij powiązanie
+          </Btn>
+        </div>
+      </Card>
     </div>
   );
 }

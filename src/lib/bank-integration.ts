@@ -187,3 +187,33 @@ export async function bankCompanyBalance(): Promise<{ balance: number; currency:
   const r = await callBank<{ balance: number; currency: string; asOf: string }>("company-balance");
   return { balance: r.balance, currency: r.currency ?? "PLN", asOf: r.asOf };
 }
+
+export async function bankSettleCash(): Promise<{ ok: boolean; created?: number; message?: string }> {
+  const r = await callBank<{ created?: number; message?: string }>("cash-settlement", {});
+  return { ok: true, created: r.created, message: r.message };
+}
+
+export async function bankVerifyLoyaltyCard(input: { cardNumber?: string; barcode?: string; pin?: string }): Promise<{ accountId: string; clientId: string; cardId: string; clientName: string }> {
+  const r = await callBank<{ accountId: string; clientId: string; cardId: string; clientName: string }>("loyalty-verify", input);
+  return { accountId: r.accountId, clientId: r.clientId, cardId: r.cardId, clientName: r.clientName };
+}
+
+export async function bankLinkLoyalty(input: { storeId?: string; loyaltyCardNumber: string; cardNumber?: string; barcode?: string; pin?: string; managerId?: string }): Promise<{ message: string }> {
+  const r = await callBank<{ message: string }>("loyalty-link", input);
+  return { message: r.message ?? "Powiązano kartę lojalnościową." };
+}
+
+export async function bankUnlinkLoyalty(input: { storeId?: string; loyaltyCardNumber: string; managerId?: string }): Promise<{ message: string }> {
+  const r = await callBank<{ message: string }>("loyalty-unlink", input);
+  return { message: r.message ?? "Zdjęto powiązanie." };
+}
+
+export async function bankChargeLoyalty(input: { loyaltyCardNumber: string; amount: number; title?: string; receiptId?: string }): Promise<{ message: string; clientName: string; amount: number }> {
+  const r = await callBank<{ message: string; clientName: string; amount: number }>("loyalty-charge", input);
+  return { message: r.message, clientName: r.clientName, amount: r.amount };
+}
+
+export async function bankRefundLoyalty(input: { loyaltyCardNumber: string; amount: number; title?: string; receiptId?: string }): Promise<{ message: string; amount: number }> {
+  const r = await callBank<{ message: string; amount: number }>("loyalty-refund", input);
+  return { message: r.message, amount: r.amount };
+}

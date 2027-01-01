@@ -19,6 +19,7 @@ export function buildInitialState(now: Date = new Date()): BankState {
     taxes: [],
     salaries: [],
     kasaLinks: [],
+    loyaltyLinks: [],
     payoutOrders: [],
     invoices: [],
     scheduled: [],

@@ -616,9 +616,14 @@ export function ZmianaPanel({ pos }: { pos: PosCtx }) {
               </div>
             </div>
             {canManage ? (
-              <Btn onClick={() => run(async () => void (await openShiftFor(staff, backend, store.id)), "Zmiana otwarta.")} disabled={busy}>
-                {busy ? <Spinner className="h-4 w-4" /> : <LogIn className="h-4 w-4" />} Otwórz zmianę
-              </Btn>
+              <div className="flex flex-wrap gap-2">
+                <Btn onClick={() => run(async () => void (await openShiftFor(staff, backend, store.id)), "Zmiana otwarta.")} disabled={busy}>
+                  {busy ? <Spinner className="h-4 w-4" /> : <LogIn className="h-4 w-4" />} Otwórz zmianę
+                </Btn>
+                <Btn variant="secondary" onClick={() => run(async () => { const { bankSettleCash } = await import("@/lib/bank-integration"); await bankSettleCash(); }, "Gotówka rozliczona.")} disabled={busy}>
+                  Rozlicz gotówkę
+                </Btn>
+              </div>
             ) : null}
           </div>
         ) : (

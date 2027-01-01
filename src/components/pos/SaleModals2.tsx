@@ -90,6 +90,24 @@ export function PaymentModal({
     await finalize({ pointsUsed, method: "cash", cashGiven, change: cashGiven - due });
   }
 
+  async function confirmLoyalty() {
+    if (!customer || busy) return;
+    setBankError("");
+    setError("");
+    setBusy(true);
+    try {
+      const { bankChargeLoyalty } = await import("@/lib/bank-integration");
+      const res = await bankChargeLoyalty({ loyaltyCardNumber: customer.number, amount: due, title: "Zakup w sklepie" });
+      setBankOpen(false);
+      setCardState("done");
+      await new Promise((r) => setTimeout(r, 450));
+      await finalize({ pointsUsed, method: "card", cashGiven: due, change: 0 });
+    } catch (e) {
+      setBankError(e instanceof Error ? e.message : "Brak powiązanego konta albo środków.");
+      setBusy(false);
+    }
+  }
+
   async function confirmBank() {
     if (busy || cardState !== "idle") return;
     setBankError("");
@@ -330,6 +348,11 @@ export function PaymentModal({
                 />
               </Field>
               {bankError ? <Alert tone="error">{bankError}</Alert> : null}
+              {customer ? (
+                <Btn className="w-full" size="lg" variant="secondary" onClick={() => void confirmLoyalty()} disabled={locked || pointsTooHigh}>
+                  {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać powiązanym kontem {fmtPln(due)}
+                </Btn>
+              ) : null}
               <Btn className="w-full" size="lg" onClick={confirmBank} disabled={locked || pointsTooHigh}>
                 {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać przez bank {fmtPln(due)}
               </Btn>

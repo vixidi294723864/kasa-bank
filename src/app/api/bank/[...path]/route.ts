@@ -51,7 +51,7 @@ async function forward(req: NextRequest, path: string[]) {
       { status: 500 },
     );
   }
-  const allowed = req.method === "GET" ? ["ping", "payouts", "taxes", "company-balance"] : ["pay", "payouts", "taxes"];
+  const allowed = req.method === "GET" ? ["ping", "payouts", "taxes", "company-balance"] : ["pay", "payouts", "taxes", "cash-settlement", "loyalty-verify", "loyalty-link", "loyalty-unlink", "loyalty-charge", "loyalty-refund"];
   if (path.length !== 1 || !allowed.includes(action)) {
     return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
   }
