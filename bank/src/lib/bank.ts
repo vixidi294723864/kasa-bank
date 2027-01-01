@@ -2271,6 +2271,7 @@ export function runAutomation(state: BankState, realNow: Date = new Date()): str
   notes.push(...processRecurringFees(state, now));
   processCardReports(state, now);
   checkLowBalance(state, now);
+  for (const c of state.clients) checkBudgets(state, c.id, now);
   return notes;
 }
 
@@ -2964,7 +2965,8 @@ export function spendAnalysis(
     if (t.type === "exchange_out") continue;
     if (t.type === "transfer_out") {
       const cp = t.counterparty || "";
-      if ([...ownAccIds].some((id) => cp.includes(id))) continue;
+      const ownNumbers = accs.map((a) => a.number);
+      if (ownNumbers.some((n) => cp.includes(n))) continue;
     }
     const cat = t.category && SPEND_CATEGORIES.includes(t.category) ? t.category : guessCategory(t);
     const amt = Math.abs(t.amount);
@@ -3102,7 +3104,35 @@ export function setTxCategory(state: BankState, input: { txId: string; category:
   const tx = state.txs.find((t) => t.id === input.txId);
   if (!tx) throw new Error("Nie znaleziono transakcji.");
   tx.category = String(input.category ?? "inne").slice(0, 40);
+  const acc = state.accounts.find((a) => a.id === tx.accountId);
+  const client = acc ? state.clients.find((c) => c.id === acc.ownerId) : undefined;
+  if (client) checkBudgets(state, client.id, now);
   return "Kategorię zapisano.";
+}
+
+export function checkBudgets(state: BankState, clientId: string, now: Date = new Date()): void {
+  const client = state.clients.find((c) => c.id === clientId);
+  if (!client) return;
+  const month = now.toISOString().slice(0, 7);
+  const budgets = (state.budgets ?? []).filter((b) => b.clientId === clientId);
+  for (const b of budgets) {
+    const currency = b.currency ?? "PLN";
+    const accs = clientAccounts(state, client).filter((a) => (a.currency ?? "PLN") === currency && a.status !== "closed");
+    const ids = new Set(accs.map((a) => a.id));
+    const spent = state.txs
+      .filter((t) => ids.has(t.accountId) && t.createdAt.startsWith(month) && t.amount < 0 && (t.category ?? "inne") === b.category)
+      .reduce((s, t) => s + Math.abs(t.amount), 0);
+    if (spent > b.amount) {
+      notify(state, clientId, `budget:${clientId}:${b.category}:${currency}:${month}`, {
+        kind: "budget",
+        title: "Przekroczono budżet",
+        body: `${b.category}: wydano ${(spent / 100).toFixed(2)} zł z ${(b.amount / 100).toFixed(2)} zł`,
+        ref: b.category,
+        day: warsawDay(now),
+        now,
+      });
+    }
+  }
 }
 
 export function markNotificationRead(state: BankState, input: { clientId: string; id: string }): string {

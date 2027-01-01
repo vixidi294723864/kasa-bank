@@ -22,7 +22,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Oznaczenie „Symulacja edukacyjna — dokument niefinansowy” (jest w UI)
 - [ ] Brak publicznych plików z danymi (lokalny druk — ok)
 
-### UP-04 Analiza wydatków — PARTIAL
+### UP-04 Analiza wydatków — FULL
 - [x] spendAnalysis: kategorie, budżety, wykluczenie przesunięć własnych i wymiany
 - [x] UI wykresy słupkowe, zmiana kategorii, budżety (podgląd)
 - [x] Porównanie okresów (drugi miesiąc)
