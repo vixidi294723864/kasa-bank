@@ -374,11 +374,21 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
     }, operation);
   }
 
+  // Token integracji obsługuje tylko skonfigurowany sklep.
+  const mappedStore = process.env.BANK_STORE_ID;
+  if (["loyalty-link", "loyalty-status"].includes(action) && body.storeId !== undefined &&
+      (!mappedStore || body.storeId !== mappedStore)) {
+    return NextResponse.json({ ok: false, error: "Sklep nie jest powiązany z bankiem." }, { status: 403 });
+  }
+
   if (action === "loyalty-status") {
     const snapshot = await loadBankState();
     if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
     const state = snapshot.data;
     ensureBankExtras(state);
+    if (body.storeId && state.loyaltyLinks.some(link => link.loyaltyCardNumber === body.loyaltyCardNumber && link.storeId !== mappedStore)) {
+      return NextResponse.json({ ok: false, error: "Karta lojalnościowa należy do innego sklepu." }, { status: 403 });
+    }
     const r = loyaltyLinkStatus(state, { loyaltyCardNumber: String(body.loyaltyCardNumber ?? "") });
     return NextResponse.json({ ok: true, ...r }, { headers: { "Cache-Control": "no-store" } });
   }
@@ -400,7 +410,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
 
   if (action === "loyalty-link") {
     const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
-    return withState((s, now) => ({ message: linkLoyaltyCard(s, { storeId: String(body.storeId ?? process.env.BANK_STORE_ID ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string, managerId: body.managerId as string }, now, verifyPin) }), op);
+    return withState((s, now) => {
+      if (body.storeId && s.loyaltyLinks.some(link => link.loyaltyCardNumber === body.loyaltyCardNumber && link.storeId !== mappedStore)) {
+        throw new Forbidden();
+      }
+      return { message: linkLoyaltyCard(s, { storeId: String(body.storeId ?? process.env.BANK_STORE_ID ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string, managerId: body.managerId as string }, now, verifyPin) };
+    }, op);
   }
 
   if (action === "loyalty-unlink") {

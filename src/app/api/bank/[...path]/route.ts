@@ -1,5 +1,5 @@
 import { loadWork } from "@/lib/kasa-work-server";
-import { identity, rpc, useOnePin, requestAllowed, sessionHash } from "@/lib/kasa-pin-server";
+import { kasaDb, identity, rpc, useOnePin, requestAllowed, sessionHash } from "@/lib/kasa-pin-server";
 import { openOperatorSession, operatorRole, operatorCookie } from "@/lib/bank-operator-server";
 // Przekaźnik kasy do API banku (BankSawrk). Klucz BANK_API_KEY zostaje na serwerze (nie w przeglądarce).
 // Zmienne środowiskowe: BANK_APP_URL, BANK_API_KEY.
@@ -55,6 +55,8 @@ async function forward(req: NextRequest, path: string[]) {
   if (path.length !== 1 || !allowed.includes(action)) {
     return NextResponse.json({ ok: false, error: "Nieznana akcja." }, { status: 404 });
   }
+  const scopedLoyalty = action === "loyalty-link" || action === "loyalty-status";
+  let scopedBody: string | undefined;
   let role: string | undefined;
   if (useOnePin) {
     if (!requestAllowed(req)) return NextResponse.json({ ok: false }, { status: 403 });
@@ -64,7 +66,7 @@ async function forward(req: NextRequest, path: string[]) {
       if (
         person.store_id !== process.env.KASA_BANK_STORE_ID ||
         person.role === "viewer" ||
-        (person.role === "seller" && action !== "pay" && action !== "ping")
+        (person.role === "seller" && action !== "pay" && action !== "ping" && !scopedLoyalty)
       ) {
         return NextResponse.json(
           { ok: false, error: "Brak dostępu do banku dla tej roli lub sklepu." },
@@ -77,11 +79,26 @@ async function forward(req: NextRequest, path: string[]) {
           { status: 503 },
         );
       }
-      if ((action === "pay" || person.role === "manager") && action !== "ping") {
+      if ((action === "pay" || scopedLoyalty || person.role === "manager") && action !== "ping") {
         const work = await loadWork(sessionHash(req)!);
         if (!work || !(await work.status()).maySell) {
           return NextResponse.json({ ok: false, error: "Najpierw sprawdź zmianę i status pracy." }, { status: 403 });
         }
+      }
+      if (scopedLoyalty) {
+        const input = await req.json().catch(() => null);
+        const number = input?.loyaltyCardNumber;
+        if (typeof number !== "string" || !/^\d{1,40}$/.test(number)) {
+          return NextResponse.json({ ok: false, error: "Podaj numer karty klienta sklepu." }, { status: 400 });
+        }
+        const { data, error } = await kasaDb().from("customers").select("id")
+          .eq("store_id", person.store_id).eq("number", number).maybeSingle();
+        if (error) throw error;
+        if (!data) return NextResponse.json({ ok: false, error: "Brak klienta w tym sklepie." }, { status: 404 });
+        scopedBody = JSON.stringify({
+          loyaltyCardNumber: number, storeId: person.store_id,
+          ...(action === "loyalty-link" ? { cardNumber: input.cardNumber, barcode: input.barcode, pin: input.pin, managerId: person.staff_id } : {}),
+        });
       }
       role = person.role;
     } catch {
@@ -91,7 +108,7 @@ async function forward(req: NextRequest, path: string[]) {
     role = operatorRole(req.cookies.get(operatorCookie)?.value ?? "");
   }
   if (!role) return NextResponse.json({ ok: false, error: "Zaloguj operatora bankowego." }, { status: 401 });
-  if (role === "seller" && action !== "pay" && action !== "ping") {
+  if (role === "seller" && action !== "pay" && action !== "ping" && scopedBody === undefined) {
     return NextResponse.json({ ok: false, error: "Brak uprawnień operatora bankowego." }, { status: 403 });
   }
   const url = `${BANK_URL}/api/kasa/${action}`;
@@ -107,7 +124,7 @@ async function forward(req: NextRequest, path: string[]) {
       redirect: "error",
     };
     if (req.method !== "GET" && req.method !== "HEAD") {
-      const body = await req.text();
+      const body = scopedBody ?? await req.text();
       init.body = body || "{}";
     }
     const res = await fetch(url, init);
