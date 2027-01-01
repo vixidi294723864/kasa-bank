@@ -2553,6 +2553,58 @@ export function cancelStandingOrder(state: BankState, input: { standingId: strin
 
 /* ------------------------------ gotówka, karty, podatki ------------------------------ */
 
+/** Rozlicza wyłącznie bieżącą wpłatę kasową na udokumentowany debet klienta w PLN. */
+function settleTellerDeposit(state: BankState, acc: Account, amount: number, now: Date): number {
+  if (acc.balance >= 0 || acc.ownerType !== "client" || (acc.currency ?? "PLN") !== "PLN") return 0;
+  const bank = state.accounts.find(a => a.ownerType === "bank" && (a.currency ?? "PLN") === "PLN");
+  if (!bank || bank.status !== "active" || !Number.isSafeInteger(bank.balance + amount)) return 0;
+
+  const debts = state.loans.filter(l => l.accountId === acc.id && l.defaulted);
+  if (debts.reduce((sum, l) => sum + (l.defaultedAmount ?? 0), 0) !== -acc.balance) return 0;
+  const verified: { loan: Loan; debit: Tx; due: number }[] = [];
+  for (const loan of debts) {
+    const due = loan.defaultedAmount ?? 0;
+    if (loan.status !== "defaulted" || loan.forgiven || loan.clientId !== acc.ownerId ||
+        (loan.currency ?? "PLN") !== "PLN" || !loan.defaultedAt || !Number.isSafeInteger(due) || due <= 0) return 0;
+    const unpaid = loan.installments.filter(i => i.status !== "paid");
+    if (!unpaid.length || unpaid.some(i => i.status !== "overdue" || !(Date.parse(i.dueDate) <= Date.parse(loan.defaultedAt!)))) return 0;
+    const original = unpaid.reduce((sum, i) => sum + i.total + (i.penalty ?? 0), 0);
+    // Starszy automat identyfikował obciążenie tytułem i czasem. Zbiorcze wpisy windykacji są odrębne.
+    const matches = state.txs.filter(t => t.accountId === acc.id && t.type === "loan_default" &&
+      t.createdAt === loan.defaultedAt && t.title === `Przejście kredytu ${loan.id} na saldo ujemne`);
+    if (matches.length !== 1 || matches[0].amount !== -original) return 0;
+    const debit = matches[0];
+    if (!debit.id || verified.some(v => v.debit.id === debit.id)) return 0;
+    const paid = state.txs.filter(t => t.accountId === bank.id && t.type === "loan_repay" && t.ref === debit.id)
+      .reduce((sum, t) => sum + t.amount, 0);
+    if (original - paid !== due) return 0;
+    verified.push({ loan, debit, due });
+  }
+
+  // Historia jest zapisana od najnowszej operacji. Najpierw pokrywamy najstarszy debet.
+  verified.sort((a, b) => state.txs.indexOf(b.debit) - state.txs.indexOf(a.debit));
+  let available = amount;
+  for (const { loan, debit, due } of verified) {
+    if (!available) break;
+    const recovered = Math.min(available, due);
+    available -= recovered;
+    bank.balance += recovered;
+    addTx(state, { accountId: bank.id, type: "loan_repay", amount: recovered, ref: debit.id,
+      title: `Wpłata w placówce na pokrycie debetu kredytu ${loan.id}`, counterparty: acc.name, createdAt: now.toISOString() });
+    loan.defaultedAmount = due - recovered;
+    if (loan.defaultedAmount > 0) continue;
+    loan.defaulted = false;
+    loan.status = "paid";
+    for (const inst of loan.installments) {
+      if (inst.status === "paid") continue;
+      inst.status = "paid";
+      inst.paidAt = now.toISOString();
+      inst.paidAmount = inst.total + (inst.penalty ?? 0);
+    }
+  }
+  return amount - available;
+}
+
 export function tellerCash(
   state: BankState,
   input: { tellerId: string; accountId: string; amount: number; kind: "deposit" | "withdraw" },
@@ -2566,12 +2618,13 @@ export function tellerCash(
   const branch = (state.cashPoints ?? []).find((p) => p.id === "cash_branch");
   if (input.kind === "withdraw" && acc.kind === "savings") throw new Error("Z konta oszczędnościowego nie można wypłacać gotówki.");
   if (input.kind === "deposit") {
+    const recovered = settleTellerDeposit(state, acc, amount, now);
     const prev = acc.balance;
     acc.balance += amount;
     if (prev < 0) {
       acc.negativeCovered = (acc.negativeCovered ?? 0) + Math.min(amount, -prev);
     }
-    if (branch) branch.balance += amount;
+    if (branch) branch.balance += amount - recovered;
     addTx(state, { accountId: acc.id, type: "cash_deposit", amount, title: "Wpłata gotówkowa w placówce", counterparty: "BankSawrk – placówka", createdAt: now.toISOString() });
     audit(state, { actorId: input.tellerId, actorRole: "teller", action: "teller_cash_deposit", target: acc.id, result: "ok", now });
     return `Wpłacono ${(amount / 100).toFixed(2)} zł gotówką na konto.`;
