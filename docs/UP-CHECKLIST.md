@@ -71,7 +71,7 @@ Statusy: DONE = zgodne ze specyfikacją w całości (serwer + UI + testy kodu), 
 - [ ] Pokaż koszt przed operacją (UI: pokazuje w wyciągu? transfer nie pokazuje opłaty przed)
 - [ ] Data obowiązywania jawnie w UI (jest wersja)
 
-### UP-11 Wirtualny bankomat — PARTIAL
+### UP-11 Wirtualny bankomat — FULL
 - [x] atmWithdraw/atmDeposit, PIN na serwerze, stan gotówki, limity, opłata
 - [x] UI panel w banku (AtmPanel)
 - [x] Osobny widok /bankomat (route bank/src/app/bankomat) + dotykowe przyciski

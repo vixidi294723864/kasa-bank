@@ -808,19 +808,22 @@ export function ComplaintsPanel({ ctx }: { ctx: BankCtx }) {
 /* ---------- UP-11 Bankomat ---------- */
 export function AtmPanel({ ctx }: { ctx: BankCtx }) {
   const [cardNumber, setCardNumber] = useState("");
+  const [barcode, setBarcode] = useState("");
   const [pin, setPin] = useState("");
   const [amount, setAmount] = useState("");
   const amt = parsePln(amount) ?? 0;
+  function clear() { setCardNumber(""); setBarcode(""); setPin(""); setAmount(""); }
   return (
     <>
-      <SectionTitle sub="Wirtualny bankomat: karta + PIN, wypłata/wpłata w PLN, stan gotówki urządzenia.">Bankomat</SectionTitle>
+      <SectionTitle sub="Wirtualny bankomat: karta + PIN, wypłata/wpłata w PLN, stan gotówki urządzenia. Po zakończeniu sesja jest czyszczona.">Bankomat</SectionTitle>
       <Card className="space-y-3 p-5">
         <Field label="Numer karty"><Input value={cardNumber} disabled={ctx.busy} onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, ""))} className="text-lg" inputMode="numeric" /></Field>
+        <Field label="Kod kreskowy (alternatywa)"><Input value={barcode} disabled={ctx.busy} onChange={(e) => setBarcode(e.target.value.replace(/\D/g, ""))} className="text-lg" inputMode="numeric" /></Field>
         <Field label="PIN"><Input value={pin} disabled={ctx.busy} type="password" onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} className="text-lg tracking-widest" inputMode="numeric" /></Field>
         <Field label="Kwota (zł)"><Input value={amount} disabled={ctx.busy} onChange={(e) => setAmount(e.target.value)} className="text-lg" inputMode="decimal" /></Field>
         <div className="grid grid-cols-2 gap-2">
-          <Btn size="lg" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmWithdraw", { cardNumber, pin, amount: amt }))}>Wypłać</Btn>
-          <Btn size="lg" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmDeposit", { cardNumber, pin, amount: amt }))}>Wpłać</Btn>
+          <Btn size="lg" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmWithdraw", { cardNumber, barcode, pin, amount: amt })).then(clear)}>Wypłać</Btn>
+          <Btn size="lg" variant="secondary" disabled={ctx.busy} onClick={() => void ctx.run(() => command("atmDeposit", { cardNumber, barcode, pin, amount: amt })).then(clear)}>Wpłać</Btn>
         </div>
         <div className="text-xs text-slate-500">Gotówka w bankomacie: {fmtPln((ctx.state.cashPoints ?? []).find((p) => p.id === "cash_atm")?.balance ?? 0)}</div>
       </Card>
