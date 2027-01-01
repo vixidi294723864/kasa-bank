@@ -47,4 +47,12 @@ grant select(id,name,role,store_id) on public.staff to service_role;
 grant select(id,store_id,first_name,last_name,number,points,created_at) on public.customers to service_role;
 grant select(id,total,created_at) on public.receipts to service_role;
 select public.kasa_pin_ready() as cutover_ready;
+
+-- Uprawnienia dla starego UI przez przekaźnik /api/kasa-db.
+grant all on
+  public.admins, public.stores, public.staff, public.categories, public.products,
+  public.discounts, public.promotions, public.customers, public.coupons,
+  public.app_settings, public.shifts, public.pay_rates, public.pay_bonuses,
+  public.receipts, public.refunds
+to service_role;
 commit;
