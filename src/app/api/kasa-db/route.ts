@@ -108,6 +108,7 @@ export async function POST(req: NextRequest) {
     const v = upstream.headers.get(h);
     if (v) responseHeaders.set(h, v);
   }
-  const data = await upstream.arrayBuffer();
+  const bodyless = method === "HEAD" || [204, 205, 304].includes(upstream.status);
+  const data = bodyless ? null : await upstream.arrayBuffer();
   return new NextResponse(data, { status: upstream.status, headers: responseHeaders });
 }
