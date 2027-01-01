@@ -1,3 +1,4 @@
+import { verifyPin } from "@/lib/credentials";
 import { once, sync, Forbidden, matches, secureCardPayment, secureCodePayment } from "@/lib/server";
 // API banku dla kasy (KasaSklep). Wspólny klucz: zmienna środowiskowa BANK_API_KEY (nie w repo).
 // Akcje: ping, pay (karta albo kod), payouts (wypłaty pracowników sklepu), taxes (podatki sklepu).
@@ -62,7 +63,7 @@ async function withState(
     await sync(state);
     runAutomation(state);
     const { result, replay } = await once(state, "kasa:" + operation.action, operation.id, operation.body, async () => {
-      if (operation.action === "pay" && !(await loginAllowed("payment"))) throw new PaymentLimit();
+      if (["pay", "loyalty-link"].includes(operation.action) && !(await loginAllowed("payment"))) throw new PaymentLimit();
       return fn(state, bankNow(state));
     }).catch((e) => {
       if (e instanceof Forbidden || e instanceof PaymentLimit) throw e;
@@ -383,12 +384,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   }
 
   if (action === "loyalty-verify") {
+    if (!(await loginAllowed("payment"))) {
+      return NextResponse.json({ ok: false, error: "Za dużo prób. Spróbuj za minutę." }, { status: 429 });
+    }
     const snapshot = await loadBankState();
     if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
     const state = snapshot.data;
     ensureBankExtras(state);
     try {
-      return NextResponse.json({ ok: true, ...verifyBankCard(state, { cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string }) }, { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ok: true, ...verifyBankCard(state, { cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string }, bankNow(state), verifyPin) }, { headers: { "Cache-Control": "no-store" } });
     } catch (e) {
       return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "Błąd weryfikacji." }, { status: 400 });
     }
@@ -396,7 +400,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
 
   if (action === "loyalty-link") {
     const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
-    return withState((s, now) => ({ message: linkLoyaltyCard(s, { storeId: String(body.storeId ?? process.env.BANK_STORE_ID ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string, managerId: body.managerId as string }, now) }), op);
+    return withState((s, now) => ({ message: linkLoyaltyCard(s, { storeId: String(body.storeId ?? process.env.BANK_STORE_ID ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), cardNumber: body.cardNumber as string, barcode: body.barcode as string, pin: body.pin as string, managerId: body.managerId as string }, now, verifyPin) }), op);
   }
 
   if (action === "loyalty-unlink") {

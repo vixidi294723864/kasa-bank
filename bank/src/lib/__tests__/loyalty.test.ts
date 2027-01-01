@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { pinDigest, verifyPin } from "../credentials";
+vi.mock("server-only", () => ({}));
+import { describe, expect, it, vi } from "vitest";
 import { buildInitialState } from "../initial";
 import { ensureBankExtras, openAccount, type BankState } from "../bank";
 import {
@@ -37,6 +39,22 @@ describe("lojalnosc sklep-bank (kod)", () => {
     const removed = unlinkLoyaltyCard(s, { loyaltyCardNumber: "1234" }, now);
     expect(removed).toContain("zdjęte");
     expect(s.loyaltyLinks.length).toBe(0);
+  });
+
+  it("wiąże kartę z zabezpieczonym PIN-em", () => {
+    vi.stubEnv("BANK_CREDENTIAL_SECRET", "synthetic-loyalty-test-credential-secret");
+    try {
+      const now = new Date("2027-01-01T10:00:00Z");
+      const s = seeded(now);
+      s.cards[0].pin = pinDigest("1234");
+      const input = { storeId: "store_demo", loyaltyCardNumber: "1234", cardNumber: s.cards[0].number, pin: "1234" };
+      expect(() => linkLoyaltyCard(s, { ...input, pin: "0000" }, now, verifyPin)).toThrow("Błędny PIN");
+      expect(s.loyaltyLinks).toHaveLength(0);
+      linkLoyaltyCard(s, input, now, verifyPin);
+      expect(s.loyaltyLinks).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("obciazenie konta bez srodkow odrzuca", () => {
