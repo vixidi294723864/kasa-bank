@@ -1097,6 +1097,8 @@ export function openDeposit(
   if (!Number.isFinite(amount) || amount < min) throw new Error(`Minimalna kwota lokaty to ${(min / 100).toFixed(2)} zł.`);
   if (amount > acc.balance) throw new Error("Brak środków na koncie.");
   acc.balance -= amount;
+  const bankAcc = bankOperatingAccount(state);
+  bankAcc.balance += amount;
   const dep: Deposit = {
     id: nid(state, "lok"),
     clientId: input.clientId,
@@ -1138,6 +1140,9 @@ export function closeDeposit(
     interest = Math.round((d.amount * (d.ratePercent / 100) * days) / 365 / 2);
   }
   const payout = d.amount + interest;
+  const bankAcc = bankOperatingAccount(state);
+  if (bankAcc.balance < payout) throw new Error("Brak środków na rachunku operacyjnym banku.");
+  bankAcc.balance -= payout;
   acc.balance += payout;
   d.status = input.breakEarly && !matured ? "broken" : "closed";
   d.closedAt = now.toISOString();
@@ -1380,6 +1385,9 @@ export function decideLoan(
   loan.status = "approved";
   loan.disbursedAt = now.toISOString();
   loan.installments = buildSchedule(loan.amount, loan.ratePercent, loan.months, now);
+  const bankAcc = bankOperatingAccount(state);
+  if (bankAcc.balance < loan.amount) throw new Error("Brak środków na rachunku operacyjnym banku. Udzielenie kredytu przekracza limit.");
+  bankAcc.balance -= loan.amount;
   acc.balance += loan.amount;
   addTx(state, {
     accountId: acc.id,
@@ -1461,8 +1469,156 @@ export function chargeDueInstallments(state: BankState, now: Date = new Date()):
       notes.push(`Kredyt ${loan.id} został w pełni spłacony.`);
     }
   }
+  // Splata salda ujemnego zamyka zaleglosci kredytu.
+  for (const loan of state.loans) {
+    if (!loan.defaulted) continue;
+    const acc = state.accounts.find((a) => a.id === loan.accountId);
+    if (!acc) continue;
+    const due = loan.defaultedAmount ?? 0;
+    if (due <= 0) continue;
+    if (acc.balance < due) continue;
+    acc.balance -= due;
+    if (acc.negativeCovered === undefined) acc.negativeCovered = 0;
+    acc.negativeCovered = Math.max(0, acc.negativeCovered - due);
+    loan.defaultedAmount = 0;
+    loan.defaulted = false;
+    loan.status = "paid";
+    for (const inst of loan.installments) {
+      if (inst.status !== "paid") {
+        inst.status = "paid";
+        inst.paidAt = now.toISOString();
+        inst.paidAmount = inst.total + (inst.penalty ?? 0);
+      }
+    }
+    addTx(state, {
+      accountId: acc.id,
+      type: "loan_repay",
+      amount: -due,
+      title: `Spłata salda ujemnego – kredyt ${loan.id}`,
+      counterparty: "BankSawrk",
+      createdAt: now.toISOString(),
+    });
+    notes.push(`Kredyt ${loan.id} został spłacony po uzupełnieniu salda ujemnego.`);
+  }
   return notes;
 }
+
+export function forecloseLoan(
+  state: BankState,
+  input: { managerId?: string; staffId?: string; loanId: string; mode?: "a" | "b" | "c"; approved?: boolean; reason?: string },
+  now: Date = new Date(),
+): string {
+  const loan = state.loans.find((l) => l.id === input.loanId);
+  if (!loan) throw new Error("Nie znaleziono kredytu.");
+  const client = state.clients.find((c) => c.id === loan.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = state.accounts.find((a) => a.id === loan.accountId);
+  if (!acc) throw new Error("Nie znaleziono konta.");
+  const overdue = loan.installments.filter((i) => i.status !== "paid" && Date.parse(i.dueDate) <= now.getTime());
+  const remainingUnpaid = loan.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total + (i.penalty ?? 0), 0);
+  const lastInst = loan.installments.length ? loan.installments[loan.installments.length - 1] : null;
+  const afterLastDue = !!lastInst && Date.parse(lastInst.dueDate) <= now.getTime();
+  let mode: "a" | "b" | "c" = input.mode ?? (afterLastDue && remainingUnpaid > 0 ? "a" : overdue.length > 0 ? "b" : "c");
+  if (mode === "c" && !input.approved) throw new Error("Wymagana zatwierdzenie menedżera.");
+  const feeRate = mode === "a" ? 0.04 : 0.02;
+  let amount = 0;
+  if (mode === "a") amount = (loan.defaulted ? (loan.defaultedAmount ?? remainingUnpaid) : remainingUnpaid) * (1 + feeRate);
+  else if (mode === "b") amount = overdue.reduce((s, i) => s + i.total + (i.penalty ?? 0), 0) * (1 + feeRate);
+  else amount = Math.min(remainingUnpaid, overdue.reduce((s, i) => s + i.total + (i.penalty ?? 0), 0) || remainingUnpaid) * (1 + feeRate);
+  amount = Math.round(amount);
+  if (amount <= 0) throw new Error("Brak kwoty do windykacji.");
+
+  // Zbierz aktywa klienta.
+  const clientAccounts = state.accounts.filter((a) => a.ownerId === client.id && a.status === "active");
+  let collected = 0;
+  for (const a of clientAccounts) {
+    if (a.id === acc.id) continue;
+    // Konta walutowe: zamknij i przelej saldo.
+    if (a.currency && a.currency !== "PLN") {
+      collected += a.balance;
+      a.balance = 0;
+      a.status = "closed";
+    } else {
+      const take = Math.min(a.balance, amount - collected);
+      if (take > 0) {
+        a.balance -= take;
+        collected += take;
+      }
+    }
+  }
+  // Lokaty klienta.
+  for (const dep of state.deposits.filter((d) => d.clientId === client.id && d.status === "active")) {
+    const take = dep.amount;
+    collected += take;
+    if (dep.interestPaid > 0) amount += dep.interestPaid; // już wypłacone odsetki jako saldo ujemne
+    dep.status = "closed";
+    dep.closedAt = now.toISOString();
+    dep.interestPaid = 0;
+  }
+  // Karty klienta: zablokuj.
+  for (const card of state.cards.filter((c) => c.clientId === client.id)) { card.active = false; card.blockedReason = "windykacja"; }
+  // Z konta osobistego PLN pobierz resztę.
+  const takeFromPersonal = Math.min(Math.max(0, acc.balance), Math.max(0, amount - collected));
+  acc.balance -= takeFromPersonal;
+  collected += takeFromPersonal;
+  // Konto firmowe: pobierz jeśli istnieje.
+  const businessAcc = state.accounts.find((a) => a.ownerId === client.id && a.kind === "business" && a.id !== acc.id);
+  if (businessAcc && businessAcc.status === "active") {
+    const take = Math.min(businessAcc.balance, Math.max(0, amount - collected));
+    if (take > 0) {
+      businessAcc.balance -= take;
+      collected += take;
+    }
+  }
+  const remaining = Math.max(0, amount - collected);
+  if (remaining > 0) {
+    acc.balance -= remaining;
+    if (acc.negativeCovered === undefined) acc.negativeCovered = 0;
+    acc.negativeCovered += remaining;
+  }
+  // Kredyt spłacony jeśli pokryto.
+  if (remaining === 0) {
+    loan.status = "paid";
+    loan.defaulted = false;
+    loan.defaultedAmount = 0;
+    for (const inst of loan.installments) {
+      if (inst.status !== "paid") {
+        inst.status = "paid";
+        inst.paidAt = now.toISOString();
+        inst.paidAmount = inst.total + (inst.penalty ?? 0);
+      }
+    }
+  } else {
+    loan.status = "defaulted";
+    loan.defaulted = true;
+    loan.defaultedAmount = remaining;
+  }
+  // Kara grzywny dla menedżera w trybie c, jeśli reklamacja zasadna (obsługa poza funkcją).
+  addTx(state, {
+    accountId: acc.id,
+    type: "loan_default",
+    amount: -amount,
+    title: `Windykacja kredytu ${loan.id} (tryb ${mode})`,
+    counterparty: "BankSawrk",
+    createdAt: now.toISOString(),
+  });
+  audit(state, {
+    actorId: input.staffId ?? input.managerId ?? "system",
+    actorRole: input.managerId ? "manager" : "teller",
+    action: "loan_foreclosure",
+    target: loan.id,
+    result: remaining === 0 ? "ok" : "partial",
+    reason: input.reason ?? `Windykacja tryb ${mode}`,
+    ref: loan.id,
+    now,
+  });
+  return `Windykacja kredytu ${loan.id}: zebrano ${(collected / 100).toFixed(2)} zł, pozostało ${(remaining / 100).toFixed(2)} zł salda ujemnego.`;
+}
+
+// Aliasy dla testów i UI.
+export const windykuj = forecloseLoan;
+export const collectLoan = forecloseLoan;
+export const secureCollateral = forecloseLoan;
 
 export function forgiveLoan(
   state: BankState,
@@ -1563,7 +1719,9 @@ export function repayLoan(
     label = `spłata rat: ${chosen.map((i) => i.no).join(", ")} (bez odsetek)`;
   }
   if (acc.balance < pay) throw new Error(`Brak środków. Do spłaty potrzeba ${(pay / 100).toFixed(2)} zł.`);
+  const bankAcc = bankOperatingAccount(state);
   acc.balance -= pay;
+  bankAcc.balance += pay;
   addTx(state, {
     accountId: acc.id,
     type: "loan_repay",
