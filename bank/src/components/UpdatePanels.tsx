@@ -1020,3 +1020,111 @@ export function AuditPanel({ ctx }: { ctx: BankCtx }) {
   );
 }
 
+
+/* ---------- UP-15 Przeniesienie gotówki do banku ---------- */
+export function BankCashPanel({ ctx }: { ctx: BankCtx }) {
+  const points = ctx.state.cashPoints ?? [];
+  const [from, setFrom] = useState(points[0]?.id ?? "cash_vault");
+  const [amount, setAmount] = useState("");
+  return (
+    <Card className="space-y-3 p-5">
+      <SectionTitle sub="Przeniesienie gotówki z sejfu, bankomatu, skarbca lub innej skrytki na główny rachunek banku (z niego idą kredyty i wypłaty).">
+        Przenieś gotówkę do banku
+      </SectionTitle>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Z (skrytka/sejf/bankomat)">
+          <Select value={from} disabled={ctx.busy} onChange={(e) => setFrom(e.target.value)}>
+            {points.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} · {fmtPln(p.balance)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Kwota (zł)">
+          <Input value={amount} disabled={ctx.busy} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+      </div>
+      <Btn
+        disabled={ctx.busy}
+        onClick={() => {
+          const a = parsePln(amount);
+          if (a === null) return;
+          void ctx.run(() => command("moveCashToBank", { fromId: from, amount: a, actorId: ctx.actor.id }));
+          setAmount("");
+        }}
+      >
+        Przenieś do banku
+      </Btn>
+    </Card>
+  );
+}
+
+/* ---------- UP-16 Windykacja ---------- */
+export function CollectionsPanel({ ctx }: { ctx: BankCtx }) {
+  const loans = ctx.state.loans.filter((l) => l.status !== "paid" && l.status !== "forgiven");
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const desc = [
+    "Wersja A (łagodna): bank sam pobiera zaległe raty z konta klienta. Konta nie są blokowane. Gotówka i waluty zostają. Brak opłat.",
+    "Wersja B (standardowa): bank pobiera zaległe raty, blokuje konto osobiste i firmowe klienta oraz jego karty. Gotówka z sejfu banku pokrywa brak. Opłata 2% od kwoty windykowanej.",
+    "Wersja C (twarda): wymaga zatwierdzenia menedżera. Bank blokuje konta, karty, lokaty, waluty i pobiera wszystkie dostępne środki. Gotówka, waluty i lokaty są sprzedawane/pobierane. Opłata 4%.",
+    "Tryb ugody: menedżer może umorzyć część długu po uzasadnieniu.",
+    "Tryb skargi: klient może złożyć skargę, menedżer rozpatruje i może nałożyć karę.",
+    "Windykacja działa automatycznie po terminie ostatniej raty, jeśli kredyt nie został spłacony.",
+  ];
+  return (
+    <>
+      <SectionTitle sub="Osobny panel windykacji. Akcje i opisy wszystkich trybów.">
+        Windykacja
+      </SectionTitle>
+      <Card className="space-y-2 p-5 text-sm text-slate-600">
+        {desc.map((d, i) => (
+          <p key={i}>• {d}</p>
+        ))}
+      </Card>
+      <div className="space-y-4">
+        {loans.map((l) => {
+          const client = ctx.state.clients.find((c) => c.id === l.clientId);
+          return (
+            <Card key={l.id} className="space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-base font-extrabold text-slate-900">
+                  {client?.name ?? "—"} · {l.kind} · {fmtCur(l.amount, l.currency)}
+                </div>
+                <Badge color={l.defaulted ? "red" : "amber"}>{l.defaulted ? "Po terminie" : l.status}</Badge>
+              </div>
+              <div className="text-xs text-slate-500">
+                {l.months} mies. · {l.ratePercent}% · pozostało {fmtCur(l.installments.filter((i) => i.status !== "paid").reduce((s, i) => s + i.total, 0), l.currency)}
+              </div>
+              <Input
+                placeholder="Uzasadnienie"
+                value={reasons[l.id] ?? ""}
+                onChange={(e) => setReasons((r) => ({ ...r, [l.id]: e.target.value }))}
+              />
+              <div className="flex flex-wrap gap-2">
+                {(["a", "b", "c"] as const).map((mode) => (
+                  <Btn
+                    key={mode}
+                    size="sm"
+                    variant="secondary"
+                    disabled={ctx.busy}
+                    onClick={() => {
+                      const reason = reasons[l.id] ?? "";
+                      if (mode === "c" && !window.confirm("Wymagane zatwierdzenie menedżera. Kontynuować?")) return;
+                      void ctx.run(() =>
+                        command("forecloseLoan", { loanId: l.id, mode, approved: mode === "c", reason }),
+                      );
+                    }}
+                  >
+                    Windykacja {mode.toUpperCase()}
+                  </Btn>
+                ))}
+              </div>
+            </Card>
+          );
+        })}
+        {loans.length === 0 ? <Card className="p-5 text-sm text-slate-500">Brak kredytów do windykacji.</Card> : null}
+      </div>
+    </>
+  );
+}

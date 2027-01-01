@@ -43,6 +43,7 @@ type Operation =
   | "atmDeposit"
   | "refundCardCommission"
   | "moveBankCash"
+  | "moveCashToBank"
   | "openTellerShift"
   | "closeTellerShift"
   | "approveTellerShift"

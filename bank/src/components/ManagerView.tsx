@@ -9,9 +9,9 @@ import { Badge, Btn, Card, Field, InfoNote, Input, SectionTitle, Select, cx } fr
 import type { BankCtx } from "./ctx";
 import { LOAN_LABEL, bankOperatingAccount } from "@/lib/bank";
 import { fmtDate, fmtPln, fmtCur, parsePln } from "@/lib/format";
-import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel } from "./UpdatePanels";
+import { OfferPanel, TariffPanel, DashboardPanel, CompanyBalancePanel, AuditPanel, TicketsPanel, ComplaintsPanel, AtmPanel, ShiftsPanel, NotificationsPanel, BankCashPanel, CollectionsPanel } from "./UpdatePanels";
 
-type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo";
+type Sub = "teller" | "admin" | "clock" | "statystyki" | "decyzje" | "kredyty" | "wyplaty" | "podatki" | "taryfy" | "oferta" | "dashboard" | "audyt" | "zgloszenia" | "reklamacje" | "bankomat" | "zmiany" | "saldo" | "gotowka" | "windykacja";
 
 export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const { state, actor, run, busy } = ctx;
@@ -86,6 +86,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
     { id: "bankomat", label: "Bankomat" },
     { id: "zmiany", label: "Zmiany" },
     { id: "saldo", label: "Saldo firmy" },
+    { id: "gotowka", label: "Gotówka banku" },
+    { id: "windykacja", label: "Windykacja" },
   ];
 
   return (
@@ -691,6 +693,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
       {sub === "bankomat" ? <AtmPanel ctx={ctx} /> : null}
       {sub === "zmiany" ? <ShiftsPanel ctx={ctx} /> : null}
       {sub === "saldo" ? <CompanyBalancePanel ctx={ctx} /> : null}
+      {sub === "gotowka" ? <BankCashPanel ctx={ctx} /> : null}
+      {sub === "windykacja" ? <CollectionsPanel ctx={ctx} /> : null}
       {sub === "podatki" ? (
         <>
           <SectionTitle sub="Podatki sklepu: VAT liczony z paragonów kasy (23% wliczone w cenę) oraz PIT i ZUS z kasy. Zapłata idzie z konta firmowego sklepu.">

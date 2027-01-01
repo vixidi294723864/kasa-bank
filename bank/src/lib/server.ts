@@ -480,6 +480,9 @@ export async function execute(s: State, a: Actor, c: Command) {
       return bank.refundCardCommission(s, { receiptId: String(c.input.receiptId ?? ""), amount: Number(c.input.amount) }, n).message;
     case "moveBankCash":
       return bank.moveBankCash(s, { fromId: String(c.input.fromId), toId: String(c.input.toId), amount: Number(c.input.amount) }, n);
+    case "moveCashToBank":
+      requireAccess(manager);
+      return bank.moveCashToBank(s, { fromId: String(c.input.fromId), amount: Number(c.input.amount), actorId: a.id }, n);
     case "approveTellerShift":
       return bank.approveTellerShift(s, { shiftId: String(c.input.shiftId), managerId: a.id });
     case "assignServiceTicket":

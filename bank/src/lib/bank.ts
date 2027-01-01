@@ -2499,6 +2499,24 @@ export function moveBankCash(
   return `Przeniesiono ${(amount / 100).toFixed(2)} zł z ${from.name} do ${to.name}.`;
 }
 
+export function moveCashToBank(
+  state: BankState,
+  input: { fromId: string; amount: number; actorId: string },
+  now: Date = new Date(),
+): string {
+  const from = (state.cashPoints ?? []).find((p) => p.id === input.fromId);
+  if (!from || !from.active) throw new Error("Wybierz aktywny punkt gotówki.");
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
+  if (from.balance < amount) throw new Error(`Brak gotówki w ${from.name} (jest ${(from.balance / 100).toFixed(2)} zł).`);
+  const bankAcc = bankOperatingAccount(state);
+  if (bankAcc.status !== "active") throw new Error("Główny rachunek banku jest nieaktywny.");
+  from.balance -= amount;
+  bankAcc.balance += amount;
+  audit(state, { actorId: input.actorId, actorRole: "manager", action: "move_cash_to_bank", target: `${from.id}->bank`, result: "ok", reason: "", ref: "", now });
+  return `Przeniesiono ${(amount / 100).toFixed(2)} zł z ${from.name} na główny rachunek banku.`;
+}
+
 export function vatFromReceipts(receipts: { total: number; createdAt: string }[], month: string): { gross: number; vat: number; count: number } {
   const list = receipts.filter((r) => r.createdAt.startsWith(month));
   const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0);
