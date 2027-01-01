@@ -41,9 +41,15 @@ function LegacyKasaPage() {
   const [initialTab, setInitialTab] = useState<PosTab | null>(null);
   const [fatal, setFatal] = useState("");
 
-  const loadAll = useCallback(async (b: Backend, store: Store): Promise<Bundle> => {
-    const [staffList, categories, products, discounts, promotions, customers, coupons, receipts, refunds] = await Promise.all([
-      b.listStaffPublic(store.id),
+  const [restLoaded, setRestLoaded] = useState(false);
+
+  const loadRest = useCallback(async (b: Backend, store: Store) => {
+    try {
+      await runAutomationForStore(b, store.id);
+    } catch {
+      // automat spróbuje ponownie przy następnym otwarciu kasy albo z harmonogramu
+    }
+    const [categories, products, discounts, promotions, customers, coupons, receipts, refunds] = await Promise.all([
       b.listCategories(store.id),
       b.listProducts(store.id),
       b.listDiscounts(store.id),
@@ -53,7 +59,7 @@ function LegacyKasaPage() {
       b.listReceipts(store.id),
       b.listRefunds(store.id),
     ]);
-    return { store, staffList, categories, products, discounts, promotions, customers, coupons, receipts, refunds };
+    return { categories, products, discounts, promotions, customers, coupons, receipts, refunds };
   }, []);
 
   useEffect(() => {
@@ -77,17 +83,39 @@ function LegacyKasaPage() {
         }
         const tab = new URLSearchParams(window.location.search).get("tab") as PosTab | null;
         if (tab && VALID_TABS.includes(tab)) setInitialTab(tab);
-        // Automat promocji i kuponów: uzupełnia zaległe dni (cichy błąd nie blokuje kasy).
-        try {
-          await runAutomationForStore(b, store.id);
-        } catch {
-          // automat spróbuje ponownie przy następnym otwarciu kasy albo z harmonogramu
-        }
-        const data = await loadAll(b, store);
+
+        // Przed logowaniem pobieramy tylko sklep i publiczną listę pracowników (bez PIN-ów i kodów kart).
+        const staffList = await b.listStaffPublic(store.id);
         if (cancelled) return;
+
+        // Pozostałe tabele wymagają sesji PIN. Próbujemy je wczytać tylko jeśli sesja PIN jest aktywna.
+        let rest: Awaited<ReturnType<typeof loadRest>> | null = null;
+        try {
+          rest = await loadRest(b, store);
+        } catch {
+          rest = null;
+        }
+        if (cancelled) return;
+
+        const data: Bundle = {
+          store,
+          staffList,
+          categories: rest?.categories ?? [],
+          products: rest?.products ?? [],
+          discounts: rest?.discounts ?? [],
+          promotions: rest?.promotions ?? [],
+          customers: rest?.customers ?? [],
+          coupons: rest?.coupons ?? [],
+          receipts: rest?.receipts ?? [],
+          refunds: rest?.refunds ?? [],
+        };
         setBundle(data);
+
+        const didLoadRest = rest !== null;
+        setRestLoaded(didLoadRest);
+
         const staffId = staffSession.get(store.id);
-        const staff = data.staffList.find((s) => s.id === staffId) ?? null;
+        const staff = didLoadRest ? (data.staffList.find((s) => s.id === staffId) ?? null) : null;
         setCurrentStaff(staff);
         setPhase(staff ? "ready" : "pin");
       } catch (e) {
@@ -97,7 +125,7 @@ function LegacyKasaPage() {
     return () => {
       cancelled = true;
     };
-  }, [loadAll, router]);
+  }, [loadRest, router]);
 
   const closeBankSession = async () => {
     try {
@@ -160,8 +188,27 @@ function LegacyKasaPage() {
           <PinLogin
             store={bundle.store}
             staff={bundle.staffList}
-            onSuccess={(s) => {
+            onSuccess={async (s) => {
               staffSession.set(bundle.store.id, s);
+              if (!restLoaded) {
+                // Dajemy przeglądarce chwilę na zapis cookie sesji PIN.
+                await new Promise((r) => setTimeout(r, 100));
+                let rest = null as Awaited<ReturnType<typeof loadRest>> | null;
+                try {
+                  rest = await loadRest(backend!, bundle.store);
+                } catch {
+                  // Ponowienie po krótkiej chwili – cookie może nie być jeszcze zapisane.
+                  await new Promise((r) => setTimeout(r, 300));
+                  try {
+                    rest = await loadRest(backend!, bundle.store);
+                  } catch (e) {
+                    setFatal(e instanceof Error ? e.message : "Nie udało się wczytać danych kasy.");
+                    return;
+                  }
+                }
+                setBundle((prev) => (prev ? { ...prev, ...rest! } : prev));
+                setRestLoaded(true);
+              }
               setCurrentStaff(s);
               setPhase("ready");
             }}
