@@ -25,7 +25,7 @@ export default function StoreLoginPage() {
   const [busy, setBusy] = useState(false);
 
   const loadStaff = useCallback(async (b: Backend, s: Store) => {
-    const list = await b.listStaff(s.id);
+    const list = await b.listStaffPublic(s.id);
     const order = { owner: 0, manager: 1, seller: 2, viewer: 3 };
     list.sort((a, c) => order[a.role] - order[c.role]);
     setStaff(list);
@@ -48,7 +48,9 @@ export default function StoreLoginPage() {
         if (cancelled) return;
         if (s && !s.blocked) {
           setStore(s);
-          await loadStaff(b, s);
+          await loadStaff(b, s).catch(() => {
+            if (!cancelled) setError("Nie udało się pobrać listy pracowników.");
+          });
         } else {
           storeSession.clear();
         }
@@ -190,6 +192,7 @@ export default function StoreLoginPage() {
                 <ArrowLeft className="h-4 w-4" /> Inny sklep
               </Btn>
             </div>
+            {error && <Alert tone="error">{error}</Alert>}
             <PinLogin
               store={store}
               staff={staff}

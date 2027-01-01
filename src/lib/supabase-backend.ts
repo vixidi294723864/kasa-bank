@@ -503,8 +503,14 @@ export class SupabaseBackend implements Backend {
     return (check(res, "staff") ?? []).map(staffFromRow);
   }
   async listStaffPublic(storeId: string): Promise<Staff[]> {
-    const res = await client().from("staff").select("id,store_id,name,role,created_at").eq("store_id", storeId).order("created_at", { ascending: true });
-    return (check(res, "staff") ?? []).map(staffFromRow);
+    const response = await fetch("/api/kasa-auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-bank-request": "1" },
+      body: JSON.stringify({ action: "staff-list", store: storeId }),
+    });
+    if (!response.ok) throw new Error("Nie udało się pobrać listy pracowników. Spróbuj ponownie.");
+    const { staff } = await response.json();
+    return (staff as Row[]).map(staffFromRow);
   }
   async saveStaff(staff: Staff): Promise<void> {
     check(await client().from("staff").upsert(staffToRow(staff)), "staff");

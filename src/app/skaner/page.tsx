@@ -155,7 +155,7 @@ export default function ScannerPage() {
           setPhase("store");
           return;
         }
-        const list = await b.listStaff(saved.storeId);
+        const list = await b.listStaffPublic(saved.storeId);
         if (cancelled) return;
         const sf = list.find((s) => s.id === saved.staffId && s.role !== "viewer") ?? null;
         if (!sf) {
@@ -166,6 +166,19 @@ export default function ScannerPage() {
         const sorted = [...list].sort((a, c) => ROLE_ORDER[a.role] - ROLE_ORDER[c.role]).filter((s) => s.role !== "viewer");
         setStore(st);
         setStaffList(sorted);
+        if (b.mode === "supabase") {
+          const response = await fetch("/api/kasa-auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-bank-request": "1" },
+            body: JSON.stringify({ action: "profile" }),
+          });
+          const { person } = response.ok ? await response.json() : {};
+          if (cancelled) return;
+          if (person?.staff_id !== sf.id || person.store_id !== st.id || person.role === "viewer") {
+            setPhase("pin");
+            return;
+          }
+        }
         setStaff(sf);
         setCode(saved.code);
         setPhase("scan"); // ekran „Szukam kasy…” – pojawia się, dopóki kasa nie odpowie
@@ -217,7 +230,7 @@ export default function ScannerPage() {
         setError(res.error);
         return;
       }
-      const list = await backend.listStaff(res.store.id);
+      const list = await backend.listStaffPublic(res.store.id);
       list.sort((a, c) => ROLE_ORDER[a.role] - ROLE_ORDER[c.role]);
       setStore(res.store);
       setStaffList(list.filter((s) => s.role !== "viewer"));

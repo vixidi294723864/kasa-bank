@@ -48,6 +48,14 @@ export async function POST(req: NextRequest) {
           return reply({ error: "Bootstrap już wykonano." }, 409);
         return reply({ ok: true });
       }
+      case "staff-list": {
+        if (!validIdentifier(input.store)) return reply({ error: "Nieprawidłowy sklep." }, 400);
+        const { data, error } = await kasaDb().from("staff")
+          .select("id,store_id,name,role,created_at")
+          .eq("store_id", input.store).order("created_at");
+        if (error) return reply({ error: "Nie udało się pobrać listy pracowników." }, 503);
+        return reply({ staff: data });
+      }
       case "login": {
         if (!validIdentifier(input.staff) || !validIdentifier(input.store))
           return reply({ error: "Nieprawidłowe dane logowania." }, 401);
