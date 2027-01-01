@@ -2920,7 +2920,7 @@ export function notify(
 export function accountStatement(
   state: BankState,
   input: { accountId: string; from: string; to: string },
-): { accountId: string; currency: string; opening: number; closing: number; inflow: number; outflow: number; entries: { id: string; createdAt: string; type: string; amount: number; title: string; counterparty: string }[] } {
+): { accountId: string; currency: string; opening: number; closing: number; inflow: number; outflow: number; entries: { id: string; createdAt: string; type: string; amount: number; title: string; counterparty: string; status: "done" | "rejected" }[] } {
   const acc = state.accounts.find((a) => a.id === input.accountId);
   if (!acc) throw new Error("Nie znaleziono rachunku.");
   const from = new Date(input.from);
@@ -2937,7 +2937,7 @@ export function accountStatement(
   const closing = acc.balance;
   const inflow = entries.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
   const outflow = entries.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
-  return { accountId: acc.id, currency: acc.currency ?? "PLN", opening, closing, inflow, outflow, entries: entries.map((t) => ({ id: t.id, createdAt: t.createdAt, type: t.type, amount: t.amount, title: t.title, counterparty: t.counterparty })) };
+  return { accountId: acc.id, currency: acc.currency ?? "PLN", opening, closing, inflow, outflow, entries: entries.map((t) => ({ id: t.id, createdAt: t.createdAt, type: t.type, amount: t.amount, title: t.title, counterparty: t.counterparty, status: t.status ?? "done" })) };
 }
 
 /* ------------------------------ UP-04 analiza wydatków ------------------------------ */

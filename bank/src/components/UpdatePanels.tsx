@@ -424,7 +424,7 @@ export function StatementPanel({ ctx }: { ctx: BankCtx }) {
                 <div className="text-center text-sm font-extrabold">Potwierdzenie transakcji</div>
                 <div className="mt-2 grid grid-cols-2 gap-1">
                   <div><span className="font-semibold">ID:</span> {tx.id}</div>
-                  <div><span className="font-semibold">Status:</span> zaksięgowana</div>
+                  <div><span className="font-semibold">Status:</span> {tx.status === "done" ? "zaksięgowana" : "odrzucona (brak wykonania)"}</div>
                   <div><span className="font-semibold">Data:</span> {fmtDateTime(tx.createdAt)}</div>
                   <div><span className="font-semibold">Kwota:</span> {fmtPln(tx.amount)} {stmt.currency}</div>
                   <div><span className="font-semibold">Typ:</span> {tx.type}</div>

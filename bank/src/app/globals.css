@@ -49,6 +49,17 @@ textarea {
   body {
     background: #fff;
   }
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  .print-area table tr,
+  .print-area .rounded-xl {
+    page-break-inside: avoid;
+  }
+  .print-area table thead {
+    display: table-header-group;
+  }
 }
 
 main, header, form, label, .grid > * {
