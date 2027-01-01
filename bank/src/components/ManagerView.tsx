@@ -19,6 +19,8 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
 
   const [rates, setRates] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [savingsRates, setSavingsRates] = useState<Record<string, string>>({});
+  const [savingsReasons, setSavingsReasons] = useState<Record<string, string>>({});
   const [salaryStaff, setSalaryStaff] = useState(state.staff[0]?.id ?? "");
   const [loanFilter, setLoanFilter] = useState<"all" | "active" | "overdue" | "defaulted" | "paid" | "forgiven">("all");
   const [penaltyPercentInput, setPenaltyPercentInput] = useState<string>("");
@@ -27,6 +29,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
   const [salaryTitle, setSalaryTitle] = useState("Wynagrodzenie");
 
   const pending = state.loans.filter((l) => l.status === "pending");
+  const savingsPending = (state.savingsRequests ?? []).filter((r) => r.status === "pending");
   const approved = state.loans.filter((l) => l.status === "approved" || l.status === "paid");
   const rejected = state.loans.filter((l) => l.status === "rejected");
   const allInstallments = state.loans.flatMap((l) => l.installments);
@@ -171,6 +174,20 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   <Badge color="amber">Oczekuje na decyzję</Badge>
                 </div>
                 <Assessment loan={l} rate={Number(rates[l.id] ?? l.ratePercent)} />
+                {(() => {
+                  const clientLoans = state.loans.filter((x) => x.clientId === l.clientId);
+                  const paidCount = clientLoans.filter((x) => x.status === "paid").length;
+                  const activeCount = clientLoans.filter((x) => x.status === "approved").length;
+                  const defaultedCount = clientLoans.filter((x) => x.status === "defaulted" || x.installments.some((i) => i.status === "overdue")).length;
+                  const had = state.accounts.filter((a) => a.ownerId === l.clientId && a.kind === "savings");
+                  return (
+                    <div className="mt-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+                      <div className="font-bold text-slate-700">Historia klienta</div>
+                      <div>Kredyty: {clientLoans.length} (aktywne: {activeCount}, spłacone: {paidCount}, z zaległościami: {defaultedCount})</div>
+                      {had.length ? <div>Konto oszczędnościowe: miał {had.length} (zamknięte: {had.filter((a) => a.status === "closed").length})</div> : <div>Konto oszczędnościowe: brak historii</div>}
+                    </div>
+                  );
+                })()}
                 <div className="mt-3 grid gap-3 lg:grid-cols-[1fr_2fr_auto]">
                   <Field label="Końcowe oprocentowanie (%)">
                     <Input
@@ -229,6 +246,88 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
             ))}
             {pending.length === 0 ? (
               <Card className="p-5 text-sm text-slate-500">Brak wniosków oczekujących na decyzję.</Card>
+            ) : null}
+          </div>
+          <SectionTitle sub="Menedżer zatwierdza wniosek i ustala oprocentowanie miesięczne. Po zatwierdzeniu powstaje konto oszczędnościowe klienta.">
+            Decyzje: konta oszczędnościowe
+          </SectionTitle>
+          <div className="space-y-4">
+            {savingsPending.map((r) => {
+              const c = state.clients.find((x) => x.id === r.clientId);
+              const had = state.accounts.filter((a) => a.ownerId === r.clientId && a.kind === "savings");
+              return (
+                <Card key={r.id} className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-base font-extrabold text-slate-900">{c?.name ?? "—"} · wniosek o konto oszczędnościowe</div>
+                      <div className="text-xs text-slate-500">Złożony {fmtDate(r.createdAt)}</div>
+                      <div className="mt-1 text-xs text-slate-600">
+                        {had.length
+                          ? `Historia: miał konto oszczędnościowe (${had.length}, zamknięte: ${had.filter((a) => a.status === "closed").length})`
+                          : "Historia: brak wcześniejszego konta oszczędnościowego"}
+                      </div>
+                    </div>
+                    <Badge color="amber">Oczekuje</Badge>
+                  </div>
+                  <div className="mt-3 grid gap-3 lg:grid-cols-[1fr_2fr_auto]">
+                    <Field label="Oprocentowanie miesięczne (%)">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step=".01"
+                        value={savingsRates[r.id] ?? 0}
+                        onChange={(e) => setSavingsRates({ ...savingsRates, [r.id]: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="Uzasadnienie (wymagane przy odrzuceniu)">
+                      <Input
+                        value={savingsReasons[r.id] ?? ""}
+                        onChange={(e) => setSavingsReasons((x) => ({ ...x, [r.id]: e.target.value }))}
+                        placeholder="np. brak historii"
+                        maxLength={200}
+                      />
+                    </Field>
+                    <div className="flex items-end gap-2">
+                      <Btn
+                        disabled={busy}
+                        onClick={() =>
+                          void run((s, now) =>
+                            command("decideSavingsRequest", {
+                              managerId: actor.id,
+                              requestId: r.id,
+                              approve: true,
+                              ratePercent: Number(savingsRates[r.id] ?? 0),
+                              reason: savingsReasons[r.id] ?? "",
+                            }),
+                          )
+                        }
+                      >
+                        Zatwierdź
+                      </Btn>
+                      <Btn
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void run((s, now) =>
+                            command("decideSavingsRequest", {
+                              managerId: actor.id,
+                              requestId: r.id,
+                              approve: false,
+                              reason: savingsReasons[r.id] ?? "",
+                            }),
+                          )
+                        }
+                      >
+                        Odrzuć
+                      </Btn>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+            {savingsPending.length === 0 ? (
+              <Card className="p-5 text-sm text-slate-500">Brak wniosków o konto oszczędnościowe.</Card>
             ) : null}
           </div>
           <SectionTitle>Rozpatrzone wnioski</SectionTitle>

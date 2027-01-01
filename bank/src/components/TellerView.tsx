@@ -291,6 +291,58 @@ export function TellerView({ ctx }: { ctx: BankCtx }) {
               <Entry name="years" label="Staż pracy (lata)" type="number" min={0} step=".1" max={60} />
             </Form>
           </Card>
+          <SectionTitle sub="Pracownik składa wniosek o konto oszczędnościowe. Menedżer zatwierdza i ustala oprocentowanie miesięczne.">
+            Wnioski o konto oszczędnościowe
+          </SectionTitle>
+          <Card className="p-5">
+            <Form
+              ctx={ctx}
+              label="Złóż wniosek"
+              action={(s, n, get) =>
+                command("submitSavingsRequest", {
+                  tellerId: actor.id,
+                  clientId: client?.id,
+                  sourceAccountId: get("sav-source"),
+                })
+              }
+            >
+              <Field label="Klient">
+                <Select value={client?.id ?? ""} onChange={(e) => setLoanClient(e.target.value)}>
+                  {state.clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {c.email}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Konto źródłowe">
+                <Select name="sav-source" required key={client?.id}>
+                  {loanAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} · …{a.number.slice(-4)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </Form>
+          </Card>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {(state.savingsRequests ?? []).map((r) => {
+                const c = state.clients.find((x) => x.id === r.clientId);
+                const had = state.accounts.filter((a) => a.ownerId === r.clientId && a.kind === "savings");
+                return (
+                  <li key={r.id} className="px-5 py-3 text-sm">
+                    <div className="font-bold text-slate-900">{c?.name ?? r.clientId} · {r.status}</div>
+                    <div className="text-xs text-slate-500">
+                      Złożono: {new Date(r.createdAt).toLocaleString("pl-PL")}
+                      {had.length ? ` · Miał konto oszczędnościowe: ${had.length} (w tym zamknięte: ${had.filter((a) => a.status === "closed").length})` : " · Brak wcześniejszego konta oszczędnościowego"}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
           <SectionTitle>Wnioski i kredyty</SectionTitle>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-slate-100">

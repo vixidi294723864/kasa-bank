@@ -112,6 +112,68 @@ export function ClientView({ ctx }: { ctx: BankCtx }) {
               </Card>
             ))}
           </div>
+          {(() => {
+            const sav = accounts.find((a) => a.kind === "savings" && a.status === "active");
+            const personal = accounts.filter((a) => a.kind === "personal" && a.status === "active");
+            if (!sav && personal.length === 0) return null;
+            return (
+              <>
+                {sav ? (
+                  <Card className="p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-base font-extrabold text-slate-900">Konto oszczędnościowe</div>
+                      <Badge color="blue">Oprocentowanie {sav.savingsRatePercent ?? 0}% miesięcznie</Badge>
+                    </div>
+                    <div className="text-sm text-slate-600">
+                      Saldo: {fmtCur(sav.balance, sav.currency)} · Aby wypłacić, zamknij konto.
+                    </div>
+                    <Btn
+                      variant="secondary"
+                      onClick={() =>
+                        run(async () => command("closeSavingsAccount", { clientId: ctx.actor.id, savingsAccountId: sav.id }))
+                      }
+                    >
+                      Zamknij konto oszczędnościowe
+                    </Btn>
+                  </Card>
+                ) : null}
+                {sav && personal.length > 0 ? (
+                  <Card className="p-5 space-y-3">
+                    <SectionTitle sub="Wpłata z konta osobistego na konto oszczędnościowe.">
+                      Przelej na konto oszczędnościowe
+                    </SectionTitle>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Field label="Z konta">
+                        <Select value={personal[0]?.id ?? ""} id="sav-from">
+                          {personal.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} · …{a.number.slice(-4)}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Entry name="sav-amount" label="Kwota (zł)" inputMode="decimal" />
+                    </div>
+                    <Btn
+                      onClick={() => {
+                        const fromId = (document.getElementById("sav-from") as HTMLSelectElement)?.value;
+                        const amt = (document.querySelector('input[name="sav-amount"]') as HTMLInputElement)?.value;
+                        return run(async () =>
+                          command("transfer", {
+                            fromAccountId: fromId,
+                            toNumber: sav.number,
+                            amount: money(amt),
+                            title: "Wpłata na konto oszczędnościowe",
+                          }));
+                      }}
+                    >
+                      Przelej na konto oszczędnościowe
+                    </Btn>
+                  </Card>
+                ) : null}
+              </>
+            );
+          })()}
           <SectionTitle sub="Karta ma unikalny kod kreskowy (do wydruku), PIN 4 cyfry i limity. Kartę można zablokować.">
             Moje karty
           </SectionTitle>

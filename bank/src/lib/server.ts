@@ -160,6 +160,9 @@ export function view(s: State, a: Actor) {
             }
           : l,
       ),
+    savingsRequests: client
+      ? (s.savingsRequests ?? []).filter((r) => r.clientId === a.id)
+      : (s.savingsRequests ?? []),
     invoices: client ? s.invoices.filter(visible) : [],
     scheduled: client ? s.scheduled.filter(visible) : [],
     standing: client ? s.standing.filter(visible) : [],
@@ -309,6 +312,15 @@ export async function execute(s: State, a: Actor, c: Command) {
     case "submitLoan":
       requireAccess(employee);
       return bank.submitLoan(s, { ...c.input, tellerId: a.id }, n);
+    case "submitSavingsRequest":
+      requireAccess(employee);
+      return bank.submitSavingsRequest(s, { tellerId: a.id, clientId: String(c.input.clientId), sourceAccountId: String(c.input.sourceAccountId) }, n);
+    case "decideSavingsRequest":
+      requireAccess(manager);
+      return bank.decideSavingsRequest(s, { managerId: a.id, requestId: String(c.input.requestId), approve: c.input.approve === true, reason: String(c.input.reason ?? ""), ratePercent: c.input.ratePercent !== undefined ? Number(c.input.ratePercent) : undefined }, n);
+    case "closeSavingsAccount":
+      requireAccess(client && c.input.savingsAccountId && owns(String(c.input.savingsAccountId)));
+      return bank.closeSavingsAccount(s, { clientId: a.id, savingsAccountId: String(c.input.savingsAccountId), targetAccountId: c.input.targetAccountId ? String(c.input.targetAccountId) : undefined }, n);
     case "payByCard":
       requireAccess(employee);
       return secureCardPayment(s, c.input, n).message;

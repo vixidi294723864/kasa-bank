@@ -56,6 +56,10 @@ export interface Account {
   currency?: Currency;
   /** Skumulowana kwota wpłat, która pokryła saldo ujemne. */
   negativeCovered?: number;
+  /** Oprocentowanie miesięczne konta oszczędnościowego (procent). */
+  savingsRatePercent?: number;
+  /** Data ostatniego naliczenia odsetek konta oszczędnościowego. */
+  savingsLastInterestAt?: string;
 }
 
 export interface Tariff {
@@ -330,6 +334,7 @@ export type TxType =
   | "loan_forgive"
   | "deposit_open"
   | "deposit_close"
+  | "interest"
   | "salary"
   | "tax"
   | "invoice_pay"
@@ -364,6 +369,7 @@ export const TX_LABEL: Record<TxType, string> = {
   loan_forgive: "Umorzenie kredytu",
   deposit_open: "Otwarcie lokaty",
   deposit_close: "Zamknięcie lokaty",
+  interest: "Odsetki z konta oszczędnościowego",
   salary: "Wynagrodzenie",
   tax: "Podatek",
   invoice_pay: "Płatność faktury",
@@ -616,6 +622,20 @@ export interface CheckoutOrder {
   status: "paid" | "declined" | "cancelled";
 }
 
+export interface SavingsRequest {
+  id: string;
+  clientId: string;
+  sourceAccountId: string;
+  status: "pending" | "approved" | "rejected";
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string;
+  decidedAt: string | null;
+  rejectReason: string;
+  ratePercent: number;
+  savingsAccountId?: string;
+}
+
 export interface BankState {
   version: number;
   admin: BankAdmin;
@@ -627,6 +647,7 @@ export interface BankState {
   codes: PayCode[];
   deposits: Deposit[];
   loans: Loan[];
+  savingsRequests: SavingsRequest[];
   taxes: TaxBill[];
   salaries: SalaryOrder[];
   kasaLinks: KasaLink[];
@@ -844,6 +865,7 @@ export function transfer(
   const from = state.accounts.find((a) => a.id === input.fromAccountId);
   if (!from) throw new Error("Nie znaleziono konta źródłowego.");
   assertActive(from);
+  if (from.kind === "savings") throw new Error("Z konta oszczędnościowego nie można robić przelewów wychodzących.");
   const to = accountByNumber(state, input.toNumber);
   if (!to) throw new Error("Nie znaleziono konta o podanym numerze.");
   if (to.id === from.id) throw new Error("Nie można przelać na to samo konto.");
@@ -979,6 +1001,7 @@ export function payCode(
   const acc = state.accounts.find((a) => a.id === pc.accountId);
   if (!acc) throw new Error("Nie znaleziono konta.");
   assertActive(acc);
+  if (acc.kind === "savings") throw new Error("Z konta oszczędnościowego nie można płacić kodem.");
   if (pc.amount > acc.balance) throw new Error("Brak środków na koncie.");
   const merchant = input.merchantNumber ? accountByNumber(state, input.merchantNumber) : storeAccount(state);
   if (!merchant) throw new Error("Nie znaleziono konta odbiorcy.");
@@ -1030,6 +1053,7 @@ export function payByCard(
   const acc = state.accounts.find((a) => a.id === card.accountId);
   if (!acc) throw new Error("Nie znaleziono konta karty.");
   assertActive(acc);
+  if (acc.kind === "savings") throw new Error("Z konta oszczędnościowego nie można płacić kartą.");
   if (amount > acc.balance) throw new Error("Brak środków na koncie klienta.");
   const client = state.clients.find((c) => c.id === card.clientId);
   const merchant = storeAccount(state);
@@ -1546,6 +1570,91 @@ export function decideLoan(
     createdAt: now.toISOString(),
   });
   return `Wniosek zatwierdzony (${loan.ratePercent}%). ${(loan.amount / 100).toFixed(2)} zł wpłynęło na konto klienta.`;
+}
+
+export function submitSavingsRequest(
+  state: BankState,
+  input: { tellerId: string; clientId: string; sourceAccountId: string },
+  now: Date = new Date(),
+): string {
+  const client = state.clients.find((c) => c.id === input.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const acc = state.accounts.find((a) => a.id === input.sourceAccountId && a.ownerId === client.id);
+  if (!acc || acc.kind !== "personal") throw new Error("Wybierz osobiste konto klienta.");
+  assertActive(acc);
+  if (state.accounts.some((a) => a.ownerId === client.id && a.kind === "savings" && a.status === "active"))
+    throw new Error("Klient ma już aktywne konto oszczędnościowe.");
+  const req: SavingsRequest = {
+    id: nid(state, "savreq"),
+    clientId: client.id,
+    sourceAccountId: acc.id,
+    status: "pending",
+    createdBy: input.tellerId,
+    createdAt: now.toISOString(),
+    decidedBy: "",
+    decidedAt: null,
+    rejectReason: "",
+    ratePercent: 0,
+  };
+  state.savingsRequests.unshift(req);
+  return `Wniosek o konto oszczędnościowe dla ${client.name} przekazany menedżerowi.`;
+}
+
+export function decideSavingsRequest(
+  state: BankState,
+  input: { managerId: string; requestId: string; approve: boolean; reason: string; ratePercent?: number },
+  now: Date = new Date(),
+): string {
+  const req = state.savingsRequests.find((r) => r.id === input.requestId);
+  if (!req) throw new Error("Nie znaleziono wniosku.");
+  if (req.status !== "pending") throw new Error("Ten wniosek został już rozpatrzony.");
+  const reason = String(input.reason ?? "").trim().slice(0, 200);
+  if (!input.approve && reason.length < 3) throw new Error("Podaj uzasadnienie odrzucenia (min. 3 znaki).");
+  req.decidedBy = input.managerId;
+  req.decidedAt = now.toISOString();
+  if (!input.approve) {
+    req.status = "rejected";
+    req.rejectReason = reason;
+    return "Wniosek odrzucony.";
+  }
+  const rate = Number(input.ratePercent);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 30) throw new Error("Oprocentowanie miesięczne musi być od 0% do 30%.");
+  const client = state.clients.find((c) => c.id === req.clientId);
+  if (!client) throw new Error("Nie znaleziono klienta.");
+  const source = state.accounts.find((a) => a.id === req.sourceAccountId);
+  if (!source) throw new Error("Nie znaleziono konta źródłowego.");
+  const acc = openAccount(state, { clientId: client.id, kind: "savings", name: `${client.name} – konto oszczędnościowe` }, now).account;
+  acc.savingsRatePercent = Math.round(rate * 100) / 100;
+  acc.savingsLastInterestAt = now.toISOString();
+  req.status = "approved";
+  req.ratePercent = acc.savingsRatePercent;
+  req.savingsAccountId = acc.id;
+  req.rejectReason = reason;
+  return `Konto oszczędnościowe otwarte z oprocentowaniem ${acc.savingsRatePercent}% miesięcznie.`;
+}
+
+export function closeSavingsAccount(
+  state: BankState,
+  input: { clientId: string; savingsAccountId: string; targetAccountId?: string },
+  now: Date = new Date(),
+): string {
+  const acc = state.accounts.find((a) => a.id === input.savingsAccountId && a.ownerId === input.clientId && a.kind === "savings");
+  if (!acc) throw new Error("Nie znaleziono konta oszczędnościowego.");
+  if (acc.status !== "active") throw new Error("Konto jest już zamknięte.");
+  let target = input.targetAccountId ? state.accounts.find((a) => a.id === input.targetAccountId && a.ownerId === input.clientId) : undefined;
+  if (!target) target = state.accounts.find((a) => a.ownerId === input.clientId && a.kind === "personal" && a.status === "active");
+  if (!target) throw new Error("Brak aktywnego konta osobistego do zwrotu środków.");
+  applySavingsInterest(state, now);
+  const amount = acc.balance;
+  if (amount > 0) {
+    acc.balance = 0;
+    target.balance += amount;
+    addTx(state, { accountId: acc.id, type: "transfer_out", amount: -amount, title: "Zamknięcie konta oszczędnościowego", counterparty: `${target.name} · ${target.number}`, createdAt: now.toISOString() });
+    addTx(state, { accountId: target.id, type: "transfer_in", amount, title: "Zwrot z konta oszczędnościowego", counterparty: `${acc.name} · ${acc.number}`, createdAt: now.toISOString() });
+  }
+  acc.status = "closed";
+  acc.savingsRatePercent = 0;
+  return `Konto oszczędnościowe zamknięte. Na konto osobiste wróciło ${(amount / 100).toFixed(2)} zł.`;
 }
 
 /** Automatyczne pobranie rat, których termin już minął (lub mija dziś). */
@@ -2351,6 +2460,7 @@ export function tellerCash(
   const amount = Math.round(Number(input.amount));
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Podaj poprawną kwotę.");
   const branch = (state.cashPoints ?? []).find((p) => p.id === "cash_branch");
+  if (input.kind === "withdraw" && acc.kind === "savings") throw new Error("Z konta oszczędnościowego nie można wypłacać gotówki.");
   if (input.kind === "deposit") {
     const prev = acc.balance;
     acc.balance += amount;
@@ -2622,6 +2732,7 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
   }
   if (!Array.isArray(state.kasaLinks)) state.kasaLinks = [];
   if (!Array.isArray(state.loyaltyLinks)) state.loyaltyLinks = [];
+  if (!Array.isArray(state.savingsRequests)) state.savingsRequests = [];
   if (!Array.isArray(state.payoutOrders)) state.payoutOrders = [];
   if (!Array.isArray(state.invoices)) state.invoices = [];
   if (!Array.isArray(state.scheduled)) state.scheduled = [];
@@ -2768,6 +2879,28 @@ export function processScheduled(state: BankState, now: Date): string[] {
 }
 
 /** Automaty banku: wygaszenie kodów, raty, zlecenia, liczniki kart. Liczone wg zegara banku. */
+export function applySavingsInterest(state: BankState, now: Date = new Date()): void {
+  for (const acc of state.accounts) {
+    if (acc.kind !== "savings" || acc.status !== "active" || !acc.savingsRatePercent) continue;
+    let cursor = new Date(acc.savingsLastInterestAt ?? acc.createdAt);
+    let guard = 0;
+    while (guard < 240) {
+      guard += 1;
+      const next = new Date(cursor);
+      next.setMonth(next.getMonth() + 1);
+      if (next.getTime() > now.getTime()) break;
+      const interest = Math.round(acc.balance * (acc.savingsRatePercent / 100));
+      if (interest > 0) {
+        acc.balance += interest;
+        addTx(state, { accountId: acc.id, type: "interest", amount: interest, title: `Odsetki miesięczne ${acc.savingsRatePercent}%`, counterparty: "BankSawrk", createdAt: next.toISOString() });
+        notify(state, acc.ownerId, `interest:${acc.id}:${next.toISOString().slice(0, 7)}`, { kind: "transaction", title: "Odsetki z konta oszczędnościowego", body: `${(interest / 100).toFixed(2)} zł`, ref: acc.id, day: warsawDay(next), now: next });
+      }
+      acc.savingsLastInterestAt = next.toISOString();
+      cursor = next;
+    }
+  }
+}
+
 export function runAutomation(state: BankState, realNow: Date = new Date()): string[] {
   const now = bankNow(state, realNow);
   const notes: string[] = [];
@@ -2789,6 +2922,7 @@ export function runAutomation(state: BankState, realNow: Date = new Date()): str
   notes.push(...processScheduled(state, now));
   notes.push(...processRecurringFees(state, now));
   processCardReports(state, now);
+  applySavingsInterest(state, now);
   checkLowBalance(state, now);
   for (const c of state.clients) checkBudgets(state, c.id, now);
   return notes;
@@ -3344,6 +3478,7 @@ export function atmWithdraw(
   const acc = state.accounts.find((a) => a.id === card.accountId);
   if (!acc) throw new Error("Nie znaleziono konta karty.");
   assertActive(acc);
+  if (acc.kind === "savings") throw new Error("Z konta oszczędnościowego nie można wypłacać z bankomatu.");
   const tariff = activeTariff(state, now);
   const fee = Math.round(Number(tariff.atmFee) || 0);
   if (amount + fee > acc.balance) throw new Error("Brak środków na koncie klienta.");
