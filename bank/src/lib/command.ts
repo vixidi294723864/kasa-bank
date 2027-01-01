@@ -68,6 +68,8 @@ type Operation =
   | "accountStatement"
   | "spendAnalysis";
 type Inputs = { [K in Operation]: Parameters<(typeof bank)[K]>[1] } & {
+  createBankEmployee: { password: string; pin: string };
+  setEmployeeClientLogin: { staffId: string; email: string; password: string };
   openCurrencyAccount: { currency: string };
   exchangeCurrency: bank.ExchangeInput;
   saveTariff: bank.TariffInput;

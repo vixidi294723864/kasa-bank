@@ -2950,11 +2950,6 @@ export function ensureBankExtras(state: BankState, now: Date = new Date()): void
   state.tellerShifts ??= [];
   state.loanPenaltyPercent ??= 10;
   for (const a of state.accounts) a.negativeCovered ??= 0;
-  for (const s of state.staff) {
-    const acc = state.accounts.find((a) => a.id === s.accountId);
-    const client = acc ? state.clients.find((c) => c.id === acc.ownerId) : undefined;
-    if (client) client.pin = s.pin;
-  }
   for (const l of state.loans) for (const i of l.installments ?? []) { i.penalty ??= 0; i.penaltyCharged ??= false; }
   if (!state.accounts.some((a) => a.ownerType === "bank")) {
     state.accounts.push({

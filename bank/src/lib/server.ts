@@ -126,7 +126,7 @@ export function view(s: State, a: Actor) {
       kasaRole,
       kasaStoreId,
     })),
-    staff: manager ? s.staff.map(({ id, name, role, accountId }) => ({ id, name, role, accountId })) : [],
+    staff: manager ? s.staff.map(({ id, name, role, accountId, clientId }) => ({ id, name, role, accountId, clientId })) : [],
     cards: s.cards
       .filter(visible)
       .map(({ id, accountId, clientId, number, barcode, limitSingle, limitDaily, active, virtual }) => ({
@@ -438,15 +438,56 @@ export async function execute(s: State, a: Actor, c: Command) {
       bank.openCardForAccount(s, c.input, n);
       s.cards[0].pin = pinDigest(c.input.pin);
       return "Karta wydana.";
-    case "createBankEmployee":
+    case "createBankEmployee": {
       if (c.input.role === "manager") requireAccess(a.role === "admin");
       uniqueLoginPin(s, c.input.pin);
+      newPassword(c.input.password);
+      const password = hashPassword(c.input.password);
+      const staffPin = pinDigest(c.input.pin);
       bank.createBankEmployee(s, c.input, n);
-      s.staff.at(-1)!.pin = pinDigest(s.staff.at(-1)!.pin);
+      s.staff.at(-1)!.pin = staffPin;
       const personal = s.clients.at(-1)!;
-      personal.password = "";
+      personal.password = password;
       personal.pin = "";
-      return "Dodano pracownika i konto osobiste.";
+      return "Dodano pracownika i konto osobiste. Login klienta: " + personal.email;
+    }
+    case "setEmployeeClientLogin": {
+      const staff = s.staff.find(x => x.id === c.input.staffId);
+      requireAccess(staff);
+      if (staff.role === "manager") requireAccess(a.role === "admin");
+      newPassword(c.input.password);
+      const email = String(c.input.email ?? "").trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Podaj poprawny e-mail.");
+      const account = s.accounts.find(x => x.id === staff.accountId);
+      if (account && (account.ownerType !== "client" || account.kind !== "personal" ||
+          (staff.clientId && account.ownerId !== staff.clientId))) {
+        throw new Error("Powiązanie rachunku wymaga sprawdzenia.");
+      }
+      const clientId = staff.clientId || account?.ownerId;
+      let profile = s.clients.find(x => x.id === clientId);
+      if ((clientId && !profile) || (staff.accountId && !account) ||
+          s.staff.some(x => x.id !== staff.id &&
+            ((clientId && x.clientId === clientId) || (account && x.accountId === account.id)))) {
+        throw new Error("Nie można jednoznacznie powiązać profilu pracownika.");
+      }
+      if (s.clients.some(x => x.id !== profile?.id && x.email.toLowerCase() === email)) {
+        throw new Error("Ten e-mail jest już zajęty.");
+      }
+      const personalAccounts = profile ? s.accounts.filter(x => x.ownerType === "client" &&
+        x.ownerId === profile!.id && x.kind === "personal" && (x.currency ?? "PLN") === "PLN") : [];
+      if (!account && personalAccounts.length > 1) throw new Error("Pracownik ma kilka rachunków osobistych.");
+      const password = hashPassword(c.input.password);
+      if (!profile) {
+        profile = bank.createClient(s, { name: staff.name, email }, n).client;
+        profile.pin = "";
+      }
+      const personal = account ?? personalAccounts[0] ?? bank.openAccount(s, { clientId: profile.id, kind: "personal" }, n).account;
+      profile.email = email;
+      profile.password = password;
+      staff.clientId = profile.id;
+      staff.accountId = personal.id;
+      return "Zapisano login klienta i hasło pracownika.";
+    }
     case "orderSalary":
       return bank.orderSalary(s, { ...c.input, managerId: a.id }, n);
     case "decideLoan":

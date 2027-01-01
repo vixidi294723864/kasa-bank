@@ -533,6 +533,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   name: get("name"),
                   role: get("role") === "manager" ? "manager" : "teller",
                   pin: get("pin"),
+                  password: get("password"),
                 })
               }
             >
@@ -544,6 +545,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 </Select>
               </Field>
               <Pin />
+              <Entry label="Hasło do konta klienta" name="password" type="password" />
             </Form>
           </Card>
           <SectionTitle sub="Menedżer zleca wynagrodzenie pracownika banku. Pieniądze idą z rachunku operacyjnego banku na konto osobiste pracownika.">
@@ -698,7 +700,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
       {sub === "saldo" ? <CompanyBalancePanel ctx={ctx} /> : null}
       {sub === "gotowka" ? <BankCashPanel ctx={ctx} /> : null}
       {sub === "windykacja" ? <CollectionsPanel ctx={ctx} /> : null}
-      {sub === "pracownicy" ? (
+      {(sub === "pracownicy" || sub === "admin") ? (
         <>
           <Card className="p-5 space-y-3">
             <SectionTitle>Nowy pracownik banku</SectionTitle>
@@ -710,6 +712,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                   name: get("name"),
                   role: get("role") === "manager" ? "manager" : "teller",
                   pin: get("pin"),
+                  password: get("password"),
                 })
               }
             >
@@ -721,6 +724,7 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 </Select>
               </Field>
               <Pin />
+              <Entry label="Hasło do konta klienta" name="password" type="password" />
             </Form>
           </Card>
           <Card className="overflow-hidden">
@@ -732,30 +736,18 @@ export function ManagerView({ ctx }: { ctx: BankCtx }) {
                 return (
                   <Card key={s.id} className="p-5 space-y-3">
                     <div className="font-bold">{s.name} · {s.role === "manager" ? "menedżer" : "pracownik"}</div>
-                    <div className="text-xs text-slate-500">PIN pracownika: {s.pin} · konto: {acc?.number ?? "—"} · saldo: {fmtCur(acc?.balance ?? 0, acc?.currency ?? "PLN")}</div>
-                    {client ? (
-                      <div className="text-xs text-slate-600">Klient: {client.email} · logowanie emailem i PIN-em (4 cyfry) działa jak dla zwykłego klienta.</div>
-                    ) : null}
-                    {client ? (
-                      <Form
-                        ctx={ctx}
-                        label="Zapisz dane logowania"
-                        action={(st, n, get) =>
-                          command("updateClient", {
-                            clientId: client.id,
-                            name: get("name") || client.name,
-                            email: get("email"),
-                            password: get("password"),
-                            pin: get("pin"),
-                          })
-                        }
+                    <div className="text-xs text-slate-500">Konto: {acc?.number ?? "—"} · saldo: {fmtCur(acc?.balance ?? 0, acc?.currency ?? "PLN")}</div>
+                    {(s.role !== "manager" || actor.role === "admin") && (
+                      <Form ctx={ctx} label={acc ? "Ustaw hasło klienta" : "Powiąż konto i ustaw hasło"}
+                        action={(_state, _now, get) => command("setEmployeeClientLogin", {
+                          staffId: s.id, email: get("email"), password: get("password"),
+                        })}
                       >
-                        <Entry label="Imię i nazwisko" name="name" defaultValue={client.name} />
-                        <Entry label="E-mail" name="email" type="email" defaultValue={client.email} />
-                        <Entry label="Hasło" name="password" type="password" minLength={6} />
-                        <Entry label="Nowy PIN (opcjonalny)" name="pin" type="password" pattern="[0-9]{4}" required={false} />
+                        <Entry label="E-mail do logowania jako klient" name="email" type="email" defaultValue={client?.email} />
+                        <Entry label="Nowe hasło klienta" name="password" type="password" />
                       </Form>
-                    ) : null}
+                    )}
+
                   </Card>
                 );
               })}
