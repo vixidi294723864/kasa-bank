@@ -36,4 +36,5 @@ Plik: `supabase/refunds-cardpay-method.sql`. Nie stosować ponownie `supabase/ka
 
 ## Ograniczenia
 - Nie sprawdzono ręcznie UI ani płatności na produkcji (zakaz testów funkcjonalnych/produkcyjnych).
-- Do czasu zastosowania migracji SQL zapis zwrotu CardPay z metodą `cardpay` zostanie odrzucony przez constraint; płatności CardPay i rozliczenie gotówki nie wymagają tej migracji.
+- **Najpierw zastosuj migrację SQL przed pierwszym zwrotem CardPay.** Bez niej bank wykona przelew zwrotny, a zapis zwrotu w `refunds` zostanie odrzucony przez constraint `refunds_method_check`. Płatności CardPay, zwroty cash/punkty i rozliczenie gotówki nie wymagają tej migracji.
+- Nie sprawdzono ręcznie nowego panelu gotówki ani przycisków CardPay/zwrotu w przeglądarce.
