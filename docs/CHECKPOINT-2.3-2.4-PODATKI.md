@@ -28,6 +28,12 @@ Plik: `supabase/refunds-cardpay-method.sql`. Nie stosować ponownie `supabase/ka
 - Kasa: 15 plików / 179 testów OK, typecheck OK, build OK.
 - Bank: 9 plików / 50 testów OK, typecheck OK, build OK.
 
+## Wdrożenie
+- Kod: `3562bad96487481e8f43a021c13948beb652359e` na `main`.
+- Kasa: `dpl_FD2g1fStgPmPNBGcdk49g4s9dFfk`, READY, promowany; `kasasklep.vercel.app` na tym wdrożeniu. Smoke: `/`, `/sklep`, `/kasa` = 200; `/api/kasa-sale` bez sesji = 403.
+- Bank: `dpl_6D7MXbQY1M1ZaxCRJ56K5KBi85Nd`, READY, promowany; `banksawrk.vercel.app` na tym wdrożeniu. Smoke: `/`, `/bankomat` = 200; `/api/kasa/ping` bez klucza = 401.
+- `vercel inspect` nie zwrócił metadanych `githubCommitSha` w JSON, ale oba wdrożenia zbudowano z lokalnego `HEAD` = `3562bad`; poprzednie `--meta githubCommitSha` przyjęte.
+
 ## Ograniczenia
 - Nie sprawdzono ręcznie UI ani płatności na produkcji (zakaz testów funkcjonalnych/produkcyjnych).
 - Do czasu zastosowania migracji SQL zapis zwrotu CardPay z metodą `cardpay` zostanie odrzucony przez constraint; płatności CardPay i rozliczenie gotówki nie wymagają tej migracji.
