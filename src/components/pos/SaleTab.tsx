@@ -39,6 +39,7 @@ import {
   type CartLine,
 } from "@/lib/cart";
 import { newId, sixDigitCode } from "@/lib/ids";
+import { KasaSaleError, postKasaSale } from "@/lib/kasa-sale-client";
 import { fmtPln, fmtPoints, round2 } from "@/lib/money";
 import { normalizeScanned } from "@/lib/barcode";
 import { openScanLink, type ScanLink } from "@/lib/scan-link";
@@ -64,7 +65,7 @@ import {
 import { canManageProducts, type PosCtx } from "./ctx";
 import { CouponModal } from "./CouponModal";
 import { CustomerModal, DiscountModal, WeightModal } from "./SaleModals";
-import { PaymentModal, ReceiptModal, ScannerModal, type PaymentResult, type ScanAck } from "./SaleModals2";
+import { PaymentModal, ReceiptModal, ScannerModal, type BankPaymentInput, type PaymentResult, type ScanAck } from "./SaleModals2";
 import { ManagerLoginModal, PointsModal, ReceiptActionsPanel } from "./SaleManager";
 
 const QTY_OPTIONS = [1, 2, 3, 6, 12];
@@ -584,7 +585,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     try {
       const response = await fetch("/api/kasa-discount-approval", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-bank-request": "1" },
         body: JSON.stringify({
           action: "approve",
           card,
@@ -688,116 +689,67 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
 
   /* ------------------------------ płatność ------------------------------ */
 
-  async function handlePayment(result: PaymentResult) {
-    const g = gateRef.current;
-    if (!g.ok) {
-      setShowPayment(false);
-      showFlash(false, g.reason ?? "Nie możesz teraz korzystać z kasy.");
-      throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
-    }
-    // Wyjątki (rabat niestandardowy, wyłączenie promocji) wymagają ważnej zgody menedżera
-    // związanej z tym koszykiem. Zużywamy zgodę jednorazowo przed zapisem paragonu.
-    const snapshot = cartSnapshotFor(applied, promoOff);
-    const digest = cartDigest(snapshot);
-    if (!approvalsCoverCart(snapshot, approvals)) {
-      setShowPayment(false);
-      showFlash(false, "Koszyk lub rabat się zmienił. Potwierdź wyjątek PIN-em menedżera ponownie.");
-      throw new Error("Brak zgody menedżera na wyjątek.");
-    }
-    for (const scope of requiredScopes(snapshot)) {
-      const approval = approvals.find((a) => a.cartDigest === digest && scopeKey(a.scope) === scopeKey(scope));
-      if (!approval) {
-        setShowPayment(false);
-        throw new Error("Brak zgody menedżera na wyjątek.");
-      }
-      let response: Response;
-      try {
-        response = await fetch("/api/kasa-discount-approval", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "consume", approval: approval.id, scope, cartDigest: digest }),
-        });
-      } catch {
-        setShowPayment(false);
-        showFlash(false, "Nie udało się potwierdzić zgody menedżera. Spróbuj ponownie.");
-        throw new Error("Brak połączenia z usługą zgód.");
-      }
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        setShowPayment(false);
-        showFlash(false, data.error ?? "Zgoda menedżera jest nieprawidłowa. Potwierdź wyjątek ponownie.");
-        throw new Error(data.error ?? "Nieprawidłowa zgoda menedżera.");
-      }
-    }
-    setApprovals([]);
-    const now = new Date();
-    const counter = store.receiptCounter + 1;
-    const number = `${String(counter).padStart(4, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
-    const pointsGrosze = Math.round(result.pointsUsed * 100);
-    const total = Math.max(0, totals.total - pointsGrosze);
-    const earned = customer ? pointsForAmount(total, store.pointsPercent) : 0;
-    const receipt: Receipt = {
-      id: newId("rcp"),
-      storeId: store.id,
-      number,
-      createdAt: now.toISOString(),
-      staffId: staff.id,
-      staffName: staff.name,
-      customerId: customer?.id ?? null,
-      customerName: customer ? `${customer.firstName} ${customer.lastName}` : null,
-      customerNumber: customer?.number ?? null,
-      items: toReceiptItems(totals),
-      subtotal: totals.subtotal,
-      discountTotal: totals.discountTotal,
-      discountLabel: discountLabel([...totals.appliedPromotions, ...applied], totals.discountTotal),
-      pointsUsed: result.pointsUsed,
-      total,
-      payment: result.method,
-      cashGiven: result.cashGiven,
-      change: result.change,
-      pointsEarned: earned,
-      refundedTotal: 0,
-    };
-    const customerAfter: Customer | null = customer
-      ? { ...customer, points: round2(customer.points - result.pointsUsed + earned) }
-      : null;
-    const storeAfter = { ...store, receiptCounter: counter };
-
-    await backend.saveReceipt(receipt);
-    await backend.updateStore(storeAfter);
-    if (customerAfter) await backend.saveCustomer(customerAfter);
-
-    // Liczniki użyć promocji: każdy zapłacony paragon z naliczoną promocją zwiększa licznik.
-    // Po osiągnięciu limitu użyć promocja sama się wyłącza.
-    const usedPromoIds = new Set(totals.appliedPromotions.map((a) => a.id));
-    const promoUpdates: Promotion[] = [];
-    for (const p of promotions) {
-      if (!usedPromoIds.has(p.id)) continue;
-      const usageCount = Math.max(0, p.usageCount ?? 0) + 1;
-      const limit = p.usageLimit && p.usageLimit > 0 ? p.usageLimit : 0;
-      const nextPromo: Promotion = { ...p, usageCount, active: limit > 0 && usageCount >= limit ? false : p.active };
-      promoUpdates.push(nextPromo);
-      await backend.savePromotion(nextPromo);
-    }
-    if (promoUpdates.length > 0) {
-      setPromotions((l) => l.map((x) => promoUpdates.find((u) => u.id === x.id) ?? x));
-    }
-
-    // Kupon z paragonu: oznacz jako użyty dopiero po zapłacie (i tylko gdy faktycznie coś dał).
+  // Idempotencja sprzedaży i płatności bankowej: ta sama operacja przy ponowieniu.
+  const saleOperationRef = useRef<{ key: string; operation: string } | null>(null);
+  function operationFor(key: string) {
+    if (saleOperationRef.current?.key === key) return saleOperationRef.current.operation;
+    const operation = crypto.randomUUID();
+    saleOperationRef.current = { key, operation };
+    return operation;
+  }
+  function clearOperation(operation: string) {
+    if (saleOperationRef.current?.operation === operation) saleOperationRef.current = null;
+  }
+  function saleCartCommand() {
     const coupon = appliedCouponRef.current;
-    if (coupon) {
-      const used = totals.appliedPromotions.some((a) => a.id === coupon.id && a.amount > 0);
-      if (used) {
-        const nextCoupon: Coupon = { ...coupon, status: "used", usedAt: now.toISOString(), usedReceiptId: receipt.id };
-        await backend.saveCoupon(nextCoupon);
-        setCoupons((l) => l.map((c) => (c.id === nextCoupon.id ? nextCoupon : c)));
-      }
+    return {
+      lines: lines.map((l) => ({ productId: l.productId, qty: l.qty })),
+      customerId,
+      applied: applied.map((a) => ({ key: a.key, name: a.name, type: a.type, value: a.value })),
+      promoOff: [...promoOff].sort(),
+      couponId: coupon && couponIsActive(coupon, Date.now()) ? coupon.id : null,
+    };
+  }
+  function selectedApprovals(snapshot: CartSnapshot, digest: string) {
+    const result: { id: string; scope: DiscountScope; cartDigest: string }[] = [];
+    const used = new Set<string>();
+    for (const scope of requiredScopes(snapshot)) {
+      const approval = approvals.find((a) => !used.has(a.id) && a.cartDigest === digest && scopeKey(a.scope) === scopeKey(scope));
+      if (!approval) return null;
+      used.add(approval.id);
+      result.push({ id: approval.id, scope: approval.scope, cartDigest: approval.cartDigest });
     }
-
-    setStore(storeAfter);
-    if (customerAfter) setCustomers((cs) => cs.map((c) => (c.id === customerAfter.id ? customerAfter : c)));
+    return result;
+  }
+  function finalizeServerSale(receipt: Receipt, appliedPromoIds: string[], coupon: Coupon | null) {
+    const counter = Number(receipt.number.split("/")[0]);
+    setStore((s) => ({ ...s, receiptCounter: Number.isFinite(counter) && counter > 0 ? counter : s.receiptCounter }));
+    if (receipt.customerId) {
+      setCustomers((cs) =>
+        cs.map((c) =>
+          c.id === receipt.customerId
+            ? { ...c, points: round2(c.points - receipt.pointsUsed + receipt.pointsEarned) }
+            : c,
+        ),
+      );
+    }
+    const used = new Set(appliedPromoIds);
+    setPromotions((ps) =>
+      ps.map((p) => {
+        if (!used.has(p.id)) return p;
+        const usageCount = Math.max(0, p.usageCount ?? 0) + 1;
+        const limit = p.usageLimit && p.usageLimit > 0 ? p.usageLimit : 0;
+        return { ...p, usageCount, active: limit > 0 && usageCount >= limit ? false : p.active };
+      }),
+    );
+    if (coupon && used.has(coupon.id)) {
+      setCoupons((cs) =>
+        cs.map((c) =>
+          c.id === coupon.id ? { ...c, status: "used", usedAt: receipt.createdAt, usedReceiptId: receipt.id } : c,
+        ),
+      );
+    }
     setReceipts((rs) => [receipt, ...rs]);
-
     linesRef.current = [];
     setLines([]);
     setApplied([]);
@@ -809,6 +761,147 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     setShowPayment(false);
     setDoneReceipt(receipt);
     toast(`Zapisano paragon ${receipt.number}`);
+  }
+
+  async function handlePayment(result: PaymentResult) {
+    const g = gateRef.current;
+    if (!g.ok) {
+      showFlash(false, g.reason ?? "Nie możesz teraz korzystać z kasy.");
+      throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
+    }
+    // Wyjątki wymagają zgody menedżera związanej z koszykiem. Serwer sprawdza
+    // i zużywa zgodę jednorazowo przy zapisie paragonu.
+    const snapshot = cartSnapshotFor(applied, promoOff);
+    const digest = cartDigest(snapshot);
+    const chosen = approvalsCoverCart(snapshot, approvals) ? selectedApprovals(snapshot, digest) : null;
+    if (!chosen) {
+      setShowPayment(false);
+      showFlash(false, "Koszyk lub rabat się zmienił. Potwierdź wyjątek PIN-em menedżera ponownie.");
+      throw new Error("Brak zgody menedżera na wyjątek.");
+    }
+    const pointsGrosze = Math.round(result.pointsUsed * 100);
+    const total = Math.max(0, totals.total - pointsGrosze);
+    const command = saleCartCommand();
+    const body = {
+      ...command,
+      expectedTotal: total,
+      method: result.method,
+      cashGiven: result.cashGiven,
+      approvals: chosen,
+    };
+    const operation = operationFor("sale:" + JSON.stringify(body));
+    try {
+      const data = await postKasaSale<{ receipt: Receipt }>({ action: "sale", operation, ...body });
+      clearOperation(operation);
+      finalizeServerSale(data.receipt, totals.appliedPromotions.map((p) => p.id), appliedCouponRef.current);
+    } catch (e) {
+      if (e instanceof KasaSaleError && e.status >= 400 && e.status < 500 && e.status !== 409) clearOperation(operation);
+      const message = e instanceof Error ? e.message : "Nie udało się zapisać paragonu.";
+      showFlash(false, message);
+      throw new Error(message);
+    }
+  }
+
+  async function handleBankPayment(input: BankPaymentInput) {
+    const g = gateRef.current;
+    if (!g.ok) {
+      setShowPayment(false);
+      showFlash(false, g.reason ?? "Nie możesz teraz korzystać z kasy.");
+      throw new Error(g.reason ?? "Nie możesz teraz korzystać z kasy.");
+    }
+    const snapshot = cartSnapshotFor(applied, promoOff);
+    const digest = cartDigest(snapshot);
+    const chosen = approvalsCoverCart(snapshot, approvals) ? selectedApprovals(snapshot, digest) : null;
+    if (!chosen) {
+      setShowPayment(false);
+      showFlash(false, "Koszyk lub rabat się zmienił. Potwierdź wyjątek PIN-em menedżera ponownie.");
+      throw new Error("Brak zgody menedżera na wyjątek.");
+    }
+    const pointsGrosze = Math.round(input.pointsUsed * 100);
+    const total = Math.max(0, totals.total - pointsGrosze);
+    const command = saleCartCommand();
+    const reserveBody = { ...command, expectedTotal: total, approvals: chosen };
+    const operation = operationFor("bank:" + JSON.stringify({ ...reserveBody, approvals: chosen.map((a) => a.id) }));
+    const promoIds = totals.appliedPromotions.map((p) => p.id);
+    const coupon = appliedCouponRef.current;
+    const checkoutStatus = async (op: string) => {
+      try {
+        const res = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
+          action: "checkout-status",
+          operation: op,
+        });
+        return res.checkout;
+      } catch {
+        return null;
+      }
+    };
+    const finishPaid = (receipt: Receipt) => {
+      clearOperation(operation);
+      finalizeServerSale(receipt, promoIds, coupon);
+    };
+    const decline = (status: "declined" | "cancelled") => {
+      clearOperation(operation);
+      setApprovals([]);
+      const msg = status === "declined" ? "Bank odrzucił płatność." : "Płatność anulowana.";
+      setShowPayment(false);
+      showFlash(false, msg);
+      return new Error(msg);
+    };
+    const failSafely = async (e: unknown): Promise<never> => {
+      const status = await checkoutStatus(operation);
+      if (status?.status === "paid" && status.receipt) {
+        finishPaid(status.receipt);
+        return undefined as never;
+      }
+      if (status?.status === "declined" || status?.status === "cancelled") throw decline(status.status);
+      if (status?.status === "pending") {
+        throw new Error("Nie udało się potwierdzić wyniku płatności. Ponów tę samą płatność – bank nie pobierze drugi raz.");
+      }
+      if (e instanceof KasaSaleError && /zgody menedżera/i.test(e.message)) {
+        setApprovals([]);
+        setShowPayment(false);
+        showFlash(false, e.message);
+      } else if (e instanceof KasaSaleError && e.status >= 400 && e.status < 500 && e.status !== 409) {
+        clearOperation(operation);
+      }
+      throw e instanceof Error ? e : new Error("Nie udało się pobrać płatności z banku.");
+    };
+    try {
+      const reserved = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
+        action: "checkout-reserve",
+        operation,
+        ...reserveBody,
+      });
+      let state = reserved.checkout;
+      if (!state) throw new Error("Bank nie utworzył rezerwacji płatności.");
+      if (state.status === "pending") {
+        const chargeBody =
+          input.method === "code"
+            ? { method: "code", code: input.code, pin: input.pin }
+            : { method: "card", cardNumber: input.cardNumber, barcode: input.barcode, pin: input.pin };
+        const charged = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
+          action: "checkout-charge",
+          operation,
+          ...chargeBody,
+        });
+        state = charged.checkout;
+      }
+      if (state?.status === "paid" && state.receipt) {
+        finishPaid(state.receipt);
+        return;
+      }
+      if (state?.status === "declined" || state?.status === "cancelled") throw decline(state.status);
+      throw new Error("Nie udało się potwierdzić wyniku płatności. Ponów tę samą płatność – bank nie pobierze drugi raz.");
+    } catch (e) {
+      if (
+        e instanceof Error &&
+        (e.message === "Bank odrzucił płatność." ||
+          e.message === "Płatność anulowana." ||
+          e.message.startsWith("Nie udało się potwierdzić wyniku płatności"))
+      )
+        throw e;
+      return await failSafely(e);
+    }
   }
 
   const totalQty = lines.reduce((s, l) => s + (l.byWeight ? 0 : l.qty), 0);
@@ -1299,6 +1392,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
           customer={customer}
           pointsPercent={store.pointsPercent}
           onConfirm={handlePayment}
+          onBankConfirm={handleBankPayment}
           onClose={() => setShowPayment(false)}
         />
       ) : null}

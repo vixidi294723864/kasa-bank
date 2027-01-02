@@ -10,20 +10,58 @@ import {
 import { addToCart, appliedFromDiscount, computeTotals, computeReceiptRefund, discountLabel, maxUsablePoints, pointsForAmount, toReceiptItems, roundQty, type CartLine } from "./cart";
 import { couponIsActive, couponToPromotion } from "./coupons";
 import { round2 } from "./money";
-import type { Receipt, Refund } from "./types";
+import { cartDigest, normalizeScope, requiredScopes, scopeKey, type CartSnapshot, type DiscountScope } from "./discount-approval";
+import type { AppliedDiscount, Receipt, Refund } from "./types";
 
 type DbRow = Record<string, unknown>;
 type Snapshot = {
   work: WorkSnapshot; counter:number;percent:number;categories:DbRow[];
   products:DbRow[];discounts:DbRow[];promotions:DbRow[];customer:DbRow|null;coupons:DbRow[];receipt:DbRow|null;
 };
-type Saved={status:"denied"|"conflict"|"ok";receipt?:DbRow;refund?:DbRow|null};
+type Saved={status:"denied"|"conflict"|"ok"|"approval";receipt?:DbRow;refund?:DbRow|null};
 export class SaleDenied extends Error {}
 export class SaleConflict extends Error {}
 function valid(ok:unknown,message:string):asserts ok {if(!ok)throw new Error(message);}
 const operationId=(value:unknown):value is string=>typeof value==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 const id=(value:unknown):value is string=>typeof value==="string"&&value.length>=1&&value.length<=120;
 const cents=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0&&value<=100_000_000;
+const APPROVAL_ID=/^[a-f0-9-]{36}$/i;
+const DIGEST=/^[a-f0-9]{64}$/;
+const CUSTOM_KEY=/^cus_[A-Za-z0-9_-]{1,80}$/;
+type ApprovalPayload={id:string;scope:DiscountScope;cartDigest:string};
+function parseApprovals(input:unknown):ApprovalPayload[]{
+  if(input===undefined||input===null)return [];
+  valid(Array.isArray(input)&&input.length<=20,"Nieprawidłowe zgody menedżera.");
+  const out:ApprovalPayload[]=[];
+  for(const raw of input){
+    valid(raw&&typeof raw==="object"&&!Array.isArray(raw),"Nieprawidłowa zgoda menedżera.");
+    const item=raw as Record<string,unknown>;
+    const scope=normalizeScope(item.scope);
+    valid(typeof item.id==="string"&&APPROVAL_ID.test(item.id)&&typeof item.cartDigest==="string"&&DIGEST.test(item.cartDigest)&&scope,"Nieprawidłowa zgoda menedżera.");
+    out.push({id:item.id,scope,cartDigest:item.cartDigest});
+  }
+  return out;
+}
+function approvalsForScopes(scopes:DiscountScope[],digest:string,approvals:ApprovalPayload[]){
+  const chosen:ApprovalPayload[]=[];
+  const used=new Set<string>();
+  for(const scope of scopes){
+    const key=scopeKey(scope);
+    const found=approvals.find(a=>!used.has(a.id)&&a.cartDigest===digest&&scopeKey(a.scope)===key);
+    if(!found)throw new SaleConflict("Brak zgody menedżera na wyjątek. Potwierdź rabat PIN-em ponownie.");
+    used.add(found.id);
+    chosen.push(found);
+  }
+  return chosen;
+}
+async function consumeApprovals(token:string,chosen:ApprovalPayload[],digest:string){
+  for(const approval of chosen){
+    const result=await rpc<string>("kasa_pin_discount_consume",{p_token:token,p_approval:approval.id,p_scope:approval.scope,p_cart_digest:digest});
+    if(result==="expired")throw new SaleConflict("Zgoda menedżera wygasła. Potwierdź rabat ponownie.");
+    if(result==="mismatch")throw new SaleConflict("Koszyk lub rabat się zmienił. Potwierdź rabat ponownie.");
+    if(result!=="ok")throw new SaleConflict("Zgoda menedżera jest nieprawidłowa lub już użyta. Potwierdź rabat ponownie.");
+  }
+}
 
 async function read(token:string, customer:string|null=null, receipt:string|null=null){
   const snapshot=await rpc<Snapshot|null>("kasa_pin_sale_read",{p_token:token,p_customer:customer,p_receipt:receipt});
@@ -67,11 +105,37 @@ function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,
     seen.add(pick.productId);
     lines=addToCart(lines,product,pick.qty);
   }
-  const discountIds=command.discountIds??[];
-  valid(Array.isArray(discountIds)&&discountIds.length<=20&&discountIds.every(id)&&new Set(discountIds).size===discountIds.length,"Nieprawidłowe rabaty.");
   const discounts=s.discounts.map(discountFromRow);
-  const applied=discountIds.map(value=>{const discount=discounts.find(d=>d.id===value);valid(discount,"Rabat przestał obowiązywać.");return appliedFromDiscount(discount);});
-  const promos=s.promotions.map(promotionFromRow);
+  const allPromos=s.promotions.map(promotionFromRow);
+  const promoOff=command.promoOff??[];
+  valid(Array.isArray(promoOff)&&promoOff.length<=20&&promoOff.every(id)&&new Set(promoOff).size===promoOff.length,"Nieprawidłowe wyłączenie promocji.");
+  for(const promoId of promoOff)valid(allPromos.some(p=>p.id===promoId),"Promocja przestała obowiązywać.");
+  let applied:AppliedDiscount[]=[];
+  if(command.applied!==undefined){
+    valid(Array.isArray(command.applied)&&command.applied.length<=20,"Nieprawidłowe rabaty.");
+    const seenKeys=new Set<string>();
+    for(const raw of command.applied){
+      valid(raw&&typeof raw==="object"&&!Array.isArray(raw),"Nieprawidłowe rabaty.");
+      const item=raw as Record<string,unknown>;
+      valid(typeof item.key==="string"&&!seenKeys.has(item.key),"Nieprawidłowe rabaty.");
+      seenKeys.add(item.key);
+      if(item.key.startsWith("cus_")){
+        valid(CUSTOM_KEY.test(item.key)&&typeof item.name==="string"&&item.name.trim().length>=1&&item.name.length<=100,"Nieprawidłowy rabat niestandardowy.");
+        const scope=normalizeScope({kind:"custom",type:item.type,value:item.value});
+        valid(scope&&scope.kind==="custom","Nieprawidłowy rabat niestandardowy.");
+        applied.push({key:item.key,name:item.name,type:scope.type,value:scope.value});
+      }else{
+        const discount=discounts.find(d=>d.id===item.key);
+        valid(discount,"Rabat przestał obowiązywać.");
+        applied.push(appliedFromDiscount(discount));
+      }
+    }
+  }else{
+    const discountIds=command.discountIds??[];
+    valid(Array.isArray(discountIds)&&discountIds.length<=20&&discountIds.every(id)&&new Set(discountIds).size===discountIds.length,"Nieprawidłowe rabaty.");
+    applied=discountIds.map(value=>{const discount=discounts.find(d=>d.id===value);valid(discount,"Rabat przestał obowiązywać.");return appliedFromDiscount(discount);});
+  }
+  const promos=allPromos.filter(p=>!promoOff.includes(p.id));
   const coupon=command.couponId?s.coupons.map(couponFromRow).find(c=>c.id===command.couponId):undefined;
   if(command.couponId!=null)valid(coupon&&couponIsActive(coupon,now.getTime()),"Kupon wygasł lub nie należy do klienta.");
   const totals=computeTotals(lines,applied,coupon?[...promos,couponToPromotion(coupon,products)]:promos,!!customer,now.getTime());
@@ -82,7 +146,15 @@ function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,
   if(command.action==="quote")return {total};
   valid(command.expectedTotal===total,"Kwota się zmieniła. Przelicz koszyk przed zapłatą.");
   const method=bank?"card":command.method;
-  valid(method==="cash"||(bank&&method==="card"),"Wybierz gotówkę lub BankSawrk.");
+  valid(method==="cash"||method==="card"||method==="bank","Wybierz gotówkę lub BankSawrk.");
+  const cartSnapshot:CartSnapshot={
+    lines:lines.map(l=>({productId:l.productId,qty:l.qty})),
+    customerId:customer?.id??null,
+    applied:applied.map(a=>({key:a.key,name:a.name,type:a.type,value:a.value})),
+    promoOff:[...promoOff].sort(),
+  };
+  const approvalDigest=cartDigest(cartSnapshot);
+  const approvalScopes=requiredScopes(cartSnapshot);
   const cashGiven=method==="cash"?command.cashGiven:total;
   valid(cents(cashGiven)&&cashGiven>=total,"Otrzymana gotówka jest za mała.");
   valid(Number.isSafeInteger(s.counter)&&s.counter>=0&&s.counter<2147483647,"Nieprawidłowy licznik paragonów.");
@@ -99,7 +171,8 @@ function makeReceipt(s:Snapshot,command:Record<string,unknown>,operation:string,
   const appliedIds=totals.appliedPromotions.map(p=>p.id);
   return {receipt:receiptToRow(receipt),promotion_ids:appliedIds.filter(x=>x!==coupon?.id),
     coupon_id:coupon&&appliedIds.includes(coupon.id)?coupon.id:null,
-    points:customer?round2(customer.points-pointsCents/100+earned):null};
+    points:customer?round2(customer.points-pointsCents/100+earned):null,
+    approvalDigest,approvalScopes};
 }
 function makeRefund(s:Snapshot,command:Record<string,unknown>,operation:string,now:Date){
   valid(s.receipt,"Paragon jest niedostępny.");
@@ -131,6 +204,7 @@ function makeRefund(s:Snapshot,command:Record<string,unknown>,operation:string,n
     refund:refundToRow(refund),points:method==="points"&&customer?round2(customer.points+calc.total/100):null};
 }
 function projectResult(result:Saved){
+  if(result.status==="approval")throw new SaleConflict("Zgoda menedżera wygasła lub koszyk się zmienił. Potwierdź rabat ponownie.");
   if(result.status==="conflict")throw new SaleConflict("Stan się zmienił. Ponów tę samą operację.");
   if(result.status!=="ok"||!result.receipt)throw new SaleDenied("Brak dostępu do zapisu.");
   return {receipt:receiptFromRow(result.receipt),refund:result.refund?refundFromRow(result.refund):undefined};
@@ -150,8 +224,13 @@ export async function sale(token:string,command:Record<string,unknown>){
     if(previous)return projectResult(previous);
   }
   const snapshot=await read(token,customer as string|null,receipt as string|null);
+  const approvals=parseApprovals(command.approvals);
   const data=action==="refund"?makeRefund(snapshot,command,String(operation),new Date()):makeReceipt(snapshot,command,String(operation),new Date());
   if(action==="quote")return data;
+  if(action==="sale"&&"approvalScopes" in data&&data.approvalScopes&&data.approvalDigest){
+    const chosen=approvalsForScopes(data.approvalScopes,data.approvalDigest,approvals);
+    if(chosen.length>0)await consumeApprovals(token,chosen,data.approvalDigest);
+  }
   return projectResult(await rpc<Saved>("kasa_pin_sale_commit",{
     p_token:token,p_operation:operation,p_digest:digest,p_before:snapshot,p_data:data,p_customer:customer,p_receipt:receipt,
   }));
@@ -188,6 +267,17 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     const data = makeReceipt(snapshot, body, operation, new Date(), true);
     valid("receipt" in data && data.receipt && cents(data.receipt.total) && data.receipt.total > 0,
       "Płatność bankowa wymaga dodatniej kwoty.");
+    const existing = await checkoutRead(token, operation);
+    if (existing) {
+      if (existing.storeId !== snapshot.work.store || existing.amount !== Number(data.receipt.total))
+        throw new SaleConflict("Zlecenie płatności już istnieje z inną kwotą.");
+      return checkoutResult(existing);
+    }
+    const approvals = parseApprovals(body.approvals);
+    if ("approvalScopes" in data && data.approvalScopes && data.approvalDigest) {
+      const chosen = approvalsForScopes(data.approvalScopes, data.approvalDigest, approvals);
+      if (chosen.length > 0) await consumeApprovals(token, chosen, data.approvalDigest);
+    }
     const result = await rpc<string>("kasa_pin_checkout_reserve", {
       p_token: token, p_operation: operation,
       p_digest: createHash("sha256").update(JSON.stringify(body)).digest("hex"),

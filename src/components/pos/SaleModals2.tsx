@@ -5,7 +5,7 @@ import { Banknote, CheckCircle2, CreditCard, Landmark, Printer, ScanBarcode, Sma
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReceiptPreview } from "@/components/ReceiptView";
 import { Alert, Btn, Field, Input, Modal, Spinner, cx } from "@/components/ui";
-import { BANK_PIN_THRESHOLD, bankPay } from "@/lib/bank-integration";
+import { BANK_PIN_THRESHOLD } from "@/lib/bank-integration";
 import { pointsToGrosze } from "@/lib/money";
 import { fmtPln, fmtPlnPlain, fmtPoints, parsePln } from "@/lib/money";
 import type { Customer, PaymentMethod, Receipt, Store } from "@/lib/types";
@@ -19,11 +19,21 @@ export interface PaymentResult {
   change: number;
 }
 
+export interface BankPaymentInput {
+  method: "card" | "code";
+  cardNumber?: string;
+  barcode?: string;
+  code?: string;
+  pin: string;
+  pointsUsed: number;
+}
+
 export function PaymentModal({
   total,
   customer,
   pointsPercent,
   onConfirm,
+  onBankConfirm,
   onClose,
 }: {
   /** Kwota do zapłaty przed odjęciem punktów (grosze). */
@@ -31,6 +41,8 @@ export function PaymentModal({
   customer: Customer | null;
   pointsPercent: number;
   onConfirm: (result: PaymentResult) => Promise<void>;
+  /** Płatność kartą/kodem BankSawrk: rezerwacja i obciążenie po stronie serwera. */
+  onBankConfirm: (input: BankPaymentInput) => Promise<void>;
   onClose: () => void;
 }) {
   const [method, setMethod] = useState<PaymentMethod>("card");
@@ -154,19 +166,14 @@ export function PaymentModal({
     }
     setBusy(true);
     try {
-      const res = await bankPay({
+      await onBankConfirm({
         method: bankMethod,
-        amount: due,
         cardNumber: bankMethod === "card" && raw.length !== 13 ? raw : undefined,
         barcode: bankMethod === "card" && raw.length === 13 ? raw : undefined,
         code: bankMethod === "code" ? bankCode.replace(/\D/g, "") : undefined,
         pin: bankPin.replace(/\D/g, ""),
-        title: "Zakup w sklepie",
+        pointsUsed,
       });
-      setBankOpen(false);
-      setCardState("done");
-      await new Promise((r) => setTimeout(r, 450));
-      await finalize({ pointsUsed, method: "card", cashGiven: due, change: 0 });
     } catch (e) {
       setBankError(e instanceof Error ? e.message : "Bank odrzucił płatność.");
       setBusy(false);
