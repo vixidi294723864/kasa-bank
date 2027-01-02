@@ -6,7 +6,7 @@ import { Landmark, ReceiptText, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Badge, Card, Spinner } from "@/components/ui";
 import { fmtPln } from "@/lib/money";
-import { bankListTaxes, bankPayTax, type BankTaxBill } from "@/lib/bank-integration";
+import { bankCashSettlementInfo, bankListTaxes, bankPayTax, bankSettleCash, type BankCashSettlement, type BankTaxBill } from "@/lib/bank-integration";
 import type { PosCtx } from "../ctx";
 
 type Kind = "VAT" | "PIT" | "ZUS";
@@ -38,6 +38,8 @@ function prevMonthKey(key: string, back: number): string {
 export function PodatkiPanel({ pos }: { pos: PosCtx }) {
   const { backend, store, toast } = pos;
   const [receipts, setReceipts] = useState<{ total: number; createdAt: string; payment: string }[]>([]);
+  const [refunds, setRefunds] = useState<{ amount: number; createdAt: string; method: string }[]>([]);
+  const [cashInfo, setCashInfo] = useState<{ cashOnHand: number; settlements: BankCashSettlement[] }>({ cashOnHand: 0, settlements: [] });
   const [bills, setBills] = useState<BankTaxBill[]>([]);
   const [storeBalance, setStoreBalance] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -47,13 +49,17 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
 
   const load = useCallback(async () => {
     try {
-      const [rcp, tax] = await Promise.all([
+      const [rcp, refs, tax, cash] = await Promise.all([
         backend.listReceipts(store.id),
+        backend.listRefunds(store.id).catch(() => []),
         bankListTaxes().catch(() => ({ bills: [] as BankTaxBill[], storeBalance: 0 })),
+        bankCashSettlementInfo().catch(() => ({ cashOnHand: 0, settlements: [] as BankCashSettlement[] })),
       ]);
       setReceipts(rcp.map((r) => ({ total: r.total, createdAt: r.createdAt, payment: String(r.payment ?? "cash") })));
+      setRefunds(refs.map((r) => ({ amount: r.amount, createdAt: r.createdAt, method: String(r.method ?? "cash") })));
       setBills(tax.bills);
       setStoreBalance(tax.storeBalance);
+      setCashInfo(cash);
       setLoadError("");
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Nie udało się wczytać danych podatków.");
@@ -81,11 +87,14 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
     const map: Record<string, TaxRow[]> = {};
     for (const m of months) {
       const list = receipts.filter((r) => String(r.createdAt).slice(0, 7) === m);
+      const refundsList = refunds.filter((r) => String(r.createdAt).slice(0, 7) === m);
       const cashList = list.filter((r) => r.payment === "cash");
       const cardList = list.filter((r) => r.payment !== "cash");
-      const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0);
-      const cashGross = cashList.reduce((s, r) => s + (Number(r.total) || 0), 0);
-      const cardGross = cardList.reduce((s, r) => s + (Number(r.total) || 0), 0);
+      const cashRefunds = refundsList.filter((r) => r.method === "cash").reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      const cardRefunds = refundsList.filter((r) => r.method === "cardpay" || r.method === "bank").reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      const gross = list.reduce((s, r) => s + (Number(r.total) || 0), 0) - cashRefunds - cardRefunds;
+      const cashGross = Math.max(0, cashList.reduce((s, r) => s + (Number(r.total) || 0), 0) - cashRefunds);
+      const cardGross = Math.max(0, cardList.reduce((s, r) => s + (Number(r.total) || 0), 0) - cardRefunds);
       const vat = Math.round((gross * 23) / 123);
       const cashVat = Math.round((cashGross * 23) / 123);
       const cardVat = Math.round((cardGross * 23) / 123);
@@ -99,11 +108,34 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
       ];
       map[m] = base.map((b) => {
         const bill = bills.find((x) => x.kind === b.kind && x.period === m);
+        if (b.kind === "PIT" && !b.paidOverride && bill?.status === "paid") {
+          return { ...b, amount: bill.amount, period: m, paid: true, paidAt: bill.paidAt ?? null };
+        }
         return { ...b, period: m, paid: b.paidOverride ? true : bill?.status === "paid", paidAt: bill?.paidAt ?? null };
       });
     }
     return map;
-  }, [months, receipts, bills]);
+  }, [months, receipts, refunds, bills]);
+
+  async function settleCashNow() {
+    if (busyKey) return;
+    setBusyKey("cash");
+    setMsg(null);
+    try {
+      const res = await bankSettleCash(true);
+      const done = res.settled ?? [];
+      const text = done.length
+        ? done.map((s) => `Rozliczono gotówkę (${s.day}): brutto ${fmtPln(s.gross ?? s.amount)}, podatek ${fmtPln(s.tax ?? 0)}, netto ${fmtPln(s.net ?? s.amount - (s.tax ?? 0))}.`).join(" ")
+        : "Brak nierozliczonej gotówki do rozliczenia.";
+      setMsg({ tone: "success", text });
+      toast(text);
+      await load();
+    } catch (e) {
+      setMsg({ tone: "error", text: e instanceof Error ? e.message : "Nie udało się rozliczyć gotówki." });
+    } finally {
+      setBusyKey("");
+    }
+  }
 
   async function payOne(row: TaxRow) {
     if (busyKey) return;
@@ -204,6 +236,34 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
         ))}
       </div>
 
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-extrabold text-slate-900">Obecna ilość gotówki w kasie: {fmtPln(cashInfo.cashOnHand)}</div>
+            <div className="text-xs text-slate-500">
+              Nierozliczone wpływy gotówkowe minus zwroty gotówkowe. Podatek dochodowy 12% od netto jest pobierany automatycznie przy rozliczeniu i przekazywany na rachunek podatkowy.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void settleCashNow()}
+            disabled={Boolean(busyKey)}
+            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-sm shadow-emerald-600/20 transition hover:bg-emerald-700 disabled:pointer-events-none disabled:opacity-45"
+          >
+            <Wallet className="h-4 w-4" /> {busyKey === "cash" ? "Rozliczam…" : "Rozlicz teraz"}
+          </button>
+        </div>
+        {cashInfo.settlements.length > 0 ? (
+          <div className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600">
+            {cashInfo.settlements.slice(0, 5).map((s) => (
+              <div key={s.id}>
+                {s.day}{s.manual ? " (ręcznie)" : " (automat 23:59)"}: brutto {fmtPln(s.gross ?? s.amount)}, podatek {fmtPln(s.tax ?? 0)}, netto {fmtPln(s.net ?? 0)} · {s.status === "settled" ? "rozliczone" : "różnica"}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </Card>
+
       {months.map((m) => {
         const rows = rowsByMonth[m] ?? [];
         const unpaid = rows.filter((r) => !r.paid && r.amount > 0);
@@ -224,8 +284,8 @@ export function PodatkiPanel({ pos }: { pos: PosCtx }) {
               </button>
             </div>
             <ul className="divide-y divide-slate-100">
-              {rows.map((r) => (
-                <li key={r.kind} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              {rows.map((r, idx) => (
+                <li key={`${r.kind}-${r.paidOverride ? "cash" : idx}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
                     <div className="text-sm font-extrabold text-slate-900">
                       {KIND_LABEL[r.kind]} · {fmtPln(r.amount)}

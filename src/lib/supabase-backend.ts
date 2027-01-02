@@ -373,7 +373,7 @@ export const refundFromRow = (r: Row): Refund => ({
   customerName: r.customer_name,
   items: r.items ?? [],
   amount: Number(r.amount),
-  method: r.method === "points" ? "points" : "cash",
+  method: r.method === "points" ? "points" : r.method === "cardpay" ? "cardpay" : r.method === "bank" ? "bank" : "cash",
 });
 export const refundToRow = (r: Refund): Row => ({
   id: r.id,

@@ -14,6 +14,8 @@ import {
   unlinkLoyaltyCard,
   payByLoyalty,
   refundByLoyalty,
+  refundCardPay,
+  cardpayInfo,
   loyaltyLinkStatus,
   runAutomation,
   settleKasaCash,
@@ -123,7 +125,8 @@ async function checkout(id: string, body: Record<string, unknown>) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
       || typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0
       || (command !== "charge" && command !== "status" && command !== "cancel")
-      || (command === "charge" && body.method !== "card" && body.method !== "code")) {
+      || (command === "charge" && body.method !== "card" && body.method !== "code" && body.method !== "cardpay")
+      || (command === "charge" && body.method === "cardpay" && (typeof body.loyaltyCardNumber !== "string" || !/^\d{1,40}$/.test(body.loyaltyCardNumber)))) {
     return NextResponse.json({ ok: false, error: "Nieprawidłowe zlecenie płatności." }, { status: 400 });
   }
   try {
@@ -144,6 +147,7 @@ async function checkout(id: string, body: Record<string, unknown>) {
     if (command === "status") return respond({ status: "pending", amount });
 
     let status: CheckoutOrder["status"] = "cancelled";
+    let originalAccountId: string | undefined;
     if (command === "charge") {
       if (!(await loginAllowed("payment"))) throw new PaymentLimit();
       ensureBankExtras(state);
@@ -151,24 +155,43 @@ async function checkout(id: string, body: Record<string, unknown>) {
       runAutomation(state);
       const draft = structuredClone(state);
       try {
-        pay(draft, {
-          method: body.method,
-          cardNumber: body.cardNumber,
-          barcode: body.barcode,
-          code: body.code,
-          pin: body.pin,
-          title: "Zakup w sklepie " + id,
-          channel: body.channel,
-          receiptId: body.receiptId ?? id,
-        }, amount, bankNow(draft), id);
+        if (body.method === "cardpay") {
+          const loyaltyCardNumber = String(body.loyaltyCardNumber);
+          const link = draft.loyaltyLinks.find((l) => l.loyaltyCardNumber === loyaltyCardNumber);
+          payByLoyalty(draft, {
+            loyaltyCardNumber,
+            amount,
+            title: "Zakup CardPay " + id,
+            receiptId: typeof body.receiptId === "string" ? body.receiptId : id,
+          }, bankNow(draft));
+          originalAccountId = link?.bankAccountId;
+          if (!originalAccountId) throw new Error("Brak oryginalnego rachunku.");
+        } else {
+          pay(draft, {
+            method: body.method,
+            cardNumber: body.cardNumber,
+            barcode: body.barcode,
+            code: body.code,
+            pin: body.pin,
+            title: "Zakup w sklepie " + id,
+            channel: body.channel,
+            receiptId: body.receiptId ?? id,
+          }, amount, bankNow(draft), id);
+        }
         Object.assign(state, draft);
         status = "paid";
       } catch {
         status = "declined";
       }
     }
-    // The journal contains the merchant, reserved amount and terminal outcome only.
-    const result = { storeId, amount, status };
+    // The journal contains the merchant, reserved amount, terminal outcome and CardPay source account.
+    const result: CheckoutOrder = {
+      storeId, amount, status,
+      method: body.method === "code" ? "code" : body.method === "cardpay" ? "cardpay" : "card",
+      receiptId: typeof body.receiptId === "string" ? body.receiptId : id,
+      ...(originalAccountId ? { originalAccountId } : {}),
+      ...(body.method === "cardpay" ? { loyaltyCardNumber: String(body.loyaltyCardNumber) } : {}),
+    };
     (state.checkoutOrders ??= {})[id] = result;
     // The first committed outcome wins, including cancellation racing a charge.
     await saveBankState(state, snapshot.updated_at);
@@ -181,7 +204,7 @@ async function checkout(id: string, body: Record<string, unknown>) {
   }
 }
 
-async function cashSettlement() {
+async function cashSettlement(manual = false) {
   try {
     const storeId = process.env.BANK_STORE_ID;
     if (!storeId) throw new Forbidden();
@@ -195,30 +218,55 @@ async function cashSettlement() {
     runAutomation(state);
     const now = bankNow(state);
     const cash = await loadKasaCash();
-    const ins = new Map<string, number>();
-    const outs = new Map<string, number>();
+    const existing = (state.cashSettlements ?? []).filter((s) => s.storeId === storeId);
+    const settledReceipts = new Set(existing.flatMap((s) => s.receiptIds ?? []));
+    const settledRefunds = new Set(existing.flatMap((s) => s.refundIds ?? []));
+    // Legacy day-level settlements (without source ids) close that whole day and are never recalculated.
+    const legacyDays = new Set(existing.filter((s) => !s.receiptIds && !s.refundIds).map((s) => s.day));
+    const groups = new Map<string, { cashIn: number; refunds: number; receiptIds: string[]; refundIds: string[] }>();
+    const group = (day: string) => {
+      let g = groups.get(day);
+      if (!g) { g = { cashIn: 0, refunds: 0, receiptIds: [], refundIds: [] }; groups.set(day, g); }
+      return g;
+    };
+    const cutoff = (day: string) => warsawEndOfDay(day).getTime() <= now.getTime();
     for (const r of cash.receipts) {
-      if (r.payment !== "cash" || r.storeId !== storeId) continue;
+      if (r.payment !== "cash" || r.storeId !== storeId || settledReceipts.has(r.id)) continue;
+      if (Date.parse(r.createdAt) > now.getTime()) continue;
       const day = warsawDay(new Date(r.createdAt));
-      ins.set(day, (ins.get(day) ?? 0) + r.total);
+      if (legacyDays.has(day)) continue;
+      const g = group(day);
+      g.cashIn += r.total;
+      g.receiptIds.push(r.id);
     }
     for (const r of cash.refunds) {
-      if (r.method !== "cash" || r.storeId !== storeId) continue;
+      if (r.method !== "cash" || r.storeId !== storeId || settledRefunds.has(r.id)) continue;
+      if (Date.parse(r.createdAt) > now.getTime()) continue;
       const day = warsawDay(new Date(r.createdAt));
-      outs.set(day, (outs.get(day) ?? 0) + r.amount);
+      if (legacyDays.has(day)) continue;
+      const g = group(day);
+      g.refunds += r.amount;
+      g.refundIds.push(r.id);
     }
-    const days = [...new Set([...ins.keys(), ...outs.keys()])]
-      .filter((d) => warsawEndOfDay(d).getTime() <= now.getTime())
-      .sort();
+    const days = [...groups.keys()].filter((d) => manual || cutoff(d)).sort();
     let created = 0;
+    const createdIds: string[] = [];
     for (const day of days) {
+      const g = groups.get(day)!;
       const before = state.cashSettlements?.length ?? 0;
-      settleKasaCash(state, { storeId, day, cashIn: ins.get(day) ?? 0, refunds: outs.get(day) ?? 0 }, now);
-      if ((state.cashSettlements?.length ?? 0) > before) created += 1;
+      const rec = settleKasaCash(state, {
+        storeId, day, cashIn: g.cashIn, refunds: g.refunds,
+        receiptIds: g.receiptIds, refundIds: g.refundIds, manual,
+      }, now);
+      if ((state.cashSettlements?.length ?? 0) > before) { created += 1; createdIds.push(rec.id); }
     }
     if (created > 0) await saveBankState(state, snapshot.updated_at);
+    const settlements = (state.cashSettlements ?? []).filter((s) => s.storeId === storeId).slice(0, 60);
+    const settledDays = new Set(days);
+    let remaining = 0;
+    for (const [day, g] of groups) if (!settledDays.has(day)) remaining += g.cashIn - g.refunds;
     return NextResponse.json(
-      { ok: true, created, settlements: (state.cashSettlements ?? []).filter((s) => s.storeId === storeId).slice(0, 60) },
+      { ok: true, created, settled: settlements.filter((s) => createdIds.includes(s.id)), settlements, cashOnHand: Math.max(0, remaining) },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
@@ -289,11 +337,42 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ action: str
     return NextResponse.json({ ok: true, service: "banksawrk", time: new Date().toISOString() });
   }
   if (!keyOk(req)) return noKey();
-  if (action === "cash-settlement") {
+  if (action === "cardpay-info") {
     const snapshot = await loadBankState();
-    const list = snapshot?.data.cashSettlements ?? [];
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    return NextResponse.json({ ok: true, ...cardpayInfo(state, { receiptId: String(req.nextUrl.searchParams.get("receiptId") ?? "") }) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (action === "cash-settlement") {
     const storeId = process.env.BANK_STORE_ID;
-    return NextResponse.json({ ok: true, settlements: list.filter((s) => s.storeId === storeId) }, { headers: { "Cache-Control": "no-store" } });
+    if (!storeId) return NextResponse.json({ ok: false, error: "Brak sklepu." }, { status: 403 });
+    const snapshot = await loadBankState();
+    if (!snapshot) return NextResponse.json({ ok: false, error: "Bank nie ma jeszcze danych." }, { status: 503 });
+    const state = snapshot.data;
+    ensureBankExtras(state);
+    const now = bankNow(state);
+    const list = (state.cashSettlements ?? []).filter((s) => s.storeId === storeId);
+    const settledReceipts = new Set(list.flatMap((s) => s.receiptIds ?? []));
+    const settledRefunds = new Set(list.flatMap((s) => s.refundIds ?? []));
+    const legacyDays = new Set(list.filter((s) => !s.receiptIds && !s.refundIds).map((s) => s.day));
+    let cashOnHand = 0;
+    try {
+      const cash = await loadKasaCash();
+      for (const r of cash.receipts) {
+        if (r.payment !== "cash" || r.storeId !== storeId || settledReceipts.has(r.id)) continue;
+        const day = warsawDay(new Date(r.createdAt));
+        if (!legacyDays.has(day) && Date.parse(r.createdAt) <= now.getTime()) cashOnHand += r.total;
+      }
+      for (const r of cash.refunds) {
+        if (r.method !== "cash" || r.storeId !== storeId || settledRefunds.has(r.id)) continue;
+        const day = warsawDay(new Date(r.createdAt));
+        if (!legacyDays.has(day) && Date.parse(r.createdAt) <= now.getTime()) cashOnHand -= r.amount;
+      }
+    } catch {
+      cashOnHand = 0;
+    }
+    return NextResponse.json({ ok: true, settlements: list.slice(0, 60), cashOnHand: Math.max(0, cashOnHand) }, { headers: { "Cache-Control": "no-store" } });
   }
   if (action === "payouts") {
     return withState((s) => ({ orders: s.payoutOrders ?? [] }));
@@ -333,7 +412,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
     return NextResponse.json({ ok: false, error: "Brak identyfikatora operacji." }, { status: 400 });
   if (action === "checkout") return checkout(operation.id.toLowerCase(), body);
   if (action === "payout-batch") return payoutBatch(operation.id.toLowerCase(), body);
-  if (action === "cash-settlement") return cashSettlement();
+  if (action === "cash-settlement") return cashSettlement(body.manual === true);
   if (action === "pay") {
     const amount = Math.round(Number(body.amount));
     return withState((s, now) => pay(s, body, amount, now), operation);
@@ -421,6 +500,19 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   if (action === "loyalty-unlink") {
     const op = { id: req.headers.get("idempotency-key") ?? "", action, body };
     return withState((s, now) => ({ message: unlinkLoyaltyCard(s, { storeId: String(body.storeId ?? ""), loyaltyCardNumber: String(body.loyaltyCardNumber ?? ""), managerId: body.managerId as string }, now) }), op);
+  }
+
+  if (action === "cardpay-refund") {
+    return withState((s, now) => {
+      const receiptId = String(body.receiptId ?? "");
+      const amount = Math.round(Number(body.amount));
+      const storeId = process.env.BANK_STORE_ID;
+      if (!storeId) throw new Forbidden();
+      const order = Object.values(s.checkoutOrders ?? {}).find((o) => o.receiptId === receiptId && o.storeId === storeId);
+      if (!order) throw new Forbidden();
+      const r = refundCardPay(s, { receiptId, amount, title: typeof body.title === "string" ? body.title : undefined }, now);
+      return { ...r };
+    }, operation);
   }
 
   if (action === "loyalty-charge") {

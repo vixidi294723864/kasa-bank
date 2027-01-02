@@ -24,6 +24,7 @@ const db = {
   cashConflict: false,
   reserveConflict: false,
   failFinish: false,
+  cardpayCustomer: false,
 };
 
 const work = { store: "store1", staff: "seller1", name: "Kasjer", role: "seller" };
@@ -47,7 +48,10 @@ const snapshot = () => ({
       usage_limit: null, usage_count: 0, auto_day: null,
     },
   ],
-  customer: null,
+  customer: db.cardpayCustomer ? {
+    id: "c1", store_id: "store1", first_name: "Jan", last_name: "Kowalski",
+    number: "1234", points: 0, created_at: "2026-01-01T00:00:00.000Z",
+  } : null,
   coupons: [],
   receipt: null,
 });
@@ -177,7 +181,9 @@ beforeEach(() => {
   db.cashConflict = false;
   db.reserveConflict = false;
   db.failFinish = false;
+  db.cardpayCustomer = false;
 });
+process.env.KASA_PIN_SECRET = "test-secret-1234567890";
 
 describe("sprzedaż w serwerze /api/kasa-sale", () => {
   it("gotówka: zwykły koszyk sprzedaje się bez zgody i zapisuje paragon raz", async () => {
@@ -292,6 +298,41 @@ describe("płatność BankSawrk przez rezerwację i idempotentny checkout", () =
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const headers = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     expect(headers["idempotency-key"]).toBe(operation);
+  });
+
+  it("CardPay: powiązanie klienta z rezerwacji, podpisana więź i obciążenie metodą cardpay", async () => {
+    db.cardpayCustomer = true;
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.command === "charge") {
+        expect(body.method).toBe("cardpay");
+        expect(body.loyaltyCardNumber).toBe("1234");
+        return bankReply("paid");
+      }
+      if (body.loyaltyCardNumber === "1234" && !body.command) {
+        return new Response(JSON.stringify({ ok: true, linked: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: false, error: "brak" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    });
+    const operation = op();
+    const reserve = {
+      action: "checkout-reserve", operation, lines: [{ productId: "p1", qty: 1 }], customerId: "c1",
+      applied: [], promoOff: [], couponId: null, pointsCents: 0, expectedTotal: 450, approvals: [],
+      bankMethod: "cardpay", loyaltyCardNumber: "1234",
+    };
+    const reserved = await bankCheckout("token", reserve);
+    expect(reserved.checkout!.status).toBe("pending");
+    expect(reserved.checkout!.binding).toMatch(/^[a-f0-9]{64}$/);
+    // Zła więź (zmiana klienta/karty między rezerwacją a obciążeniem) jest odrzucana bez płatności.
+    await expect(bankCheckout("token", {
+      action: "checkout-charge", operation, method: "cardpay", loyaltyCardNumber: "1234", binding: "0".repeat(64),
+    })).rejects.toThrow(/CardPay/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const charged = await bankCheckout("token", {
+      action: "checkout-charge", operation, method: "cardpay", loyaltyCardNumber: "1234", binding: reserved.checkout!.binding,
+    });
+    expect(charged.checkout?.status).toBe("paid");
+    expect(db.receipts).toHaveLength(1);
   });
 
   it("zgoda rabatu jest zużywana przy rezerwacji i nie jest pobierana ponownie przy ponowieniu", async () => {

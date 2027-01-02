@@ -820,13 +820,16 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
     const pointsGrosze = Math.round(input.pointsUsed * 100);
     const total = Math.max(0, totals.total - pointsGrosze);
     const command = saleCartCommand();
-    const reserveBody = { ...command, expectedTotal: total, approvals: chosen };
+    const reserveBody = {
+      ...command, expectedTotal: total, approvals: chosen,
+      ...(input.method === "cardpay" ? { bankMethod: "cardpay", loyaltyCardNumber: input.loyaltyCardNumber } : {}),
+    };
     const operation = operationFor("bank:" + JSON.stringify({ ...reserveBody, approvals: chosen.map((a) => a.id) }));
     const promoIds = totals.appliedPromotions.map((p) => p.id);
     const coupon = appliedCouponRef.current;
     const checkoutStatus = async (op: string) => {
       try {
-        const res = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
+        const res = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null; binding?: string } | null }>({
           action: "checkout-status",
           operation: op,
         });
@@ -867,7 +870,7 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       throw e instanceof Error ? e : new Error("Nie udało się pobrać płatności z banku.");
     };
     try {
-      const reserved = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
+      const reserved = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null; binding?: string } | null }>({
         action: "checkout-reserve",
         operation,
         ...reserveBody,
@@ -876,9 +879,11 @@ export function SaleTab({ pos }: { pos: PosCtx }) {
       if (!state) throw new Error("Bank nie utworzył rezerwacji płatności.");
       if (state.status === "pending") {
         const chargeBody =
-          input.method === "code"
-            ? { method: "code", code: input.code, pin: input.pin }
-            : { method: "card", cardNumber: input.cardNumber, barcode: input.barcode, pin: input.pin };
+          input.method === "cardpay"
+            ? { method: "cardpay", loyaltyCardNumber: input.loyaltyCardNumber, binding: state.binding }
+            : input.method === "code"
+              ? { method: "code", code: input.code, pin: input.pin }
+              : { method: "card", cardNumber: input.cardNumber, barcode: input.barcode, pin: input.pin };
         const charged = await postKasaSale<{ checkout: { status: string; receipt?: Receipt | null } | null }>({
           action: "checkout-charge",
           operation,

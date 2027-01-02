@@ -1,6 +1,6 @@
 import "server-only";
 import { kasaBankEndpoint } from "./kasa-bank-server";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { kasaDb, rpc, KasaStorageError } from "./kasa-pin-server";
 import { workFromSnapshot, type WorkSnapshot } from "./kasa-work-server";
 import {
@@ -178,7 +178,7 @@ function makeRefund(s:Snapshot,command:Record<string,unknown>,operation:string,n
   valid(s.receipt,"Paragon jest niedostępny.");
   const receipt=receiptFromRow(s.receipt);
   const method=command.method;
-  valid(method==="cash"||method==="points","Wybierz sposób zwrotu.");
+  valid(method==="cash"||method==="points"||method==="cardpay","Wybierz sposób zwrotu.");
   const customer=s.customer?customerFromRow(s.customer):null;
   if(method==="points")valid(customer,"Paragon nie ma klienta, któremu można zwrócić punkty.");
   const picks=command.picks;
@@ -247,10 +247,72 @@ type Checkout = {
 const checkoutRead = (token: string, operation: string | null) =>
   rpc<Checkout | null>("kasa_pin_checkout_read", { p_token: token, p_operation: operation });
 
-function checkoutResult(entry: Checkout | null) {
+type CheckoutView = {
+  operation: string;
+  status: Checkout["status"];
+  amount: number;
+  receipt: Receipt | null;
+  binding?: string;
+};
+
+function checkoutResult(entry: Checkout | null): { checkout: CheckoutView | null } {
   if (!entry) return { checkout: null };
   const { operation, status, amount, receipt } = entry;
   return { checkout: { operation, status, amount, receipt: receipt ? receiptFromRow(receipt) : null } };
+}
+
+const cardpayBinding = (operation: string, loyaltyCardNumber: string) => {
+  const secret = process.env.KASA_PIN_SECRET ?? process.env.BANK_API_KEY ?? "";
+  valid(secret.length >= 16, "CardPay nie jest skonfigurowany.");
+  return createHmac("sha256", secret).update(operation + ":" + loyaltyCardNumber).digest("hex");
+};
+
+async function bankLoyaltyLinked(loyaltyCardNumber: string) {
+  const { url, key } = kasaBankEndpoint("loyalty-status");
+  try {
+    const response = await fetch(url, {
+      method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
+      headers: { "Content-Type": "application/json", "x-bank-key": key, "idempotency-key": randomUUID() },
+      body: JSON.stringify({ loyaltyCardNumber, storeId: process.env.KASA_BANK_STORE_ID }),
+    });
+    if (!response.ok) return false;
+    const data = await response.json();
+    return data?.ok === true && data?.linked === true;
+  } catch {
+    return false;
+  }
+}
+
+async function bankCardpayInfo(receiptId: string) {
+  const { url, key } = kasaBankEndpoint("cardpay-info");
+  url.searchParams.set("receiptId", receiptId);
+  try {
+    const response = await fetch(url, {
+      method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
+      headers: { "x-bank-key": key },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.ok === true ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function bankCardpayRefund(operation: string, receiptId: string, amount: number) {
+  const { url, key } = kasaBankEndpoint("cardpay-refund");
+  try {
+    const response = await fetch(url, {
+      method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json", "x-bank-key": key, "idempotency-key": operation },
+      body: JSON.stringify({ receiptId, amount, title: "Zwrot CardPay w sklepie" }),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.ok === true && data?.amount === amount ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function bankCheckout(token: string, body: Record<string, unknown>) {
@@ -264,6 +326,16 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     valid(customer === null || id(customer), "Nieprawidłowy klient.");
     const snapshot = await read(token, customer);
     if (snapshot.work.store !== process.env.KASA_BANK_STORE_ID) throw new SaleDenied("Ten sklep nie jest połączony z BankSawrk.");
+    const cardpay = body.bankMethod === "cardpay";
+    let loyaltyCardNumber: string | null = null;
+    if (cardpay) {
+      valid(typeof body.loyaltyCardNumber === "string" && /^\d{1,40}$/.test(body.loyaltyCardNumber), "Wybierz klienta z potwierdzonym CardPay.");
+      valid(snapshot.customer, "CardPay wymaga wybranego klienta.");
+      const selected = customerFromRow(snapshot.customer);
+      valid(selected.number === body.loyaltyCardNumber, "Karta klienta nie zgadza się z wyborem.");
+      valid(await bankLoyaltyLinked(body.loyaltyCardNumber), "Klient nie ma potwierdzonego powiązania CardPay.");
+      loyaltyCardNumber = body.loyaltyCardNumber;
+    }
     const data = makeReceipt(snapshot, body, operation, new Date(), true);
     valid("receipt" in data && data.receipt && cents(data.receipt.total) && data.receipt.total > 0,
       "Płatność bankowa wymaga dodatniej kwoty.");
@@ -271,7 +343,9 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     if (existing) {
       if (existing.storeId !== snapshot.work.store || existing.amount !== Number(data.receipt.total))
         throw new SaleConflict("Zlecenie płatności już istnieje z inną kwotą.");
-      return checkoutResult(existing);
+      const out = checkoutResult(existing);
+      if (loyaltyCardNumber && out.checkout) out.checkout.binding = cardpayBinding(String(operation), loyaltyCardNumber);
+      return out;
     }
     const approvals = parseApprovals(body.approvals);
     if ("approvalScopes" in data && data.approvalScopes && data.approvalDigest) {
@@ -285,7 +359,9 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     });
     if (result === "denied") throw new SaleDenied("Brak dostępu do rezerwacji.");
     if (result !== "ok") throw new SaleConflict("Koszyk się zmienił albo sklep ma oczekującą płatność. Sprawdź stan płatności.");
-    return checkoutResult(await checkoutRead(token, operation));
+    const out = checkoutResult(await checkoutRead(token, operation));
+    if (loyaltyCardNumber && out.checkout) out.checkout.binding = cardpayBinding(String(operation), loyaltyCardNumber);
+    return out;
   }
 
   const entry = await checkoutRead(token, operation);
@@ -302,11 +378,18 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     if (!(await rpc<boolean>("kasa_pin_checkout_actor", {p_token: token, p_operation: operation})))
       throw new SaleDenied("Tylko kasjer tej sprzedaży może zlecić płatność.");
     const {method, cardNumber, barcode, code, pin} = body;
-    valid((method === "card" && ((typeof cardNumber === "string" && /^\d{16}$/.test(cardNumber))
-      || (typeof barcode === "string" && /^\d{13}$/.test(barcode)))) ||
-      (method === "code" && typeof code === "string" && /^\d{6}$/.test(code)), "Podaj prawidłową kartę lub kod banku.");
-    valid(typeof pin === "string" && (method === "code" || entry.amount >= 5000 ? /^\d{4}$/.test(pin) : /^\d{0,4}$/.test(pin)), "Podaj PIN klienta z banku.");
-    credentials = method === "code" ? { method, code, pin } : { method, cardNumber, barcode, pin };
+    if (method === "cardpay") {
+      valid(typeof body.loyaltyCardNumber === "string" && /^\d{1,40}$/.test(body.loyaltyCardNumber) &&
+        typeof body.binding === "string" && body.binding === cardpayBinding(operation, body.loyaltyCardNumber),
+        "Nieprawidłowe powiązanie CardPay. Wróć do wyboru klienta.");
+      credentials = { method, loyaltyCardNumber: body.loyaltyCardNumber };
+    } else {
+      valid((method === "card" && ((typeof cardNumber === "string" && /^\d{16}$/.test(cardNumber))
+        || (typeof barcode === "string" && /^\d{13}$/.test(barcode)))) ||
+        (method === "code" && typeof code === "string" && /^\d{6}$/.test(code)), "Podaj prawidłową kartę lub kod banku.");
+      valid(typeof pin === "string" && (method === "code" || entry.amount >= 5000 ? /^\d{4}$/.test(pin) : /^\d{0,4}$/.test(pin)), "Podaj PIN klienta z banku.");
+      credentials = method === "code" ? { method, code, pin } : { method, cardNumber, barcode, pin };
+    }
   }
   const { url, key } = kasaBankEndpoint("checkout");
   let outcome: Checkout["status"];
@@ -335,4 +418,46 @@ export async function bankCheckout(token: string, body: Record<string, unknown>)
     if (!(error instanceof KasaStorageError)) throw error;
     return checkoutResult(entry);
   }
+}
+
+
+export async function cardpayReceiptInfo(token: string, receiptId: unknown) {
+  valid(id(receiptId), "Brak identyfikatora paragonu.");
+  const snapshot = await read(token, null, receiptId);
+  valid(snapshot.receipt, "Paragon jest niedostępny.");
+  const receipt = receiptFromRow(snapshot.receipt);
+  if (receipt.payment !== "card") return { cardpay: false };
+  const info = await bankCardpayInfo(receipt.id);
+  if (!info?.cardpay) return { cardpay: false };
+  return {
+    cardpay: true,
+    paid: Number(info.amount ?? 0),
+    refunded: Number(info.refunded ?? 0),
+    remaining: Math.max(0, receipt.total - receipt.refundedTotal),
+  };
+}
+
+export async function cardpayRefund(token: string, command: Record<string, unknown>) {
+  const operation = command.operation;
+  valid(operationId(operation), "Brak identyfikatora operacji.");
+  const receiptId = command.receiptId;
+  valid(id(receiptId), "Nieprawidłowe powiązanie.");
+  const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
+  const previous = await rpc<Saved | null>("kasa_pin_sale_result", { p_token: token, p_operation: operation, p_digest: digest });
+  if (previous) return projectResult(previous);
+  const snapshot = await read(token, null, receiptId);
+  valid(snapshot.receipt, "Paragon jest niedostępny.");
+  const receipt = receiptFromRow(snapshot.receipt);
+  valid(receipt.payment === "card", "Zwrot CardPay dotyczy tylko paragonu opłaconego CardPay.");
+  const info = await bankCardpayInfo(receipt.id);
+  valid(info?.cardpay === true, "Ten paragon nie został opłacony potwierdzonym CardPay.");
+  const data = makeRefund(snapshot, { ...command, method: "cardpay" }, String(operation), new Date());
+  const amount = Number((data.refund as DbRow).amount);
+  valid(cents(amount) && amount > 0, "Nieprawidłowa kwota zwrotu.");
+  const paid = await bankCardpayRefund(String(operation), receipt.id, amount);
+  if (!paid) throw new Error("Bank nie potwierdził zwrotu CardPay. Paragon nie został zmieniony.");
+  return projectResult(await rpc<Saved>("kasa_pin_sale_commit", {
+    p_token: token, p_operation: operation, p_digest: digest, p_before: snapshot, p_data: data,
+    p_customer: null, p_receipt: receiptId,
+  }));
 }

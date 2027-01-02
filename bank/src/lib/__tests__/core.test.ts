@@ -150,4 +150,53 @@ describe("rdzeń finansowy aktualizacji", () => {
     expect(negative.status).toBe("discrepancy");
     expect(store.balance).toBe(7220);
   });
+
+  it("rozliczenie ręczne wielokrotne, źródła bez duplikatów i podatek na rachunek podatkowy", () => {
+    const now = new Date("2027-01-01T10:00:00Z");
+    const s = seeded(now);
+    ensureBankExtras(s, now);
+    const store = s.accounts.find((a) => a.ownerType === "store")!;
+    store.balance = 0;
+    const tax = s.accounts.find((a) => a.ownerType === "tax")!;
+    const taxBefore = tax.balance;
+    const first = settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-01", cashIn: 10000, refunds: 0,
+      receiptIds: ["rcp_1"], manual: true,
+    }, now);
+    expect(first.status).toBe("settled");
+    expect(first.gross).toBe(10000);
+    expect(first.tax).toBe(976);
+    expect(first.net).toBe(9024);
+    expect(store.balance).toBe(9024);
+    expect(tax.balance).toBe(taxBefore + 976);
+    const second = settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-01", cashIn: 5000, refunds: 1000,
+      receiptIds: ["rcp_2"], refundIds: ["ref_1"], manual: true,
+    }, now);
+    expect(second.id).not.toBe(first.id);
+    expect(second.gross).toBe(4000);
+    expect(store.balance).toBe(9024 + (4000 - Math.round((4000 - Math.round((4000 * 23) / 123)) * 0.12)));
+    const again = settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-01", cashIn: 10000, refunds: 0,
+      receiptIds: ["rcp_1"], manual: true,
+    }, now);
+    expect(again.id).toBe(first.id);
+    expect(store.balance).toBe(9024 + (4000 - Math.round((4000 - Math.round((4000 * 23) / 123)) * 0.12)));
+    expect(() => settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-01", cashIn: 10000, refunds: 0,
+      receiptIds: ["rcp_1", "rcp_3"], manual: true,
+    }, now)).toThrow(/już rozliczona/);
+    // Automat po 23:59 działa tylko po końcu dnia bankowego.
+    const late = new Date("2027-01-01T23:00:00Z");
+    expect(() => settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-02", cashIn: 1000, refunds: 0,
+      receiptIds: ["rcp_auto"], manual: false,
+    }, late)).toThrow(/23:59/);
+    const auto = settleKasaCash(s, {
+      storeId: "store_demo", day: "2027-01-01", cashIn: 1000, refunds: 0,
+      receiptIds: ["rcp_auto"], manual: false,
+    }, late);
+    expect(auto.status).toBe("settled");
+    expect(auto.txId).toBeTruthy();
+  });
 });

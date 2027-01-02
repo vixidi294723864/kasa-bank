@@ -317,7 +317,7 @@ export interface Refund {
   customerName: string | null;
   items: RefundItem[];
   amount: number;
-  method: "points" | "cash" | "bank";
+  method: "points" | "cash" | "bank" | "cardpay";
 }
 
 export interface VatSummaryRow {

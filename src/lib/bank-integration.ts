@@ -188,9 +188,30 @@ export async function bankCompanyBalance(): Promise<{ balance: number; currency:
   return { balance: r.balance, currency: r.currency ?? "PLN", asOf: r.asOf };
 }
 
-export async function bankSettleCash(): Promise<{ ok: boolean; created?: number; message?: string }> {
-  const r = await callBank<{ created?: number; message?: string }>("cash-settlement", {});
-  return { ok: true, created: r.created, message: r.message };
+export interface BankCashSettlement {
+  id: string;
+  day: string;
+  cashIn: number;
+  refunds: number;
+  amount: number;
+  gross?: number;
+  vat?: number;
+  tax?: number;
+  net?: number;
+  manual?: boolean;
+  status: "settled" | "discrepancy";
+  note: string;
+  createdAt: string;
+}
+
+export async function bankCashSettlementInfo(): Promise<{ cashOnHand: number; settlements: BankCashSettlement[] }> {
+  const r = await callBank<{ cashOnHand?: number; settlements?: BankCashSettlement[] }>("cash-settlement");
+  return { cashOnHand: r.cashOnHand ?? 0, settlements: r.settlements ?? [] };
+}
+
+export async function bankSettleCash(manual = false): Promise<{ ok: boolean; created?: number; settled?: BankCashSettlement[]; message?: string }> {
+  const r = await callBank<{ created?: number; settled?: BankCashSettlement[]; message?: string }>("cash-settlement", manual ? { manual: true } : {});
+  return { ok: true, created: r.created, settled: r.settled ?? [], message: r.message };
 }
 
 export async function bankLoyaltyStatus(input: { loyaltyCardNumber: string }): Promise<{ linked: boolean; accountId?: string; clientId?: string }> {

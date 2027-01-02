@@ -13,16 +13,17 @@ import {
   Search,
   UserRound,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CameraModal } from "@/components/CameraModal";
 import { Alert, Badge, Btn, Card, EmptyState, Input, cx } from "@/components/ui";
+import { postKasaSale } from "@/lib/kasa-sale-client";
 import { canRefundReceipt, computeReceiptRefund, refundableQty, roundQty } from "@/lib/cart";
 import { newId } from "@/lib/ids";
 import { fmtDateTime, fmtPln, fmtPoints, fmtQty, round2 } from "@/lib/money";
 import type { Customer, Receipt, Refund, RefundItem } from "@/lib/types";
 import type { PosCtx } from "../ctx";
 
-type Method = "points" | "cash" | "bank";
+type Method = "points" | "cash" | "bank" | "cardpay";
 
 interface DoneInfo {
   amount: number;
@@ -41,6 +42,8 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pick, setPick] = useState<Record<number, number>>({});
   const [method, setMethod] = useState<Method>("points");
+  const [cardpayEligible, setCardpayEligible] = useState(false);
+  const refundOperationRef = useRef<{ key: string; operation: string } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<DoneInfo | null>(null);
@@ -59,10 +62,20 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
   function selectReceipt(r: Receipt) {
     setSelectedId(r.id);
     setPick({});
+    setCardpayEligible(false);
+    refundOperationRef.current = null;
     if (r.payment === "bank") setMethod("bank");
     else setMethod(r.customerId ? "points" : "cash");
     setError("");
     setDone(null);
+    if (r.payment === "card") {
+      void postKasaSale<{ cardpay: boolean }>({ action: "cardpay-info", receiptId: r.id })
+        .then((info) => {
+          setCardpayEligible(Boolean(info.cardpay));
+          if (info.cardpay) setMethod("cardpay");
+        })
+        .catch(() => setCardpayEligible(false));
+    }
   }
 
   function findByNumber(e: React.FormEvent) {
@@ -147,6 +160,35 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
       setError("Zwrot w punktach jest możliwy tylko dla paragonu z kartą klienta.");
       return;
     }
+    if (method === "cardpay") {
+      setBusy(true);
+      setError("");
+      try {
+        const picks: Record<string, number> = {};
+        selected.forEach((s) => { picks[String(s.index)] = s.qty; });
+        const key = JSON.stringify({ receiptId: receipt.id, picks, method });
+        const operation = refundOperationRef.current?.key === key ? refundOperationRef.current.operation : crypto.randomUUID();
+        refundOperationRef.current = { key, operation };
+        const result = await postKasaSale<{ receipt: Receipt; refund: Refund }>({
+          action: "cardpay-refund", operation, receiptId: receipt.id, picks,
+        });
+        refundOperationRef.current = null;
+        setRefunds((l) => [result.refund, ...l]);
+        setReceipts((l) => l.map((r) => (r.id === result.receipt.id ? result.receipt : r)));
+        setDone({ amount: result.refund.amount, method, receiptNumber: receipt.number, points: 0 });
+        setSelectedId(null);
+        setPick({});
+        setCardpayEligible(false);
+        setNumberInput("");
+        setCardInput("");
+        toast(`Zwrot ${fmtPln(result.refund.amount)} zapisany.`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Nie udało się zapisać zwrotu CardPay.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -224,7 +266,7 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                 Zwrócono {fmtPln(done.amount)} z paragonu nr {done.receiptNumber}
               </div>
               <div className="text-sm text-emerald-800">
-                {done.method === "points" ? `Na kartę klienta wróciło ${fmtPoints(done.points)}.` : "Wypłacono gotówkę z kasy."}
+                {done.method === "points" ? `Na kartę klienta wróciło ${fmtPoints(done.points)}.` : done.method === "cardpay" ? "Zwrot CardPay wysłany na pierwotny rachunek." : "Wypłacono gotówkę z kasy."}
               </div>
             </div>
           </div>
@@ -486,6 +528,21 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                       </span>
                     </button>
                   ) : null}
+                  {cardpayEligible ? (
+                    <button
+                      onClick={() => setMethod("cardpay")}
+                      className={cx(
+                        "flex cursor-pointer items-start gap-3 rounded-2xl border-2 p-4 text-left transition",
+                        method === "cardpay" ? "border-emerald-500 bg-emerald-50" : "border-slate-200 bg-white hover:border-slate-300",
+                      )}
+                    >
+                      <Banknote className={cx("mt-0.5 h-6 w-6", method === "cardpay" ? "text-emerald-700" : "text-slate-400")} />
+                      <span>
+                        <span className="block font-bold text-slate-900">Na kartę (CardPay)</span>
+                        <span className="text-xs text-slate-500">Zwrot z konta firmowego na pierwotny rachunek faktycznie obciążony przy tej sprzedaży.</span>
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
                 {!receipt.customerId ? (
                   <p className="mt-2 text-xs text-slate-500">Ten paragon nie ma klienta, więc dostępny jest tylko zwrot w gotówce.</p>
@@ -510,6 +567,9 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                 ) : null}
                 {method === "cash" ? (
                   <div className="rounded-xl bg-white/10 px-3 py-2 text-sm text-amber-200">Wydaj z kasy: {fmtPln(refundAmount)}</div>
+                ) : null}
+                {method === "cardpay" ? (
+                  <div className="rounded-xl bg-white/10 px-3 py-2 text-sm text-emerald-200">Zwrot CardPay na pierwotny rachunek: {fmtPln(refundAmount)}</div>
                 ) : null}
                 <Btn
                   variant="amber"
@@ -553,7 +613,7 @@ export function ReturnsPanel({ pos }: { pos: PosCtx }) {
                     <div className="text-xs text-slate-500">
                       {fmtDateTime(r.createdAt)} · {r.staffName}
                     </div>
-                    <Badge color={r.method === "points" ? "emerald" : "amber"}>{r.method === "points" ? "punkty" : "gotówka"}</Badge>
+                    <Badge color={r.method === "points" ? "emerald" : "amber"}>{r.method === "points" ? "punkty" : r.method === "cardpay" ? "CardPay" : r.method === "bank" ? "bank" : "gotówka"}</Badge>
                     <div className="w-24 text-right font-extrabold tabular-nums text-slate-900">{fmtPln(r.amount)}</div>
                   </li>
                 ))}

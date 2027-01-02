@@ -10,6 +10,8 @@ import {
   payByLoyalty,
   refundByLoyalty,
   loyaltyLinkStatus,
+  cardpayInfo,
+  refundCardPay,
 } from "../bank";
 
 function seeded(now: Date): BankState {
@@ -94,5 +96,32 @@ describe("lojalnosc sklep-bank (kod)", () => {
     expect(loyaltyLinkStatus(s, { loyaltyCardNumber: "1234" }).linked).toBe(true);
     unlinkLoyaltyCard(s, { loyaltyCardNumber: "1234" }, now);
     expect(loyaltyLinkStatus(s, { loyaltyCardNumber: "1234" }).linked).toBe(false);
+  });
+
+  it("CardPay: zwrot tylko na pierwotny rachunek, częściowo i bez przekroczenia", () => {
+    const now = new Date("2027-01-01T10:00:00Z");
+    const s = seeded(now);
+    const pln = s.accounts.find((a) => a.ownerType === "client" && a.currency === "PLN")!;
+    const store = s.accounts.find((a) => a.ownerType === "store")!;
+    store.balance = 10000;
+    s.checkoutOrders = {
+      "11111111-1111-4111-8111-111111111111": {
+        storeId: "store_demo", amount: 5000, status: "paid", method: "cardpay",
+        receiptId: "rcp_11111111-1111-4111-8111-111111111111", originalAccountId: pln.id, loyaltyCardNumber: "1234",
+      },
+    };
+    const before = pln.balance;
+    expect(cardpayInfo(s, { receiptId: "rcp_11111111-1111-4111-8111-111111111111" })).toMatchObject({ cardpay: true, amount: 5000, refunded: 0 });
+    expect(cardpayInfo(s, { receiptId: "rcp_obcy" }).cardpay).toBe(false);
+    refundCardPay(s, { receiptId: "rcp_11111111-1111-4111-8111-111111111111", amount: 2000 }, now);
+    expect(store.balance).toBe(8000);
+    expect(pln.balance).toBe(before + 2000);
+    refundCardPay(s, { receiptId: "rcp_11111111-1111-4111-8111-111111111111", amount: 3000 }, now);
+    expect(store.balance).toBe(5000);
+    expect(pln.balance).toBe(before + 5000);
+    expect(cardpayInfo(s, { receiptId: "rcp_11111111-1111-4111-8111-111111111111" }).refunded).toBe(5000);
+    expect(() => refundCardPay(s, { receiptId: "rcp_11111111-1111-4111-8111-111111111111", amount: 1 }, now)).toThrow(/przekracza/);
+    expect(store.balance).toBe(5000);
+    expect(pln.balance).toBe(before + 5000);
   });
 });

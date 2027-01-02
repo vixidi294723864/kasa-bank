@@ -169,6 +169,13 @@ export interface CashSettlement {
   cashIn: number;
   refunds: number;
   amount: number;
+  gross?: number;
+  vat?: number;
+  tax?: number;
+  net?: number;
+  receiptIds?: string[];
+  refundIds?: string[];
+  manual?: boolean;
   status: "settled" | "discrepancy";
   note: string;
   txId: string | null;
@@ -621,6 +628,18 @@ export interface CheckoutOrder {
   storeId: string;
   amount: number;
   status: "paid" | "declined" | "cancelled";
+  method?: "card" | "code" | "cardpay";
+  receiptId?: string;
+  originalAccountId?: string;
+  loyaltyCardNumber?: string;
+}
+
+export interface CardpayRefund {
+  id: string;
+  receiptId: string;
+  amount: number;
+  accountId: string;
+  createdAt: string;
 }
 
 export interface SavingsRequest {
@@ -669,6 +688,7 @@ export interface BankState {
   loyaltyLinks: LoyaltyLink[];
   payoutOrders: PayoutOrder[];
   checkoutOrders?: Record<string, CheckoutOrder>;
+  cardpayRefunds?: CardpayRefund[];
   invoices: Invoice[];
   scheduled: ScheduledTransfer[];
   standing: StandingOrder[];
@@ -1227,6 +1247,55 @@ export function refundByLoyalty(
   addTx(state, { accountId: acc.id, type: "code_receive", amount, title, counterparty: merchant.name, createdAt: at });
   audit(state, { actorId: "kasa", actorRole: "kasa", action: "loyalty_refund", target: loyaltyCardNumber, result: "ok", reason: title, ref: String(input.receiptId ?? ""), now });
   return { message: `Zwrócono ${(amount / 100).toFixed(2)} zł na konto powiązane z kartą lojalnościową.`, amount };
+}
+
+export function cardpayInfo(
+  state: BankState,
+  input: { receiptId: string },
+): { cardpay: boolean; amount?: number; refunded?: number; accountId?: string } {
+  const receiptId = String(input.receiptId ?? "");
+  const order = Object.values(state.checkoutOrders ?? {}).find(
+    (o) => o.receiptId === receiptId && o.method === "cardpay" && o.status === "paid",
+  );
+  if (!order || !order.originalAccountId) return { cardpay: false };
+  const refunded = (state.cardpayRefunds ?? [])
+    .filter((r) => r.receiptId === receiptId)
+    .reduce((sum, r) => sum + r.amount, 0);
+  return { cardpay: true, amount: order.amount, refunded, accountId: order.originalAccountId };
+}
+
+export function refundCardPay(
+  state: BankState,
+  input: { receiptId: string; amount: number; title?: string },
+  now: Date = new Date(),
+): { message: string; amount: number; accountId: string } {
+  const receiptId = String(input.receiptId ?? "");
+  const order = Object.values(state.checkoutOrders ?? {}).find(
+    (o) => o.receiptId === receiptId && o.method === "cardpay" && o.status === "paid",
+  );
+  if (!order || !order.originalAccountId) throw new Error("Ten paragon nie został opłacony CardPay.");
+  const accountId = order.originalAccountId;
+  const acc = state.accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error("Nie znaleziono pierwotnego rachunku CardPay.");
+  assertActive(acc);
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Nieprawidłowa kwota zwrotu.");
+  const already = (state.cardpayRefunds ?? [])
+    .filter((r) => r.receiptId === receiptId)
+    .reduce((sum, r) => sum + r.amount, 0);
+  if (already + amount > order.amount) throw new Error("Zwrot przekracza kwotę opłaconą CardPay.");
+  const merchant = storeAccount(state);
+  assertActive(merchant);
+  if (amount > merchant.balance) throw new Error("Brak środków na koncie firmowym sklepu.");
+  const at = now.toISOString();
+  const title = (input.title || "Zwrot CardPay w sklepie").slice(0, 80);
+  merchant.balance -= amount;
+  acc.balance += amount;
+  addTx(state, { accountId: merchant.id, type: "code_pay", amount: -amount, title, counterparty: `${acc.name} · ${acc.number}`, createdAt: at });
+  addTx(state, { accountId: acc.id, type: "code_receive", amount, title, counterparty: merchant.name, createdAt: at });
+  audit(state, { actorId: "kasa", actorRole: "kasa", action: "cardpay_refund", target: receiptId, result: "ok", reason: title, ref: receiptId, now });
+  (state.cardpayRefunds ??= []).unshift({ id: "cpr_" + now.getTime().toString(36) + "_" + (state.cardpayRefunds?.length ?? 0), receiptId, amount, accountId, createdAt: at });
+  return { message: `Zwrócono ${(amount / 100).toFixed(2)} zł na pierwotny rachunek CardPay.`, amount, accountId };
 }
 
 // Aliasy dla testów i API.
@@ -3536,7 +3605,10 @@ export function processCardReports(state: BankState, now: Date): void {
 
 export function settleKasaCash(
   state: BankState,
-  input: { storeId: string; day: string; cashIn: number; refunds: number },
+  input: {
+    storeId: string; day: string; cashIn: number; refunds: number;
+    receiptIds?: string[]; refundIds?: string[]; manual?: boolean;
+  },
   now: Date = new Date(),
 ): CashSettlement {
   const storeId = String(input.storeId ?? "");
@@ -3545,17 +3617,34 @@ export function settleKasaCash(
   const cashIn = Math.round(Number(input.cashIn));
   const refunds = Math.round(Number(input.refunds));
   if (!Number.isSafeInteger(cashIn) || !Number.isSafeInteger(refunds) || cashIn < 0 || refunds < 0) throw new Error("Nieprawidłowe kwoty rozliczenia gotówki.");
-  const id = `cash_${storeId}_${day}`;
+  const receiptIds = [...new Set(input.receiptIds ?? [])].sort();
+  const refundIds = [...new Set(input.refundIds ?? [])].sort();
+  const sourceKey = [...receiptIds.map((id) => "r:" + id), ...refundIds.map((id) => "f:" + id)].join("|");
+  let sourceHash = 0;
+  for (let i = 0; i < sourceKey.length; i += 1) sourceHash = (sourceHash * 31 + sourceKey.charCodeAt(i)) >>> 0;
+  const id = sourceKey ? `cash_${storeId}_${day}_${sourceHash.toString(36)}` : `cash_${storeId}_${day}`;
   const prior = state.cashSettlements?.find((s) => s.id === id);
   if (prior) return prior;
-  if (warsawEndOfDay(day).getTime() > now.getTime()) throw new Error("Rozliczenie gotówki jest możliwe dopiero po 23:59 danego dnia (czas banku).");
+  if (sourceKey) {
+    const used = new Set<string>();
+    for (const prev of state.cashSettlements ?? []) {
+      for (const rid of prev.receiptIds ?? []) used.add("r:" + rid);
+      for (const fid of prev.refundIds ?? []) used.add("f:" + fid);
+    }
+    if (receiptIds.some((rid) => used.has("r:" + rid)) || refundIds.some((fid) => used.has("f:" + fid)))
+      throw new Error("Część operacji gotówkowych została już rozliczona. Odśwież stan kasy.");
+  }
+  if (!input.manual && warsawEndOfDay(day).getTime() > now.getTime()) throw new Error("Rozliczenie gotówki jest możliwe dopiero po 23:59 danego dnia (czas banku).");
   const store = state.accounts.find((a) => a.ownerType === "store" && a.ownerId === storeId);
   if (!store) throw new Error("Brak konta firmowego tego sklepu w banku.");
   const amount = cashIn - refunds;
-  const at = warsawEndOfDay(day).toISOString();
+  const at = input.manual ? now.toISOString() : warsawEndOfDay(day).toISOString();
   let txId: string | null = null;
   let status: CashSettlement["status"] = "settled";
   let note = "";
+  let vat = 0;
+  let incomeTax = 0;
+  let credited = 0;
   if (amount < 0) {
     status = "discrepancy";
     note = "Zwroty gotówkowe przewyższają wpływy gotówkowe dnia. Wymaga uzgodnienia – bez obciążenia konta.";
@@ -3566,12 +3655,24 @@ export function settleKasaCash(
     note = "Konto firmowe sklepu jest nieaktywne. Wymaga uzgodnienia.";
   } else {
     const title = `Wpłata gotówkowa – rozliczenie kasy ${day}`;
-    const vat = Math.round((amount * 23) / 123);
-    const incomeTax = Math.round((amount - vat) * 0.12);
-    const credited = Math.max(0, amount - incomeTax);
+    vat = Math.round((amount * 23) / 123);
+    incomeTax = Math.round((amount - vat) * 0.12);
+    credited = Math.max(0, amount - incomeTax);
     store.balance += credited;
     const vault = (state.cashPoints ?? []).find((p) => p.id === "cash_vault");
     if (vault) vault.balance += amount;
+    const taxAcc = taxAccount(state);
+    if (incomeTax > 0) {
+      taxAcc.balance += incomeTax;
+      addTx(state, {
+        accountId: taxAcc.id,
+        type: "tax",
+        amount: incomeTax,
+        title: `PIT od gotówki – kasa ${day}`,
+        counterparty: "KasaSklep – rozliczenie gotówki",
+        createdAt: at,
+      });
+    }
     const tx: Omit<Tx, "id" | "status"> = {
       accountId: store.id,
       type: "cash_settlement",
@@ -3580,9 +3681,9 @@ export function settleKasaCash(
       counterparty: "KasaSklep – rozliczenie gotówki",
       createdAt: at,
     };
-    state.txs.unshift({ ...tx, id: nid(state, "tx"), status: "done" });
+    addTx(state, tx);
     txId = state.txs[0].id;
-    note = `Gotówka wpłacona na konto firmowe sklepu o 23:59; podatek dochodowy ${ (incomeTax / 100).toFixed(2)} zł pobrany automatycznie.`;
+    note = `Gotówka brutto ${(amount / 100).toFixed(2)} zł; VAT ${(vat / 100).toFixed(2)} zł; podatek dochodowy ${(incomeTax / 100).toFixed(2)} zł; netto na konto firmowe ${(credited / 100).toFixed(2)} zł.`;
   }
   const record: CashSettlement = {
     id,
@@ -3591,6 +3692,13 @@ export function settleKasaCash(
     cashIn,
     refunds,
     amount,
+    gross: amount,
+    vat,
+    tax: incomeTax,
+    net: credited,
+    ...(receiptIds.length ? { receiptIds } : {}),
+    ...(refundIds.length ? { refundIds } : {}),
+    ...(input.manual ? { manual: true } : {}),
     status,
     note,
     txId,

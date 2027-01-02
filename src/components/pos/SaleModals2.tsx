@@ -20,7 +20,8 @@ export interface PaymentResult {
 }
 
 export interface BankPaymentInput {
-  method: "card" | "code";
+  method: "card" | "code" | "cardpay";
+  loyaltyCardNumber?: string;
   cardNumber?: string;
   barcode?: string;
   code?: string;
@@ -45,7 +46,7 @@ export function PaymentModal({
   onBankConfirm: (input: BankPaymentInput) => Promise<void>;
   onClose: () => void;
 }) {
-  const [method, setMethod] = useState<PaymentMethod>("card");
+  const [method, setMethod] = useState<PaymentMethod>("cash");
   const [pointsStr, setPointsStr] = useState("");
   const [cashStr, setCashStr] = useState("");
   const [cardState, setCardState] = useState<"idle" | "processing" | "done">("idle");
@@ -139,12 +140,7 @@ export function PaymentModal({
     setError("");
     setBusy(true);
     try {
-      const { bankChargeLoyalty } = await import("@/lib/bank-integration");
-      const res = await bankChargeLoyalty({ loyaltyCardNumber: customer.number, amount: due, title: "Zakup w sklepie" });
-      setBankOpen(false);
-      setCardState("done");
-      await new Promise((r) => setTimeout(r, 450));
-      await finalize({ pointsUsed, method: "bank", cashGiven: due, change: 0 });
+      await onBankConfirm({ method: "cardpay", loyaltyCardNumber: customer.number, pin: "", pointsUsed });
     } catch (e) {
       setBankError(e instanceof Error ? e.message : "Brak powiązanego konta albo środków.");
       setBusy(false);
@@ -273,7 +269,6 @@ export function PaymentModal({
           <div className="grid grid-cols-2 gap-3">
             {(
               [
-                { id: "card", label: "Karta", icon: CreditCard, hint: "Symulacja terminala" },
                 { id: "cash", label: "Gotówka", icon: Banknote, hint: "Reszta dla klienta" },
               ] as const
             ).map((m) => (
@@ -314,7 +309,7 @@ export function PaymentModal({
               <span className="text-xs text-slate-500">Karta bankowa (kod kreskowy) albo kod 6-cyfrowy z banku – prawdziwe saldo w banku</span>
             </span>
           </button>
-          {bankOpen && method === "card" && cardState === "idle" ? (
+          {bankOpen && cardState === "idle" ? (
             <div className="mt-2 space-y-3 rounded-2xl border border-red-200 bg-red-50/40 p-4">
               <div className="flex gap-2">
                 {(
@@ -388,7 +383,7 @@ export function PaymentModal({
               {bankError ? <Alert tone="error">{bankError}</Alert> : null}
               {loyaltyLinked ? (
                 <Btn className="w-full" size="lg" variant="secondary" onClick={() => void confirmLoyalty()} disabled={locked || pointsTooHigh}>
-                  {busy ? <Spinner /> : <Landmark className="h-5 w-5" />} Zapłać powiązanym kontem {fmtPln(due)}
+                  {busy ? <Spinner /> : <CreditCard className="h-5 w-5" />} CardPay {fmtPln(due)}
                 </Btn>
               ) : null}
               <Btn className="w-full" size="lg" onClick={confirmBank} disabled={locked || pointsTooHigh}>

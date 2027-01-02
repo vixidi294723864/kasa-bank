@@ -1,7 +1,7 @@
 import {manageLoyalty} from "@/lib/kasa-customer-server";
 import {NextRequest,NextResponse} from "next/server";
 import {requestAllowed,sessionHash,useOnePin,KasaStorageError} from "@/lib/kasa-pin-server";
-import {bankCheckout,catalog,history,lookupCustomer,sale,SaleConflict,SaleDenied} from "@/lib/kasa-sale-server";
+import {bankCheckout,cardpayReceiptInfo,cardpayRefund,catalog,history,lookupCustomer,sale,SaleConflict,SaleDenied} from "@/lib/kasa-sale-server";
 
 const reply=(body:object,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
 export async function POST(req:NextRequest){
@@ -21,6 +21,8 @@ export async function POST(req:NextRequest){
       return reply(await manageLoyalty(token,command));
     if (["checkout-open","checkout-reserve","checkout-charge","checkout-status","checkout-cancel"].includes(command.action))
       return reply(await bankCheckout(token,command));
+    if (command.action === "cardpay-info") return reply(await cardpayReceiptInfo(token, command.receiptId));
+    if (command.action === "cardpay-refund") return reply(await cardpayRefund(token, command));
     return reply(await sale(token,command));
   }catch(e){
     if(e instanceof KasaStorageError)return reply({error:"Nie udało się ustalić wyniku zapisu. Ponów tę samą operację."},503);

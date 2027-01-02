@@ -116,24 +116,24 @@ export async function loadKasaReceipts(): Promise<KasaReceipt[]> {
 }
 
 export interface KasaCashData {
-  receipts: { storeId: string; total: number; payment: string; createdAt: string }[];
-  refunds: { storeId: string; amount: number; method: string; createdAt: string }[];
+  receipts: { id: string; storeId: string; total: number; payment: string; createdAt: string }[];
+  refunds: { id: string; storeId: string; amount: number; method: string; createdAt: string }[];
 }
 
 /** Odczyty gotówki kasy do rozliczenia dnia (UP-21). Tylko serwer, klucz service_role. */
 export async function loadKasaCash(): Promise<KasaCashData> {
   const h = headers();
   const [receiptsRes, refundsRes] = await Promise.all([
-    fetch(`${SUPABASE_URL}/rest/v1/receipts?select=store_id,total,payment,created_at&order=created_at.desc&limit=5000`, { headers: h, cache: "no-store" }),
-    fetch(`${SUPABASE_URL}/rest/v1/refunds?select=store_id,amount,method,created_at&order=created_at.desc&limit=5000`, { headers: h, cache: "no-store" }),
+    fetch(`${SUPABASE_URL}/rest/v1/receipts?select=id,store_id,total,payment,created_at&order=created_at.desc&limit=5000`, { headers: h, cache: "no-store" }),
+    fetch(`${SUPABASE_URL}/rest/v1/refunds?select=id,store_id,amount,method,created_at&order=created_at.desc&limit=5000`, { headers: h, cache: "no-store" }),
   ]);
   if (!receiptsRes.ok) await fail(receiptsRes, "Nie udało się odczytać paragonów kasy");
   if (!refundsRes.ok) await fail(refundsRes, "Nie udało się odczytać zwrotów kasy");
-  const receipts = (await receiptsRes.json()) as { store_id: string; total: number; payment: string; created_at: string }[];
-  const refunds = (await refundsRes.json()) as { store_id: string; amount: number; method: string; created_at: string }[];
+  const receipts = (await receiptsRes.json()) as { id: string; store_id: string; total: number; payment: string; created_at: string }[];
+  const refunds = (await refundsRes.json()) as { id: string; store_id: string; amount: number; method: string; created_at: string }[];
   return {
-    receipts: receipts.map((r) => ({ storeId: r.store_id, total: Number(r.total) || 0, payment: r.payment, createdAt: r.created_at })),
-    refunds: refunds.map((r) => ({ storeId: r.store_id, amount: Number(r.amount) || 0, method: r.method, createdAt: r.created_at })),
+    receipts: receipts.map((r) => ({ id: r.id, storeId: r.store_id, total: Number(r.total) || 0, payment: r.payment, createdAt: r.created_at })),
+    refunds: refunds.map((r) => ({ id: r.id, storeId: r.store_id, amount: Number(r.amount) || 0, method: r.method, createdAt: r.created_at })),
   };
 }
 
